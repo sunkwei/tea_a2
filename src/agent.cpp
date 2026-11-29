@@ -23,6 +23,12 @@ namespace {
 /// a smaller cap keeps the per-turn prompt cache stable and cheap.
 constexpr std::size_t kAgentDocPromptBytes = 6000;
 
+/// How many journal days the tail block points at. The days that have a
+/// page, newest first - the design says "the last three to seven days"
+/// (docs/memory-design.md 2.2). The pointer is one line per day; the page
+/// itself is read on demand.
+constexpr std::size_t kJournalPointerDays = 7;
+
 /// How many images toolkit_load_image may attach in one turn. Each one costs
 /// roughly a thousand tokens on every later request of the turn (and of every
 /// turn after it, since they stay in the history), so the cap exists to keep a
@@ -663,9 +669,19 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
   // The journal: what happened today, in the order it happened. It is the
   // process, not the conclusion - a conclusion that will be needed every time
   // is a note above.
-  out << "\nJournal (`.tea_agent_run/journal/YYYY-MM-DD.md`, one page per day): when "
+  //
+  // The dates come first: the days that have a page, so a session that
+  // crosses midnight still knows what yesterday was about (the pages
+  // themselves are read on demand). Then the rule for writing today's page -
+  // the model needs the date to name the file, and it is the local date, not
+  // the UTC one: a day is the day the person lived through.
+  const JournalPointers journal = workspace.journal_pointers(kJournalPointerDays);
+  out << "\n" << journal.text;
+  out << "Journal (`.tea_agent_run/journal/YYYY-MM-DD.md`, one page per day): when "
          "something worth remembering happened today - what was done, what came of "
-         "it, what got in the way - write it on today's page. The process, not the "
+         "it, what got in the way - write it on today's page ("
+      << journal.today
+      << ".md). The process, not the "
          "conclusion (a conclusion you will need every time is a note above). Use the "
          "file tools; keep today's page, do not rewrite an earlier one.\n";
 
@@ -1740,19 +1756,23 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       LOG_DEBUG("agent: iteration ", iteration + 1, " chat done ok=", chat.ok ? 1 : 0,
                 " status=", chat.http_status);
 
+      const bool produced_output =
+          !chat.content.empty() || !chat.reasoning.empty() || !chat.tool_calls.empty();
+      if (chat.ok || chat.cancelled) break;
+
+      const std::string failure = to_lower(chat.error + " " + chat.detail);
+
+      // The order of the repairs below is the order of how sure we are about
+      // the cause: the ones that name the cause in the gateway's own words
+      // come first, and the one that is merely "the provider said 400" comes
+      // last. Folding the trailing block is the fallback, not the first guess:
+      // a request that carries a picture the provider refuses is rejected
+      // with the same bare 400, and folding the block would waste a round
+      // trip and lose the cache for a cause it does not fix.
+
       // A gateway that does not know `stream_options` answers 400 and says so.
       // Drop the field, remember that for this provider, and try again - one
       // wasted round trip beats failing every turn.
-      if (chat.http_status == 400 && !fold_tail && !tail_content.empty()) {
-        // A gateway that refuses a system message after the history (some
-        // of them want the system message first and only first): fold the
-        // trailing block back into the head and try once more. The cache
-        // costs the whole conversation then, but the turn survives.
-        fold_tail = true;
-        LOG_WARN("llm: the provider refused the trailing context block; folding it into "
-                 "the system prompt");
-        continue;
-      }
       if (chat.http_status == 400 && request.include_usage &&
           rejects_stream_options(chat.error + " " + chat.detail)) {
         request.include_usage = false;
@@ -1762,12 +1782,6 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
                  "provider token usage, the metrics fall back to local estimates)");
         continue;
       }
-
-      const bool produced_output =
-          !chat.content.empty() || !chat.reasoning.empty() || !chat.tool_calls.empty();
-      if (chat.ok || chat.cancelled) break;
-
-      const std::string failure = to_lower(chat.error + " " + chat.detail);
 
       // dsh's overflow trigger: when the provider says the request itself is too
       // long, the pressure threshold was wrong (bad estimate, huge tool output or
@@ -1793,6 +1807,11 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       // ("invalid params, 400 (2013)", verified 2026-10-30 against
       // api.minimax.cn). Drop the pictures and try again: the turn continues
       // without them instead of dying.
+      //
+      // This check comes BEFORE the fold of the trailing block: the picture is
+      // the thing the provider refused, and folding the block would not fix
+      // it - it would only spend another round trip (and the cache) on the way
+      // to the same answer.
       if (!images_dropped && !produced_output && chat.http_status == 400 &&
           count_image_parts(wire_messages) > 0) {
         images_dropped = true;
@@ -1801,6 +1820,17 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
                  request_stats.images_dropped,
                  " image(s); the picture(s) are dropped and the request is retried without "
                  "them - the turn goes on, but the model cannot see them this time");
+        continue;
+      }
+
+      // A gateway that refuses a system message after the history (some of
+      // them want the system message first and only first): fold the trailing
+      // block back into the head and try once more. The cache costs the whole
+      // conversation then, but the turn survives.
+      if (chat.http_status == 400 && !fold_tail && !tail_content.empty()) {
+        fold_tail = true;
+        LOG_WARN("llm: the provider refused the trailing context block; folding it into "
+                 "the system prompt");
         continue;
       }
 

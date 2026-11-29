@@ -36,6 +36,18 @@ std::tm gmtime_safe(std::time_t t) {
   return tmv;
 }
 
+/// The same for the machine's own time zone: the journal is filed by the
+/// local day, so a page belongs to the day the person lived through.
+std::tm localtime_safe(std::time_t t) {
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &t);
+#else
+  localtime_r(&t, &tmv);
+#endif
+  return tmv;
+}
+
 std::string format_tm(const std::tm& tmv, bool with_ms, int ms) {
   char buf[64];
   std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", tmv.tm_year + 1900,
@@ -169,6 +181,95 @@ std::string format_duration_ms(int64_t ms) {
   std::snprintf(buf, sizeof(buf), "%lldm%02llds", static_cast<long long>(m),
                 static_cast<long long>(s));
   return buf;
+}
+
+// The local date and the local clock of the day. The journal is filed by the
+// day the person lived through, and the nightly round fires in their evening
+// - both are local facts, not UTC ones.
+std::string local_date_string(int64_t unix_ms) {
+  const std::time_t t = static_cast<std::time_t>(unix_ms / 1000);
+  const std::tm tmv = localtime_safe(t);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1,
+                tmv.tm_mday);
+  return buf;
+}
+
+std::string local_date_offset_days(int64_t base_ms, int days) {
+  // Noon on the target day: the middle of the day is the one hour no DST
+  // switch can move across a date boundary.
+  const std::time_t t = static_cast<std::time_t>(base_ms / 1000);
+  std::tm tmv = localtime_safe(t);
+  tmv.tm_hour = 12;
+  tmv.tm_min = 0;
+  tmv.tm_sec = 0;
+  tmv.tm_mday += days;
+  tmv.tm_isdst = -1;
+  const std::time_t shifted = std::mktime(&tmv);
+  if (shifted == static_cast<std::time_t>(-1)) return std::string();
+  const std::tm out = localtime_safe(shifted);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", out.tm_year + 1900, out.tm_mon + 1,
+                out.tm_mday);
+  return buf;
+}
+
+// The local midnight that starts the day a moment falls in, and the one that
+// ends it. A "day" is a local day: the journal is filed by the day the
+// person lived through, so the window of "what happened today" has to be a
+// local one too.
+int64_t local_day_start_ms(int64_t unix_ms, int days) {
+  const std::time_t t = static_cast<std::time_t>(unix_ms / 1000);
+  std::tm tmv = localtime_safe(t);
+  tmv.tm_hour = 0;
+  tmv.tm_min = 0;
+  tmv.tm_sec = 0;
+  tmv.tm_mday += days;
+  tmv.tm_isdst = -1;
+  const std::time_t start = std::mktime(&tmv);
+  if (start == static_cast<std::time_t>(-1)) return 0;
+  return static_cast<int64_t>(start) * 1000;
+}
+
+int64_t local_day_end_ms(int64_t unix_ms, int days) {
+  return local_day_start_ms(unix_ms, days + 1);
+}
+
+bool local_day_bounds_ms(const std::string& date, int64_t* start_ms, int64_t* end_ms) {
+  // "YYYY-MM-DD" and nothing else: a day is a day.
+  if (date.size() != 10 || date[4] != '-' || date[7] != '-') return false;
+  for (std::size_t i = 0; i < date.size(); ++i) {
+    if (i == 4 || i == 7) continue;
+    if (date[i] < '0' || date[i] > '9') return false;
+  }
+  std::tm tmv{};
+  tmv.tm_year = std::atoi(date.substr(0, 4).c_str()) - 1900;
+  tmv.tm_mon = std::atoi(date.substr(5, 2).c_str()) - 1;
+  tmv.tm_mday = std::atoi(date.substr(8, 2).c_str());
+  tmv.tm_hour = 0;
+  tmv.tm_min = 0;
+  tmv.tm_sec = 0;
+  tmv.tm_isdst = -1;
+  const std::time_t start = std::mktime(&tmv);
+  if (start == static_cast<std::time_t>(-1)) return false;
+  std::tm next = tmv;
+  next.tm_mday += 1;
+  const std::time_t end = std::mktime(&next);
+  if (end == static_cast<std::time_t>(-1)) return false;
+  if (start_ms) *start_ms = static_cast<int64_t>(start) * 1000;
+  if (end_ms) *end_ms = static_cast<int64_t>(end) * 1000;
+  return true;
+}
+
+int local_hour_of_day(int64_t unix_ms) {
+  const std::time_t t = static_cast<std::time_t>(unix_ms / 1000);
+  return localtime_safe(t).tm_hour;
+}
+
+int local_minutes_of_day(int64_t unix_ms) {
+  const std::time_t t = static_cast<std::time_t>(unix_ms / 1000);
+  const std::tm tmv = localtime_safe(t);
+  return tmv.tm_hour * 60 + tmv.tm_min;
 }
 
 // ---------------------------------------------------------------------------

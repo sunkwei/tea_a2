@@ -117,8 +117,17 @@ class Provider(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         messages = body.get("messages") or []
-        last = messages[-1] if messages else {}
-        text = last.get("content") if isinstance(last.get("content"), str) else ""
+        # The user's message is found by role, NOT by position: the tail block
+        # travels after the history, so the last message is not the user's
+        # any more.
+        text = ""
+        for m in messages:
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                text = c
+                break
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

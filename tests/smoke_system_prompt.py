@@ -146,13 +146,23 @@ def run_turn(port, workspace_id):
 
 
 def system_prompt(request):
+    """Every system message of the request, joined.
+
+    The prompt is in two pieces since the tail block landed: the stable head
+    and the trailing block (agent.md, the notes, the task list). A test that
+    asks "does the prompt carry X" has to look at both - the piece that
+    carries X depends on what X is.
+    """
+    out = []
     for m in request.get("messages") or []:
-        if m.get("role") == "system":
-            c = m.get("content")
-            if isinstance(c, list):
-                return "".join(p.get("text", "") for p in c if isinstance(p, dict))
-            return c or ""
-    return ""
+        if m.get("role") != "system":
+            continue
+        c = m.get("content")
+        if isinstance(c, list):
+            out.append("".join(p.get("text", "") for p in c if isinstance(p, dict)))
+        else:
+            out.append(c or "")
+    return "\n".join(out)
 
 
 def main():

@@ -300,6 +300,26 @@ struct KnowledgeCatalog {
   int listed = 0;  ///< how many made it into the text
 };
 
+/// The journal (L2) as the prompt sees it: the pointers to the days that
+/// have a page - the date, and what the day was about. The page itself is
+/// not in the prompt; it is read on demand with its ref.
+struct JournalPointers {
+  std::string text;
+  int days = 0;    ///< how many pages there are
+  int listed = 0;  ///< how many made it into the text
+  std::string today;  ///< the local date of today ("YYYY-MM-DD")
+};
+
+/// What the nightly round already did for a workspace (docs/memory-design.md
+/// R1): the local day it ran for, the session it ran in and the turn that
+/// did it. The state is what keeps the round to one turn a day.
+struct NightlyJournalState {
+  std::string date;        ///< the local day it ran for ("YYYY-MM-DD")
+  std::string session_id;  ///< the session the rounds run in
+  std::string turn_id;     ///< the turn of the last round
+  std::string at;          ///< when it ran (ISO-8601 UTC)
+};
+
 /// The original text behind a ref, or a knowledge page and its relations.
 struct MemoryLayerRead {
   std::string ref;
@@ -408,6 +428,27 @@ class Workspace {
   bool knowledge_delete(const std::string& slug, std::string* err) const;
   /// The days that have a journal page (L2), newest first.
   std::vector<nlohmann::json> journal_days() const;
+  /// The journal pointers for the prompt: one line per day that has a page
+  /// (newest first), plus the date of today - the file the agent is to
+  /// write. `max_days` is the budget: the days that did not fit are
+  /// reported, not silently dropped.
+  JournalPointers journal_pointers(std::size_t max_days) const;
+  /// Where the nightly round's state lives (it is per workspace, like the
+  /// journal itself).
+  std::string journal_nightly_file() const;
+  /// What the nightly round already did. Empty when it never ran.
+  NightlyJournalState journal_nightly_state() const;
+  /// The same, read from a run directory without opening the workspace: the
+  /// check that decides whether the round is due must not open every
+  /// workspace every minute.
+  static NightlyJournalState journal_nightly_state_at(const std::string& run_dir);
+  /// Was this workspace used on the local day `date`? A session that was
+  /// touched that day counts. The nightly round is about a day that had
+  /// something in it - a quiet day has nothing to write down.
+  bool active_on(const std::string& date) const;
+  /// Remember that the nightly round ran: it is what keeps the round to one
+  /// turn a day, and it survives a restart.
+  bool journal_nightly_mark(const NightlyJournalState& state) const;
   /// Read one day's page. The date is `YYYY-MM-DD`.
   bool journal_read(const std::string& date, std::string* content, std::string* err) const;
   /// Write one day's page.

@@ -96,12 +96,22 @@ class Provider(BaseHTTPRequestHandler):
         # What really went on the wire - the knobs of a task are checked here.
         Provider.bodies.append(body)
         messages = body.get("messages") or []
-        last = messages[-1] if messages else {}
-        if isinstance(last.get("content"), str) and "SLOWME" in last["content"]:
+        # The user's message is found by role, NOT by position: the tail block
+        # travels after the history, so the last message is not the user's
+        # any more.
+        text = ""
+        for m in messages:
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                text = c
+                break
+        if "SLOWME" in text:
             # A task that takes a while: the queue must not start the next one
             # in the same project, but another project may work in parallel.
             time.sleep(2.0)
-        if isinstance(last.get("content"), str) and "FAILME" in last["content"]:
+        if "FAILME" in text:
             # A task that cannot be done: the agent's turn fails.
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
@@ -113,7 +123,7 @@ class Provider(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
 
-        if last.get("role") == "tool":
+        if any(m.get("role") == "tool" for m in messages):
             # The report was made; answer and let the turn finish.
             self._sse_text("understood, continuing")
         elif self._wants_file(messages):

@@ -34,6 +34,29 @@ bool iso8601_to_unix_ms(const std::string& s, int64_t* out_ms);
 int64_t now_ms();
 std::string format_duration_ms(int64_t ms);
 
+/// The local calendar date of a moment, "YYYY-MM-DD", in the machine's own
+/// time zone. The journal is filed by the local day: a page belongs to the
+/// day it happened, not to the UTC day.
+std::string local_date_string(int64_t unix_ms);
+/// The local date `days` away from `base_ms` (negative is earlier). The
+/// journal is filed by the local day, so "yesterday" means the local
+/// yesterday - the day before, not the UTC one.
+std::string local_date_offset_days(int64_t base_ms, int days);
+/// The local midnight that starts the local day of a moment (and the one
+/// that ends it), in epoch ms. `days` moves the day: 0 is the day of
+/// `unix_ms`, -1 the day before it. The window of "what happened today" is
+/// a local window: the day is the day the person lived through.
+int64_t local_day_start_ms(int64_t unix_ms, int days = 0);
+int64_t local_day_end_ms(int64_t unix_ms, int days = 0);
+/// The local midnight that starts a day ("YYYY-MM-DD") and the one that ends
+/// it, in epoch ms. False when the string is not a day. The window is a
+/// local one: the day is the day the person lived through.
+bool local_day_bounds_ms(const std::string& date, int64_t* start_ms, int64_t* end_ms);
+/// The local hour of the day (0-23) of a moment.
+int local_hour_of_day(int64_t unix_ms);
+/// The local minutes since midnight (0-1439) of a moment.
+int local_minutes_of_day(int64_t unix_ms);
+
 // --------------------------------------------------------------------------
 // strings
 // --------------------------------------------------------------------------

@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""The journal layer: the day gets pointers, and the day gets written down.
+
+docs/memory-design.md §2.2 and §5 (P2) promise two things about the journal:
+
+  * the catalog carries the **date pointers** - the days that have a page -
+    so a session that crosses midnight still knows what yesterday was about
+    ("跨天会话能在目录块里看到昨天的日记指针");
+  * there is a **nightly round** (R1): at the configured hour the agent is
+    asked to write the day down, and the page lands in
+    `journal/YYYY-MM-DD.md`.
+
+This pins both, plus the bookkeeping that keeps the round to one turn a day:
+
+  * the tail block names the days that have a page - today and yesterday
+    are marked as such, and the page is named by its ref;
+  * the nightly round starts a turn that writes the page, and the page is
+    really there afterwards;
+  * the round does not run twice for the same day;
+  * a day the workspace was not used on is not given a round (there is
+    nothing to write down, and it would cost a model call);
+  * the round can be started on demand for a day that was missed.
+
+Usage: python tests/smoke_memory_journal_nightly.py [path-to-tea_agent-binary]
+"""
+
+import http.client
+import json
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+try:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+except ImportError:  # Python 3.6
+    from http.server import HTTPServer
+    from socketserver import ThreadingMixIn
+
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Every request the mock provider saw, in order.
+records = []
+
+# The page the nightly round was asked to write (the mock pretends to be the
+# agent and writes it with the file tool).
+WROTE = []
+
+
+def today():
+    return time.strftime("%Y-%m-%d", time.localtime())
+
+
+def yesterday():
+    return time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+
+
+class MockProvider(BaseHTTPRequestHandler):
+    """The nightly round: a tool call that writes the day's page."""
+
+    def do_POST(self):  # noqa: N802 (http.server API)
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        try:
+            payload = json.loads(body.decode("utf-8", "replace"))
+        except ValueError:
+            payload = {}
+        records.append(payload)
+        messages = payload.get("messages") or []
+
+        user_text = ""
+        tool_count = 0
+        for m in messages:
+            role = m.get("role")
+            content = m.get("content")
+            if role == "user" and isinstance(content, str):
+                user_text = content
+            elif role == "tool":
+                tool_count += 1
+
+        if tool_count == 0 and "Nightly journal round" in user_text:
+            # The nightly prompt: write the day's page.
+            day = ""
+            for token in user_text.split():
+                if len(token) == 10 and token[4] == "-" and token[7] == "-":
+                    day = token
+                    break
+            path = ".tea_agent_run/journal/%s.md" % day
+            WROTE.append(path)
+            self._tool_call("call_write", "toolkit_file",
+                            {"op": "write", "path": path, "content": "NIGHTLY PAGE"})
+            return
+        self._content("ok")
+
+    def _start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+    def _chunk(self, payload):
+        try:
+            self.wfile.write(("data: " + json.dumps(payload) + "\n\n").encode())
+            self.wfile.flush()
+            return True
+        except OSError:
+            return False
+
+    def _done(self):
+        try:
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
+    def _content(self, text):
+        self._start()
+        self._chunk({"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"content": text},
+                                  "finish_reason": None}]})
+        self._chunk({"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        self._done()
+
+    def _tool_call(self, call_id, name, args):
+        self._start()
+        self._chunk({"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {
+                         "role": "assistant",
+                         "tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                         "function": {"name": name,
+                                                      "arguments": json.dumps(args)}}],
+                     }, "finish_reason": None}]})
+        self._chunk({"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+        self._done()
+
+    def log_message(self, *args):  # keep the test output clean
+        pass
+
+
+def free_port():
+    while True:
+        port = random.randint(20000, 60000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+
+
+def wait_health(port, timeout=30.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("GET", "/api/health")
+            if conn.getresponse().status == 200:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def call(port, method, path, body=None, timeout=180):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                 headers=headers)
+    resp = conn.getresponse()
+    raw = resp.read()
+    try:
+        return resp.status, json.loads(raw or b"null")
+    except ValueError:
+        return resp.status, {"raw": raw.decode("utf-8", "replace")}
+
+
+def user_text(messages):
+    """The user's message - found by role, NOT by position."""
+    for m in messages:
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+    return ""
+
+
+def tail_text(messages):
+    """The system messages that come AFTER the history (the tail block)."""
+    out = []
+    seen_user = False
+    for m in messages:
+        role = m.get("role")
+        if role in ("user", "assistant"):
+            seen_user = True
+        elif role == "system" and seen_user:
+            c = m.get("content")
+            if isinstance(c, str):
+                out.append(c)
+    return "\n".join(out)
+
+
+def write_file(path, text):
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def wait_for(predicate, timeout=90.0, step=0.3):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return predicate()
+
+
+def main():
+    binary = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+        REPO_ROOT, "build", "bin", "tea_agent")
+    if not os.path.isfile(binary):
+        print("binary not found: " + binary)
+        return 2
+
+    tmp = tempfile.mkdtemp(prefix="tea-journal-")
+    mock_port = free_port()
+    mock = ThreadingHTTPServer(("127.0.0.1", mock_port), MockProvider)
+    threading.Thread(target=mock.serve_forever, daemon=True).start()
+
+    ws_dir = os.path.join(tmp, "ws")
+    run_dir = os.path.join(ws_dir, ".tea_agent_run")
+    # A page from yesterday: the pointer must name it, and mark it as
+    # yesterday.
+    write_file(os.path.join(run_dir, "journal", yesterday() + ".md"),
+               "# " + yesterday() + "\n\nYesterday we fixed the broker.\n")
+
+    config_path = os.path.join(tmp, "provider.yaml")
+    with open(config_path, "w", encoding="utf-8") as f:
+        f.write("""version: 1
+providers:
+  mock:
+    api_url: http://127.0.0.1:%d
+    api_key: sk-test
+    default_model: m
+    models:
+      m:
+        max_context_tokens: 32768
+        max_output_tokens: 4096
+        supports_tools: true
+""" % mock_port)
+
+    agent_port = free_port()
+    proc = subprocess.Popen([
+        binary, "--config", config_path, "--tea-home", os.path.join(tmp, "home"),
+        "--host", "127.0.0.1", "--port", str(agent_port), "--no-console",
+        "--log-file", os.path.join(tmp, "tea_agent.log"), "--workspace", ws_dir,
+    ])
+
+    failures = []
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append(name)
+        if ok:
+            print("PASS " + name)
+        else:
+            print("FAIL " + name + "  " + str(detail)[:300])
+            failures.append(name)
+
+    try:
+        if not wait_health(agent_port):
+            print("the agent did not come up")
+            return 2
+        wid = call(agent_port, "GET", "/api/workspaces")[1]["workspaces"][0]["id"]
+
+        # ---- 1. the pointer of yesterday is in the tail block -------------
+        del records[:]
+        status, _ = call(agent_port, "POST", "/api/chat",
+                         {"workspace_id": wid, "message": "what did we do yesterday?",
+                          "session_id": "s_journal"})
+        check("the turn ran", status == 200 and records, status)
+        if not records:
+            return 2
+        messages = records[0].get("messages") or []
+        tail = tail_text(messages)
+        check("the tail block names the journal days",
+              "Journal days" in tail, tail[:300])
+        check("the tail block names yesterday",
+              yesterday() in tail and "yesterday" in tail, tail[:400])
+        check("the tail block names today's page",
+              today() in tail and "today" in tail, tail[:400])
+        check("the pointer gives the ref of the page",
+              "journal:%s.md" % yesterday() in tail, tail[:400])
+        check("the pointer is not the page itself",
+              "Yesterday we fixed the broker" not in tail, tail[:400])
+
+        # ---- 2. the nightly round writes the day --------------------------
+        del records[:]
+        del WROTE[:]
+        status, payload = call(agent_port, "POST",
+                               "/api/workspaces/%s/journal/nightly" % wid, {})
+        check("the nightly round started", status == 200 and payload.get("ok"),
+              str(payload)[:300])
+        check("the round is for today", payload.get("date") == today(),
+              str(payload)[:200])
+        check("the round has a turn", bool(payload.get("turn_id")),
+              str(payload)[:200])
+        page = os.path.join(run_dir, "journal", today() + ".md")
+        # The round is a turn like any other: it reaches the model in the
+        # background, so the page is what says it ran.
+        check("the page is really there",
+              wait_for(lambda: os.path.isfile(page)), page)
+        check("the round asked the agent to write the day",
+              wait_for(lambda: any("Nightly journal round" in user_text(r.get("messages") or [])
+                                   for r in records)), len(records))
+        if os.path.isfile(page):
+            with open(page, encoding="utf-8") as f:
+                check("the page has what the agent wrote",
+                      "NIGHTLY PAGE" in f.read(), "")
+
+        # ---- 3. the bookkeeping -------------------------------------------
+        status, payload = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
+        days = payload.get("days") or []
+        check("the journal lists the days",
+              any(d.get("date") == today() for d in days), str(days)[:300])
+        nightly = payload.get("nightly") or {}
+        check("the journal reports the round", nightly.get("date") == today(),
+              str(nightly)[:200])
+        check("the journal reports the hour", nightly.get("hour") == 23,
+              str(nightly)[:200])
+
+        # ---- 4. the round does not run twice for the same day -------------
+        del records[:]
+        status, payload = call(agent_port, "POST",
+                               "/api/workspaces/%s/journal/nightly" % wid, {})
+        check("the round does not run twice", not payload.get("ok"), str(payload)[:200])
+        check("the round says why it did not run",
+              "already ran" in str(payload.get("skipped", "")), str(payload)[:200])
+        check("the second round did not reach the model", not records, len(records))
+
+        # ---- 5. a day the workspace was not used on is not given a round --
+        del records[:]
+        status, payload = call(agent_port, "POST",
+                               "/api/workspaces/%s/journal/nightly" % wid,
+                               {"date": "2020-01-02"})
+        check("an unused day is not given a round", not payload.get("ok"),
+              str(payload)[:200])
+        check("the round says the day was unused",
+              "not used" in str(payload.get("skipped", "")), str(payload)[:200])
+        check("the unused day did not reach the model", not records, len(records))
+
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except Exception:
+            proc.kill()
+        mock.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print()
+    print("%d checks, %d failed" % (len(checks), len(failures)))
+    if failures:
+        print("FAILED: " + ", ".join(failures))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

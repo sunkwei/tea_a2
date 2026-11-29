@@ -268,6 +268,11 @@ struct Settings {
   /// budget is too small the rest is left out **and the model is told how
   /// many pages it did not see**.
   int memory_catalog_lines = 40;
+  /// The local hour at which the nightly journal round runs (docs/memory-design.md
+  /// R1): the agent is asked to write the day down once, near the end of the
+  /// evening. -1 => never. The round is a turn like any other, so it costs a
+  /// model call - which is why it is a setting and not a rule.
+  int journal_nightly_hour = 23;
   std::string reasoning_effort = "auto";
   double temperature = -1.0;  // < 0 => not set
   double top_p = -1.0;        // < 0 => not set

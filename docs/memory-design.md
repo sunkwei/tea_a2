@@ -37,7 +37,7 @@ dsh-world 的实测（它自己写在 NOTES.md 里）：多跳回忆题，**没�
 | L1 原文层 | 对话原文与工具轨迹 | `.tea_agent_run/sessions/*.json`、`.tea_agent_run/trajectories/*.jsonl` | 系统自动 | 会话内天然在上下文里；跨会话按需检索 | `memory_find(kinds=[conversation])` |
 | L2 日记层 | 每天一页的工作日记 | `.tea_agent_run/journal/YYYY-MM-DD.md` | agent | 否（目录里只给日期指针） | `memory_find(kinds=[journal])` |
 | L3 主题层 | 对某个对象/系统的当前理解，一主题一页 | `.tea_agent_run/knowledge/<slug>.md` | agent（人也能在 UI 改） | 否（正文按需读） | `memory_find(kinds=[knowledge])`、`knowledge_open(title)` |
-| L4 目录层 | 主题页目录 + 程序算出的索引 | `.tea_agent_run/knowledge/index.md` | agent 写描述，程序算关系 | 是，每会话一次 | `memory_find(kinds=[knowledge])` 也能命中 |
+| L4 目录层 | 主题页目录 + 程序算出的索引 | `.tea_agent_run/knowledge/index.md` | agent 写描述，程序算关系 | 是，每轮重算（在尾部） | `memory_find(kinds=[knowledge])` 也能命中 |
 
 四层之外，**结论层**（v1.2 的 `memory.json`）继续存在：它是四层里**值得常驻**的那部分结论的投影。
 关系是单向的：结论层不反向写回四层。
@@ -78,9 +78,10 @@ dsh-world 的实测（它自己写在 NOTES.md 里）：多跳回忆题，**没�
 
 - **存哪**：`.tea_agent_run/knowledge/index.md`（agent 自己写的目录）+ 程序算出的索引
   （页标题、mtime、字数、链接关系、指向但还没写的页）。
-- **注入**：**每会话一次**——会话开始、压缩之后、或闲置超过 N 小时（默认 24h）再开口时重读；
-  中途改了目录要等下次刷新。放在 prompt **尾部**（见 §4）。
-- **预算**：目录块默认 ≤ 40 行（`settings.yaml` 的 `memory_catalog_lines` 可改，0 = 不注入）；
+- **注入**：放在 prompt **尾部**（见 §4），**每轮重算**——目录块和记忆块、任务列表一样属于
+  「会变的那一块」，每轮重算的代价只是扫一次目录（几毫秒），换来的是「中途改了目录，下一轮就看得见」。
+  缓存纪律靠的是「放在尾部」而不是「少算几次」。
+- **预算**：目录块默认 ≤ 40 行 **且 ≤ 4000 字符**（`settings.yaml` 的 `memory_catalog_lines` 可改，0 = 不注入）；
   排序是**与本轮话题的相关度优先**（同一套 2-gram 相关度），其次最近改的；
   超预算时**写明"还有 N 页没列"**——只砍行数而不说砍了谁，模型就不知道自己还缺什么。
 - **人也能改**：主题页在网页的「记忆」页里能读、能改、能删（`GET/PUT/DELETE /api/workspaces/{id}/knowledge/{slug}`）。agent 用文件工具写同一批文件。
@@ -119,7 +120,7 @@ dsh-world 的实测（它自己写在 NOTES.md 里）：多跳回忆题，**没�
 ### `toolkit_memory_read`
 
 参数：`ref`（程序生成，不能手写）、`offset`（字符，默认 0）、`limit`（默认 2000，最多 16000）。
-返回**原文**（不是摘要），带 `nextOffset` / `totalChars`。会话被修订后旧 `ref` 报 `sourceChanged`。
+返回**原文**（不是摘要），带 `nextOffset` / `totalChars`。`ref` 指向的是**那条消息本身**，不带版本：会话被修订后，同一个 `ref` 读到的是修订后的内容。
 
 ### `toolkit_knowledge_open`
 
@@ -139,7 +140,7 @@ knowledge:<slug>#c<char_offset>         主题页里的一个位置
 
 ### 与现有工具的关系
 
-- `toolkit_history_search` **保留**（会话视角："我之前在哪个会话里干过这个"），内部复用同一套扫描器。
+- `toolkit_history_search` **保留**（会话视角："我之前在哪个会话里干过这个"）。它有自己的一套扫描器（`search_history`），语义与 `memory_find` 一致（字面匹配、区分大小写）；两套扫描器合并是以后的重构，不是现在的前提。
 - `toolkit_workspace_search` **保留**（工作区文件，与记忆无关）。
 - `toolkit_memory` **保留**（结论层的增删查）。
 
@@ -177,7 +178,7 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 | 块 | 位置 | 预算 | 刷新时机 |
 | --- | --- | --- | --- |
 | 结论层（notes） | 尾部 | ≤60 条（v1.2 不变） | 每步（内容变了就变） |
-| 目录层（L4） | 尾部，紧挨 notes | ≤40 行 / 4000 字符 | 会话开始 / 压缩后 / 闲置 >24h |
+| 目录层（L4） | 尾部，紧挨 notes | ≤40 行 / 4000 字符 | 每轮重算 |
 | L1/L2/L3 正文 | 不常驻 | — | 按需 `memory_find` / `memory_read` |
 | agent.md | 尾部 | 文件 ≤32 KB，注入 ≤6 KB | 每步 |
 
@@ -189,16 +190,16 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
    （`src/workspace.cpp`、`src/workspace.h`）。
 2. 三个新工具：`toolkit_memory_find` / `toolkit_memory_read` / `toolkit_knowledge_open`
    （`src/tools.cpp`）。**不改**现有三个工具的语义。
-3. `toolkit_history_search` 内部改用同一套扫描器。
+3. `toolkit_history_search` 与 `memory_find` 语义一致（字面匹配）；两者目前是各自独立的扫描器。
 
-验收：`python tests/smoke_memory_layers.py`（23 项）
+验收：`python tests/smoke_memory_layers.py`（30 项）
 ——写入四层 → 一次 find 查到四类 → read 读回原文（不切坏 UTF-8）→ 来源读不到时出现 `coverage`
 → 零命中给 `note` 而不是空数组 → `knowledge_open` 按标题打开并返回 `related`
 → 游标翻页落在不同的命中上 → `order=oldest` 时最旧的在前。
 
 已实现的落点：`src/workspace.h`（四层的结构体与接口）、`src/workspace.cpp`
 （扫描与检索）、`src/tools.cpp`（`toolkit_memory_find` / `toolkit_memory_read` /
-`toolkit_knowledge_open`）。`toolkit_history_search` 的语义没变。
+`toolkit_knowledge_open`）。`toolkit_history_search` 的语义没变（它仍是另一套扫描器）。
 
 ### P0b：缓存纪律（改 prompt 形态）—— **已落地**
 
@@ -227,9 +228,14 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 
 ### P2：L2 日记层—— **已落地**
 
-7. `journal/YYYY-MM-DD.md` + 触发机制（模型自发 或 `sched/` 任务队列 nightly）。
+7. `journal/YYYY-MM-DD.md` + 触发机制（模型自发，或 server 的 nightly 后台轮）。
 
 验收：跨天会话能在目录块里看到昨天的日记指针；find 能搜到日记正文。
+
+落点：指针在尾块里（`Workspace::journal_pointers` → `Agent::build_tail_block`），
+按**本地日**算今天/昨天（`util.cpp::local_date_string`）；nightly 轮在
+`src/server.cpp::journal_nightly_fire`，一天一轮，状态在 `journal_nightly.json`。
+测试：`tests/smoke_memory_journal_nightly.py`（21 项）。
 
 ### P3（可选，不排期）
 
@@ -261,13 +267,13 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 
 | # | 待办 | 下次怎么做 | 落点 |
 | --- | --- | --- | --- |
-| R1 | **日记的 nightly 触发器** | 任务队列的 schedule：每天 23:00 给这个工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。schedule 走队列的 `POST /api/schedules`（`cron` + `prompt` + `workspace_id`），到点就把那条 prompt 当一轮对话发出去。agent 侧不用改——写法已经在尾块里了 | sched/ 侧加一条默认 schedule；每台机器每个工作区一条 |
+| R1 | ~~**日记的 nightly 触发器**~~ | **已落地（2026-11-29，C++ 层）**：不再走任务队列的 schedule，改成 tea_a2 自己的后台线程——server 起来后每分钟看一眼本地钟，到了 `journal_nightly_hour`（默认 23，可按工作区在 `settings.yaml` 里改，`-1` 关掉）就给**当天用过**的工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。一天只发一次（状态写在 `journal_nightly.json`）；错过的那天开机后也会补上。也可以随时手动补：`POST /api/workspaces/{id}/journal/nightly`（可带 `{"date":"YYYY-MM-DD"}`） | `src/server.cpp::journal_nightly_fire` + `src/workspace.cpp::journal_nightly_state` |
 | R2 | **跨会话「近期原文块」** | dsh-world 的做法：最近 N 轮原文放在眼前。tea_a2 的会话本来就能恢复，收益一般；要做就放进尾块，按 `from`/`to` 取最近 N 轮 | `src/workspace.cpp` 取法 + 尾块 |
 | R3 | **记忆里的图片占位符 + 取回** | 图片在记忆里存成一行占位符（`[图片 sha256:… image/jpeg 宽×高 多少字节]`），新工具 `toolkit_memory_image` 凭那一行取回 | `src/workspace.cpp` + 一个新工具 |
 | R4 | **目录块里报告断链** | 链接关系已经现算（`knowledge_open` 的 `missing`），但目录块还没说「哪一页指向了还没写的页」 | `src/workspace.cpp::knowledge_catalog` |
 
-**建议的顺序**：R1（一次模型调用，最小）→ R3（要动图片存储）→ R2（改尾块，改动面最大）。
-R4 随时可加。
+**建议的顺序**：R3（要动图片存储）→ R2（改尾块，改动面最大）。R4 随时可加。
+R1 已经做完（见上），接下来从 R3 开始。
 
 **别做的**（§6 的规矩仍然成立）：向量检索、程序代写主题页、把四层倒进结论层、跨工作区共享。
 

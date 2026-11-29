@@ -1106,6 +1106,10 @@ struct TurnSpec {
   bool tools_given = false;
   /// The role the caller named (empty => the workspace's current role).
   std::string role_id;
+  /// Run the turn **without** a role. The nightly journal round is not a
+  /// stage of the operator's work: it is the machine writing the day down,
+  /// and a read-only stage must not be able to stop that.
+  bool skip_role = false;
   /// The role this turn runs under, resolved when the turn started and frozen
   /// for the turn: switching the role applies to the *next* turn.
   std::shared_ptr<const Role> role;
@@ -1941,6 +1945,15 @@ struct ApiServer::Impl {
   /// The background scan (started with the server). Joined in stop().
   std::thread recovery_thread;
 
+  /// The nightly journal round (docs/memory-design.md R1): at the hour the
+  /// operator set, the agent is asked to write the day down. The check runs
+  /// in the background - the server answers requests while it waits - and it
+  /// costs one model call for a workspace that was used that day.
+  std::thread journal_thread;
+  std::mutex journal_mu;
+  std::condition_variable journal_cv;
+  bool journal_stop = false;
+
   /// The messages that are waiting for a turn, per session. The queue belongs
   /// to the **session**, not to the turn: a message that waits for the turn to
   /// end has to outlive it.
@@ -1973,6 +1986,18 @@ struct ApiServer::Impl {
   /// The turn with this handle, as the records describe it. False when the
   /// records never heard of it.
   bool find_recovered_turn(const std::string& turn_id, RecoveredTurn* out);
+
+  /// The nightly journal round: the background loop that asks the workspaces
+  /// that were used today to write the day down.
+  void journal_nightly_loop();
+  void journal_nightly_check();
+  /// The hour at which this workspace wants its nightly round: the machine's
+  /// setting, overridden by the workspace's own settings.yaml (the layering
+  /// the workspace itself uses).
+  int journal_nightly_hour_for(const WorkspaceEntry& entry) const;
+  /// The round itself: a turn that writes the day down. The answer says what
+  /// happened - "fired" with the turn id, or why it did not run.
+  nlohmann::json journal_nightly_fire(const std::string& workspace_id, const std::string& day);
 
   /// What the records say about the last turn of a session. False when the
   /// last turn ended normally (or the user stopped it).
@@ -2912,7 +2937,7 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
   // starts, and frozen into the turn: switching the role applies to the
   // next turn, so a running turn never changes its own rules.
   std::shared_ptr<const Role> role;
-  {
+  if (!spec.skip_role) {
     std::string role_err;
     role = role_for_turn(turn->workspace, spec.role_id, &role_err);
     if (!role_err.empty()) return fail(400, "bad_request", role_err);
@@ -3227,6 +3252,183 @@ void ApiServer::Impl::start_queued_turn_if_idle(const std::string& session_id) {
   std::shared_ptr<InsertQueue> queue = session_queue(session_id);
   if (!queue || queue->empty()) return;
   start_next_queued_turn(session_id, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The nightly journal round (docs/memory-design.md R1).
+//
+// The round is a turn like any other: the agent is asked to write the day
+// down, and it writes the page with its file tools. It runs in the
+// background of the server, because nobody is there at 23:00 to press a
+// button - the point of the round is that the day gets written down even
+// when the person has already gone to bed.
+//
+// It costs one model call per workspace that was used that day, so a
+// workspace nobody touched is not given a round: there is no day to write
+// down. The hour is a setting (23 by default, -1 switches the round off).
+// ---------------------------------------------------------------------------
+
+void ApiServer::Impl::journal_nightly_loop() {
+  while (true) {
+    // The check comes before the wait: a machine that was off when the hour
+    // came back on writes the day down as soon as it is up - the round is
+    // about the day, not about the minute it was supposed to start.
+    if (!draining.load()) {
+      try {
+        journal_nightly_check();
+      } catch (const std::exception& e) {
+        LOG_WARN("journal: the nightly round failed: ", e.what());
+      }
+    }
+    {
+      std::unique_lock<std::mutex> lock(journal_mu);
+      if (journal_cv.wait_for(lock, std::chrono::seconds(60),
+                              [this] { return journal_stop; })) {
+        break;
+      }
+    }
+  }
+}
+
+int ApiServer::Impl::journal_nightly_hour_for(const WorkspaceEntry& entry) const {
+  Settings effective = config->settings;
+  const std::string run_dir =
+      entry.run_dir.empty() ? path_join(entry.path, ".tea_agent_run") : entry.run_dir;
+  std::string err;
+  if (!apply_settings_yaml(&effective, path_join(run_dir, "settings.yaml"), &err)) {
+    // No file (or a broken one): the machine's setting stands.
+    return config->settings.journal_nightly_hour;
+  }
+  return effective.journal_nightly_hour;
+}
+
+void ApiServer::Impl::journal_nightly_check() {
+  const int64_t now = now_ms();
+  const int hour_now = local_hour_of_day(now);
+  const std::string today = local_date_string(now);
+
+  std::vector<WorkspaceEntry> entries;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
+      entries.push_back(registry->entries()[i]);
+    }
+  }
+
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    const int hour = journal_nightly_hour_for(entries[i]);
+    if (hour < 0 || hour > 23) continue;   // the round is switched off
+    if (hour_now < hour) continue;         // not yet today
+    const std::string run_dir =
+        entries[i].run_dir.empty() ? path_join(entries[i].path, ".tea_agent_run")
+                                   : entries[i].run_dir;
+    const NightlyJournalState state = Workspace::journal_nightly_state_at(run_dir);
+    if (state.date == today) continue;      // it already ran today
+    const nlohmann::json result = journal_nightly_fire(entries[i].id, today);
+    if (result.value("ok", false)) {
+      LOG_INFO("journal: the nightly round wrote ", today, " for workspace ", entries[i].id,
+               " (turn ", result.value("turn_id", std::string()), ")");
+    } else {
+      LOG_INFO("journal: no nightly round for workspace ", entries[i].id, ": ",
+               result.value("skipped", result.value("error", std::string("unknown"))));
+    }
+  }
+}
+
+nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspace_id,
+                                                     const std::string& day) {
+  nlohmann::json out = nlohmann::json::object();
+  out["workspace_id"] = workspace_id;
+  out["date"] = day;
+
+  Workspace ws;
+  std::string err;
+  if (!open_workspace(workspace_id, &ws, &err)) {
+    out["ok"] = false;
+    out["error"] = err;
+    return out;
+  }
+
+  const NightlyJournalState state = ws.journal_nightly_state();
+  if (state.date == day) {
+    out["ok"] = false;
+    out["skipped"] = "the round already ran today";
+    return out;
+  }
+  // A day nobody worked on is a day with nothing to write down.
+  if (!ws.active_on(day)) {
+    out["ok"] = false;
+    out["skipped"] = "the workspace was not used that day";
+    return out;
+  }
+
+  // The session the rounds run in: one per workspace, so the nights follow
+  // each other instead of piling up a session a day.
+  std::string session_id = state.session_id;
+  if (session_id.empty()) {
+    Session created;
+    if (!ws.create_session("夜间日记", &created, &err)) {
+      out["ok"] = false;
+      out["error"] = err;
+      return out;
+    }
+    session_id = created.info.id;
+  }
+
+  // The window of the day in UTC - the conversation layer is stamped in UTC,
+  // and the day is a local one.
+  int64_t from_ms = 0;
+  int64_t to_ms = 0;
+  if (!local_day_bounds_ms(day, &from_ms, &to_ms)) {
+    out["ok"] = false;
+    out["error"] = "a day is YYYY-MM-DD";
+    return out;
+  }
+  const std::string from = iso8601_from_unix(from_ms / 1000);
+  const std::string to = iso8601_from_unix(to_ms / 1000);
+
+  TurnSpec spec;
+  spec.workspace_id = workspace_id;
+  spec.session_id = session_id;
+  spec.message =
+      "Nightly journal round: write down the day.\n"
+      "Today is " + day + " (local time); the conversations of today are between " + from +
+      " and " + to + ".\n"
+      "Look at what happened today in this workspace - toolkit_memory_find with "
+      "kinds=[\"conversation\"], from=\"" + from + "\", to=\"" + to +
+      "\", and toolkit_history_search for what was said - and write the day's page: "
+      ".tea_agent_run/journal/" + day + ".md. What was done, what came of it, what got in the "
+      "way: the process, not the conclusion. Write only what happened; if there is nothing worth "
+      "remembering, write one line saying so.";
+  // The round is not a stage of the operator's work: it runs under the
+  // machine's provider, with the tools it needs and no shell.
+  spec.skip_role = true;
+  spec.tools = {"toolkit_file", "toolkit_memory_find", "toolkit_memory_read",
+                "toolkit_history_search", "toolkit_workspace_search"};
+  spec.tools_given = true;
+  spec.request_id = "nightly-journal-" + day;
+
+  TurnError terr;
+  std::shared_ptr<ChatTurn> turn = launch_turn(spec, &terr);
+  if (!turn) {
+    out["ok"] = false;
+    out["error"] = terr.message;
+    return out;
+  }
+
+  NightlyJournalState next;
+  next.date = day;
+  next.session_id = session_id;
+  next.turn_id = turn->turn_id;
+  next.at = now_iso8601();
+  ws.journal_nightly_mark(next);
+
+  out["ok"] = true;
+  out["turn_id"] = turn->turn_id;
+  out["session_id"] = session_id;
+  out["from"] = from;
+  out["to"] = to;
+  return out;
 }
 
 void ApiServer::Impl::install_routes() {
@@ -6228,6 +6430,33 @@ void ApiServer::Impl::install_routes() {
   // ---- the journal (L2) -------------------------------------------------
   // One page per day: what happened, in the order it happened. The agent
   // writes it; a person can read and fix it here.
+  // The nightly round, on demand: the same turn the background job starts at
+  // the configured hour, started now. A day that was not written down (the
+  // machine was off, the round was switched off) can still be written down
+  // without waiting for the next evening.
+  svr.Post(R"(/api/workspaces/([^/]+)/journal/nightly)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             nlohmann::json body;
+             if (!parse_json_body(req, &body, res)) return;
+             const std::string day =
+                 body.is_object() && body.contains("date") && body["date"].is_string()
+                     ? body["date"].get<std::string>()
+                     : local_date_string(now_ms());
+             if (day.size() != 10) {
+               send_error(res, 400, "bad_request", "a day is YYYY-MM-DD");
+               return;
+             }
+             const nlohmann::json result = journal_nightly_fire(req.matches[1].str(), day);
+             if (!result.value("ok", false)) {
+               // "skipped" is not an error: the round had nothing to do.
+               nlohmann::json j = result;
+               j["ok"] = false;
+               send_json(res, j);
+               return;
+             }
+             send_json(res, result);
+           });
+
   svr.Get(R"(/api/workspaces/([^/]+)/journal)",
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
@@ -6239,6 +6468,13 @@ void ApiServer::Impl::install_routes() {
             nlohmann::json j = nlohmann::json::object();
             j["days"] = ws.journal_days();
             j["dir"] = ws.display_path(ws.journal_dir());
+            const NightlyJournalState nightly = ws.journal_nightly_state();
+            j["nightly"] = nlohmann::json::object();
+            j["nightly"]["hour"] = ws.settings().journal_nightly_hour;
+            j["nightly"]["date"] = nightly.date;
+            j["nightly"]["at"] = nightly.at;
+            j["nightly"]["session_id"] = nightly.session_id;
+            j["nightly"]["turn_id"] = nightly.turn_id;
             send_json(res, j);
           });
 
@@ -8295,6 +8531,10 @@ bool ApiServer::start(const ServerOptions& options, std::string* err) {
   // answering requests while it works, and a caller that asks before it is
   // done waits for it instead of reading the same files a second time.
   impl_->recovery_thread = std::thread([this]() { impl_->scan_recovery(false); });
+
+  // The nightly journal round: the day gets written down even when nobody is
+  // there to ask for it (docs/memory-design.md R1).
+  impl_->journal_thread = std::thread([this]() { impl_->journal_nightly_loop(); });
   return true;
 }
 
@@ -8315,6 +8555,14 @@ void ApiServer::stop() {
   // The background scan touches the impl, so it has to be done before the
   // object goes away.
   if (impl_->recovery_thread.joinable()) impl_->recovery_thread.join();
+  // The nightly round waits at most a minute between checks; it is woken up
+  // so the server does not wait for it on the way out.
+  {
+    std::lock_guard<std::mutex> lock(impl_->journal_mu);
+    impl_->journal_stop = true;
+  }
+  impl_->journal_cv.notify_all();
+  if (impl_->journal_thread.joinable()) impl_->journal_thread.join();
 }
 
 bool ApiServer::is_running() const { return impl_ && impl_->server.is_running(); }

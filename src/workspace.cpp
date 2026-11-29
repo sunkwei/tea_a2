@@ -3180,6 +3180,10 @@ constexpr std::size_t kLayerMaxHitsPerFile = 20;
 constexpr std::size_t kLayerMaxCollected = 5000;
 /// How much of one page a search reads.
 constexpr std::size_t kLayerMaxFileBytes = 4u * 1024u * 1024u;
+/// The character budget of the catalog block in the prompt
+/// (docs/memory-design.md 4.4): forty lines is the line budget, this is what
+/// keeps a line of a long description from blowing the block up.
+constexpr std::size_t kCatalogCharBudget = 4000;
 
 struct LayerFile {
   std::string path;
@@ -3942,10 +3946,19 @@ KnowledgeCatalog Workspace::knowledge_catalog(const std::string& focus,
 
   std::ostringstream body;
   std::size_t listed = 0;
+  std::size_t chars = 0;
   for (std::size_t i = 0; i < pages.size() && listed < max_lines; ++i) {
-    body << "- [[" << pages[i].title << "]]";
-    if (!pages[i].description.empty()) body << " " << pages[i].description;
-    body << "\n";
+    std::ostringstream line;
+    line << "- [[" << pages[i].title << "]]";
+    if (!pages[i].description.empty()) line << " " << pages[i].description;
+    line << "\n";
+    const std::string text = line.str();
+    // The budget is lines AND characters (docs/memory-design.md 4.4): forty
+    // lines of long descriptions are far more than the block is allowed to
+    // cost, and the character cap is what keeps that true.
+    if (listed > 0 && chars + text.size() > kCatalogCharBudget) break;
+    body << text;
+    chars += text.size();
     ++listed;
   }
   out.listed = static_cast<int>(listed);
@@ -4126,6 +4139,106 @@ std::vector<nlohmann::json> Workspace::journal_days() const {
               return a.value("date", std::string()) > b.value("date", std::string());
             });
   return out;
+}
+
+JournalPointers Workspace::journal_pointers(std::size_t max_days) const {
+  JournalPointers out;
+  const int64_t now = now_ms();
+  out.today = local_date_string(now);
+  const std::string yesterday = local_date_offset_days(now, -1);
+  const std::vector<nlohmann::json> days = journal_days();
+  out.days = static_cast<int>(days.size());
+
+  std::ostringstream body;
+  std::size_t listed = 0;
+  for (std::size_t i = 0; i < days.size() && listed < max_days; ++i) {
+    const std::string date = days[i].value("date", std::string());
+    if (date.empty()) continue;
+    std::string title = days[i].value("title", std::string());
+    // The heading of a journal page is usually the date itself; saying it
+    // twice wastes the line.
+    if (title == date) title.clear();
+    body << "- " << date;
+    if (date == out.today) {
+      body << " (today)";
+    } else if (date == yesterday) {
+      body << " (yesterday)";
+    }
+    body << " - journal:" << date << ".md";
+    if (!title.empty()) {
+      body << " - \"" << truncate_utf8(title, 80) << "\"";
+    }
+    body << "\n";
+    ++listed;
+  }
+  out.listed = static_cast<int>(listed);
+
+  std::ostringstream text;
+  text << "Journal days (one page per day; today, local time, is " << out.today << "):";
+  if (listed == 0) {
+    text << " none yet.\n";
+  } else {
+    text << "\n" << body.str();
+  }
+  const std::size_t hidden = days.size() - listed;
+  if (hidden > 0) {
+    text << "(" << hidden << " more day" << (hidden == 1 ? "" : "s")
+         << " with a page not listed; find them with "
+            "toolkit_memory_find(kinds=[\"journal\"]))\n";
+  }
+  text << "The page itself is not in the prompt: read one with "
+          "toolkit_memory_read(ref=\"journal:<date>.md\").\n";
+  out.text = text.str();
+  return out;
+}
+
+std::string Workspace::journal_nightly_file() const {
+  return path_join(run_dir_, "journal_nightly.json");
+}
+
+NightlyJournalState Workspace::journal_nightly_state_at(const std::string& run_dir) {
+  NightlyJournalState state;
+  if (run_dir.empty()) return state;
+  bool ok = false;
+  const nlohmann::json j = read_json_file(path_join(run_dir, "journal_nightly.json"), &ok);
+  if (!ok || !j.is_object()) return state;
+  auto str_of = [&](const char* key) -> std::string {
+    auto it = j.find(key);
+    return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string();
+  };
+  state.date = str_of("date");
+  state.session_id = str_of("session_id");
+  state.turn_id = str_of("turn_id");
+  state.at = str_of("at");
+  return state;
+}
+
+NightlyJournalState Workspace::journal_nightly_state() const {
+  return journal_nightly_state_at(run_dir_);
+}
+
+bool Workspace::active_on(const std::string& date) const {
+  const std::vector<SessionInfo> sessions = list_sessions();
+  for (std::size_t i = 0; i < sessions.size(); ++i) {
+    int64_t ms = 0;
+    if (!iso8601_to_unix_ms(sessions[i].updated_at, &ms)) continue;
+    if (local_date_string(ms) == date) return true;
+  }
+  return false;
+}
+
+bool Workspace::journal_nightly_mark(const NightlyJournalState& state) const {
+  nlohmann::json j = nlohmann::json::object();
+  j["date"] = state.date;
+  j["session_id"] = state.session_id;
+  j["turn_id"] = state.turn_id;
+  j["at"] = state.at;
+  std::string err;
+  if (!write_file_atomic(journal_nightly_file(), dump_json(j, 2) + "\n", &err)) {
+    LOG_WARN("journal: cannot remember the nightly round: ", err);
+    return false;
+  }
+  return true;
 }
 
 bool Workspace::journal_read(const std::string& date, std::string* content,
