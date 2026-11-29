@@ -26,6 +26,14 @@ struct ToolCall {
 struct ImageAttachment {
   std::string path;
   std::string mime;  // image/png, image/jpeg, image/webp, image/gif
+  /// What the picture is, filled in when it is attached: the hash of its
+  /// bytes, its pixel size and how many bytes it has. The memory layers
+  /// show these as a one-line placeholder, and toolkit_memory_image takes
+  /// that hash back to the picture itself.
+  std::string sha256;
+  int width = 0;
+  int height = 0;
+  long long bytes = 0;
 };
 
 struct Message {

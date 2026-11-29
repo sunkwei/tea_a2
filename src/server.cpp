@@ -3019,17 +3019,26 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
                       "image " + std::to_string(i + 1) +
                           " is not a PNG, JPEG, GIF or WebP (identified by content, not by name)");
         }
-        const std::string file =
-            path_join(artifacts, "img_" + random_hex(8) + image_extension_for(mime));
+        // Stored by the fingerprint of its bytes: the same picture is stored
+        // once, and the fingerprint is how the memory layers point at it.
+        std::string stored_path;
+        std::string stored_sha;
+        int stored_width = 0;
+        int stored_height = 0;
         std::string io_err;
-        if (!write_file(file, bytes, false, &io_err)) {
+        if (!turn->workspace.store_picture("", bytes, mime, &stored_path, &stored_sha,
+                                            &stored_width, &stored_height, &io_err)) {
           return fail(500, "io_error", "cannot store the image: " + io_err);
         }
         ImageAttachment att;
         att.mime = mime;
         // Workspace-relative, so the session file stays portable and the /raw
         // route can serve it back to the UI.
-        att.path = turn->workspace.display_path(file);
+        att.path = stored_path;
+        att.sha256 = stored_sha;
+        att.width = stored_width;
+        att.height = stored_height;
+        att.bytes = static_cast<long long>(bytes.size());
         images.push_back(att);
       }
       LOG_INFO("chat: ", images.size(), " image attachment(s) stored under ", artifacts);

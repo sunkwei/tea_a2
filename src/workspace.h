@@ -281,6 +281,10 @@ struct MemoryLayerItem {
   std::string who;    ///< "user" | "assistant" (empty for the written layers)
   std::string text;   ///< the excerpt
   std::string source; ///< the session id, the file name or the slug
+  /// The pictures this hit carries, one placeholder line each. The picture
+  /// itself is a file, not text: the line says which file it is (by its
+  /// fingerprint), so the model can ask for it back.
+  std::vector<std::string> images;
 };
 
 /// What one search found - and what it could not read.
@@ -328,6 +332,8 @@ struct MemoryLayerRead {
   std::string time;
   std::string who;
   std::string content;
+  /// The pictures behind this ref, one placeholder line each.
+  std::vector<std::string> images;
   std::size_t offset = 0;
   std::size_t total_chars = 0;
   bool has_next = false;
@@ -453,6 +459,28 @@ class Workspace {
   bool journal_read(const std::string& date, std::string* content, std::string* err) const;
   /// Write one day's page.
   bool journal_write(const std::string& date, const std::string& content,
+                     std::string* err) const;
+  /// The one-line placeholder a picture leaves in the memory layers:
+  /// "[图片 sha256:… image/png 800x600 12345 字节]". The picture is a file,
+  /// not text - this line says which file it is, so a search finds "there
+  /// was a picture" and toolkit_memory_image can hand it back.
+  std::string image_placeholder_line(const ImageAttachment& att) const;
+  /// The fingerprint of a picture: the hash of its bytes. The session file
+  /// keeps it; a picture stored before that is hashed here (and cached).
+  std::string image_fingerprint(const ImageAttachment& att) const;
+  /// The file behind a picture fingerprint, inside this workspace's artifacts.
+  /// The fingerprint may be a prefix: the placeholder line in the memory
+  /// layers shows the first twelve characters. Empty when this workspace has
+  /// no such picture.
+  bool find_image_by_sha(const std::string& sha, std::string* out_path,
+                         std::string* out_mime, std::string* out_sha) const;
+  /// Store a picture's bytes under the artifacts directory and describe it.
+  /// The file is named after the fingerprint of its bytes, so the same
+  /// picture is stored once and a fingerprint names the file. `subdir` is
+  /// "" (the artifacts directory itself) or "images".
+  bool store_picture(const std::string& subdir, const std::string& bytes,
+                     const std::string& mime, std::string* out_path,
+                     std::string* out_sha, int* out_width, int* out_height,
                      std::string* err) const;
   std::string memory_file() const;
   /// Where an evicted note is kept (`memory/evicted.jsonl`): the note itself is

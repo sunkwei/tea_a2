@@ -269,11 +269,11 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 | --- | --- | --- | --- |
 | R1 | ~~**日记的 nightly 触发器**~~ | **已落地（2026-11-29，C++ 层）**：不再走任务队列的 schedule，改成 tea_a2 自己的后台线程——server 起来后每分钟看一眼本地钟，到了 `journal_nightly_hour`（默认 23，可按工作区在 `settings.yaml` 里改，`-1` 关掉）就给**当天用过**的工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。一天只发一次（状态写在 `journal_nightly.json`）；错过的那天开机后也会补上。也可以随时手动补：`POST /api/workspaces/{id}/journal/nightly`（可带 `{"date":"YYYY-MM-DD"}`） | `src/server.cpp::journal_nightly_fire` + `src/workspace.cpp::journal_nightly_state` |
 | R2 | **跨会话「近期原文块」** | dsh-world 的做法：最近 N 轮原文放在眼前。tea_a2 的会话本来就能恢复，收益一般；要做就放进尾块，按 `from`/`to` 取最近 N 轮 | `src/workspace.cpp` 取法 + 尾块 |
-| R3 | **记忆里的图片占位符 + 取回** | 图片在记忆里存成一行占位符（`[图片 sha256:… image/jpeg 宽×高 多少字节]`），新工具 `toolkit_memory_image` 凭那一行取回 | `src/workspace.cpp` + 一个新工具 |
-| R4 | **目录块里报告断链** | 链接关系已经现算（`knowledge_open` 的 `missing`），但目录块还没说「哪一页指向了还没写的页」 | `src/workspace.cpp::knowledge_catalog` |
+| R3 | ~~**记忆里的图片占位符 + 取回**~~ | **已落地（2026-11-29）**：图片在记忆里存成一行占位符（`[图片 sha256:949e22933c7b image/png 4x3 73 字节]`），新工具 `toolkit_memory_image` 凭那一行把图片取回。**图片按内容寻址存储**：存进 artifacts 目录时文件名就是它的 sha256，所以同一张图只存一份，指纹直接就是文件名（短前缀即可定位）。会话里记着指纹、类型、像素尺寸和字节数；`memory_find` 命中带图的消息时给 `images` 数组（一行一张），`memory_read` 同理 | `src/workspace.cpp::image_placeholder_line` + `src/tools.cpp::tool_memory_image` |
+| R4 | ~~**目录块里报告断链**~~ | **已落地（2026-11-29）**：目录块现在点名「哪些链接指向了还没写的页」（`[[Nowhere]] (from MQTT Broker)`），不用等模型自己撞上 | `src/workspace.cpp::knowledge_catalog` |
 
-**建议的顺序**：R3（要动图片存储）→ R2（改尾块，改动面最大）。R4 随时可加。
-R1 已经做完（见上），接下来从 R3 开始。
+**建议的顺序**：R2（跨会话「近期原文块」，改尾块，改动面最大）。
+R1、R3、R4 都已做完（见上），接下来从 R2 开始。
 
 **别做的**（§6 的规矩仍然成立）：向量检索、程序代写主题页、把四层倒进结论层、跨工作区共享。
 
@@ -284,4 +284,6 @@ R1 已经做完（见上），接下来从 R3 开始。
 | `tests/smoke_memory_layers.py`（30 项） | 四层一次查完、ref 读原文、coverage、零命中提示、游标翻页与失效、目录块的排序与省略提示 |
 | `tests/ui_memory_layers.mjs`（10 项） | 网页里列出/打开/保存/新建/删除主题页 |
 | `tests/smoke_memory_weights.py`（45 项） | 结论层的权重基线（尾块之后仍成立） |
+| `tests/smoke_memory_journal_nightly.py`（21 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘 |
+| `tests/smoke_memory_images.py`（34 项） | 记忆里的图片：指纹进会话、检索给占位行、凭指纹取回原图、找不到就拒绝、四种格式的尺寸从各自文件头读出、目录块报告断链 |
 | `tests/e2e.ps1`（158 项） | 整体回归 |

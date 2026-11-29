@@ -736,6 +736,7 @@ ToolResult tool_memory_find(const nlohmann::json& args, const ToolContext& ctx) 
     if (!item.title.empty()) j["title"] = item.title;
     if (!item.who.empty()) j["who"] = item.who;
     j["text"] = item.text;
+    if (!item.images.empty()) j["images"] = item.images;
     items.push_back(j);
   }
   nlohmann::json out = nlohmann::json::object();
@@ -787,6 +788,7 @@ ToolResult tool_memory_read(const nlohmann::json& args, const ToolContext& ctx) 
   if (!read.time.empty()) out["time"] = read.time;
   if (!read.who.empty()) out["who"] = read.who;
   out["content"] = read.content;
+  if (!read.images.empty()) out["images"] = read.images;
   out["offset"] = static_cast<long long>(read.offset);
   if (read.has_next) {
     out["nextOffset"] = static_cast<long long>(read.offset + read.content.size());
@@ -794,6 +796,94 @@ ToolResult tool_memory_read(const nlohmann::json& args, const ToolContext& ctx) 
   out["totalChars"] = static_cast<long long>(read.total_chars);
   result.ok = true;
   result.output = dump_json(out);
+  return result;
+}
+
+// toolkit_memory_image
+//
+// The pictures in the memory layers are files, not text: the search shows one
+// line per picture ("[图片 sha256:… image/png 800x600 12345 字节]"), and this
+// tool hands the picture itself back. The model gets the bytes the same way
+// toolkit_load_image does it - as an attachment on a follow-up message, the
+// only place the wire format accepts an image.
+ToolResult tool_memory_image(const nlohmann::json& args, const ToolContext& ctx) {
+  ToolResult result;
+  if (!ctx.workspace) {
+    result.output = "error: no workspace is active";
+    return result;
+  }
+  if (ctx.model && !ctx.model->supports_vision) {
+    result.output =
+        "error: the active model does not declare vision support (supports_vision: false), so "
+        "a picture cannot be shown. The memory search still tells you that the picture is there.";
+    return result;
+  }
+  // The model may pass the whole placeholder line ("[图片 sha256:abc… ]")
+  // instead of the bare fingerprint: take the hex out of whatever it sent.
+  std::string want = to_lower(trim(arg_str(args, "sha256")));
+  const std::size_t marker = want.find("sha256:");
+  if (marker != std::string::npos) {
+    want = want.substr(marker + 7);
+    std::string hex;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+      const char c = want[i];
+      const bool is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      if (!is_hex) break;
+      hex.push_back(c);
+    }
+    want = hex;
+  }
+  if (want.size() < 8) {
+    result.output =
+        "error: 'sha256' is required: the fingerprint of the picture, as it appears in the "
+        "[图片 sha256:… ] line of the memory search (at least 8 hex characters).";
+    return result;
+  }
+  std::string path;
+  std::string mime;
+  std::string sha;
+  if (!ctx.workspace->find_image_by_sha(want, &path, &mime, &sha)) {
+    result.output =
+        "error: no picture with that fingerprint in this workspace. The memory search lists the "
+        "fingerprints it knows; a picture whose file was deleted cannot be brought back.";
+    return result;
+  }
+  // The bytes are read here so that the tool fails honestly when the file is
+  // gone, and so the mime is the one the bytes say - not the one the file name
+  // claims. The path comes from this workspace's own artifacts directory, so
+  // it is read directly: the runtime directory does not have to live inside
+  // the workspace root, and the file tools' boundary does not apply to it.
+  std::string bytes;
+  if (!read_file_binary(path, &bytes)) {
+    result.output = "error: the picture is listed in the memory but its file cannot be read";
+    return result;
+  }
+  const char* sniffed = sniff_image_mime(bytes);
+  if (!sniffed) {
+    result.output = "error: the file behind that fingerprint is not an image any more";
+    return result;
+  }
+  ImageAttachment att;
+  att.mime = sniffed;
+  // Workspace-relative, the way a stored picture is recorded.
+  att.path = ctx.workspace->display_path(path);
+  att.sha256 = sha;
+  int width = 0;
+  int height = 0;
+  image_dimensions(bytes, &width, &height);
+  att.width = width;
+  att.height = height;
+  att.bytes = static_cast<long long>(bytes.size());
+  result.ok = true;
+  result.images.push_back(att);
+  result.meta = nlohmann::json::object();
+  result.meta["path"] = att.path;
+  result.meta["mime"] = att.mime;
+  result.meta["sha256"] = att.sha256;
+  result.output = "the picture " + att.path + " (" + att.mime + ", " +
+                  std::to_string(att.width) + "x" + std::to_string(att.height) + ", " +
+                  human_size(static_cast<uint64_t>(att.bytes)) +
+                  ") is attached to the conversation as an image you can see.";
   return result;
 }
 
@@ -1362,22 +1452,28 @@ ToolResult tool_load_image(const nlohmann::json& args, const ToolContext& ctx) {
   }
 
   // Copy, do not reference: the source is the user's file and it may be
-  // regenerated, moved or deleted while the session still refers to it.
-  const std::string dir = path_join(ctx.workspace->artifacts_dir(), "images");
-  if (!make_dirs(dir)) {
-    result.output = "error: cannot create " + dir;
-    return result;
-  }
-  const std::string file = path_join(dir, "img_" + random_hex(8) + image_extension_for(mime));
-  if (!write_file(file, bytes, false, &err)) {
-    result.output = "error: cannot store the image: " + err;
+  // regenerated, moved or deleted while the session still refers to it. The
+  // copy is named after the fingerprint of its bytes, so the same picture is
+  // stored once and a fingerprint names the file.
+  std::string stored_path;
+  std::string stored_sha;
+  int stored_width = 0;
+  int stored_height = 0;
+  std::string store_error;
+  if (!ctx.workspace->store_picture("images", bytes, mime, &stored_path, &stored_sha,
+                                     &stored_width, &stored_height, &store_error)) {
+    result.output = "error: cannot store the image: " + store_error;
     return result;
   }
 
   ImageAttachment att;
   att.mime = mime;
   // Workspace-relative: the session file stays portable and /raw can serve it.
-  att.path = ctx.workspace->display_path(file);
+  att.path = stored_path;
+  att.sha256 = stored_sha;
+  att.width = stored_width;
+  att.height = stored_height;
+  att.bytes = static_cast<long long>(bytes.size());
 
   result.ok = true;
   result.images.push_back(att);
@@ -2721,20 +2817,23 @@ ToolResult tool_mcp(const std::string& name, const nlohmann::json& args, const T
           "\n(the MCP server sent an image, but this turn has no workspace to store it in)";
       continue;
     }
-    const std::string dir = path_join(ctx.workspace->artifacts_dir(), "images");
-    if (!make_dirs(dir)) {
-      result.output += "\n(cannot create " + dir + " to store the image the MCP server sent)";
-      continue;
-    }
-    const std::string file = path_join(dir, "mcp_" + random_hex(8) + image_extension_for(sniffed));
-    std::string write_error;
-    if (!write_file(file, bytes, false, &write_error)) {
-      result.output += "\n(cannot store the image the MCP server sent: " + write_error + ")";
+    std::string stored_path;
+    std::string stored_sha;
+    int stored_width = 0;
+    int stored_height = 0;
+    std::string store_error;
+    if (!ctx.workspace->store_picture("images", bytes, sniffed, &stored_path, &stored_sha,
+                                       &stored_width, &stored_height, &store_error)) {
+      result.output += "\n(cannot store the image the MCP server sent: " + store_error + ")";
       continue;
     }
     ImageAttachment att;
     att.mime = sniffed;
-    att.path = ctx.workspace->display_path(file);
+    att.path = stored_path;
+    att.sha256 = stored_sha;
+    att.width = stored_width;
+    att.height = stored_height;
+    att.bytes = static_cast<long long>(bytes.size());
     result.images.push_back(att);
     result.meta["path"] = att.path;
     result.output += "\n(the MCP server also sent an image: " + att.path + ")";
@@ -2958,8 +3057,10 @@ ToolRegistry::ToolRegistry() {
         "sourceId picks one session, journal file or page. limit defaults to 8, at most 100; pass "
         "the nextCursor back as cursor for the next page. Every hit carries a ref: use it with "
         "toolkit_memory_read to read the original text - a ref only proves where the words are, "
-        "not that they say what you think. When a source could not be read the result carries a "
-        "'coverage' note, and zero hits does not mean it never happened. "
+        "not that they say what you think. A hit that carried a picture says so in 'images', one "
+        "[图片 sha256:… ] line each; toolkit_memory_image brings that picture back so you can "
+        "look at it. When a source could not be read the result carries a 'coverage' note, and "
+        "zero hits does not mean it never happened. "
         "一次查完四层记忆：对话原文、日记、主题页；字面匹配，命中带 ref，可再读原文。";
     def.parameters = nlohmann::json::parse(R"JSON({
       "type": "object",
@@ -2998,6 +3099,27 @@ ToolRegistry::ToolRegistry() {
         "limit": { "type": "integer", "description": "How much to read (default 2000, at most 16000)." }
       },
       "required": ["ref"]
+    })JSON");
+    defs_.push_back(def);
+  }
+  {
+    ToolDef def;
+    def.name = "toolkit_memory_image";
+    def.description =
+        "Bring back a picture that the memory search found. The search shows one line per "
+        "picture (\"[图片 sha256:… image/png 800x600 12345 字节]\") - the picture itself is a "
+        "file, not text. Pass the fingerprint from that line and the picture is attached to the "
+        "conversation so you can look at it again. Requires a model with vision support. "
+        "把记忆里的图片取回来重新看。";
+    def.parameters = nlohmann::json::parse(R"JSON({
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "description": "The fingerprint of the picture, as in the [图片 sha256:… ] line of the memory search. The whole line is accepted too."
+        }
+      },
+      "required": ["sha256"]
     })JSON");
     defs_.push_back(def);
   }
@@ -3568,6 +3690,7 @@ ToolResult ToolRegistry::execute(const std::string& name, const nlohmann::json& 
     else if (name == "toolkit_memory") result = tool_memory(arguments, ctx);
     else if (name == "toolkit_memory_find") result = tool_memory_find(arguments, ctx);
     else if (name == "toolkit_memory_read") result = tool_memory_read(arguments, ctx);
+    else if (name == "toolkit_memory_image") result = tool_memory_image(arguments, ctx);
     else if (name == "toolkit_knowledge_open") result = tool_knowledge_open(arguments, ctx);
     else if (name == "toolkit_todo") result = tool_todo(arguments, ctx);
     else if (name == "toolkit_load_image") result = tool_load_image(arguments, ctx);

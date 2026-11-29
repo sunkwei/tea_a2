@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -19,6 +20,7 @@
 #include "env.h"
 #include "gzip.h"
 #include "log.h"
+#include "sha256.h"
 #include "state_lock.h"
 #include "trajectory.h"
 #include "util.h"
@@ -3440,6 +3442,198 @@ std::string Workspace::journal_dir() const { return path_join(run_dir_, "journal
 
 std::string Workspace::knowledge_dir() const { return path_join(run_dir_, "knowledge"); }
 
+// ---------------------------------------------------------------------------
+// The pictures in the memory layers (docs/memory-design.md R3).
+//
+// A picture is a file, not text: the conversation file holds the path, the
+// type and the fingerprint of the bytes. What the memory layers show is one
+// line per picture - "[图片 sha256:… image/png 800x600 12345 字节]" - and
+// that line is what the model can search for and hand back to
+// toolkit_memory_image, which finds the file by its fingerprint and attaches
+// it to the conversation again.
+// ---------------------------------------------------------------------------
+namespace {
+
+/// The extensions a picture can have here: the same four the agent accepts.
+bool layer_image_extension(const std::string& ext) {
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" ||
+         ext == ".webp";
+}
+
+/// The absolute path of a stored picture. The message holds a workspace
+/// relative path; the runtime directory does not have to live inside the
+/// workspace, in which case the path is absolute already.
+std::string layer_image_absolute(const Workspace& ws, const std::string& stored) {
+  if (stored.empty()) return std::string();
+  if (path_is_absolute(stored)) return path_absolute(stored);
+  const std::string direct = path_absolute(path_join(ws.root(), stored));
+  if (path_is_file(direct)) return direct;
+  // The picture may have been moved with the runtime directory.
+  const std::string base = path_filename(stored);
+  if (!base.empty()) {
+    const std::string fallback =
+        path_absolute(path_join(path_join(ws.artifacts_dir(), "images"), base));
+    if (path_is_file(fallback)) return fallback;
+  }
+  return direct;
+}
+
+}  // namespace
+
+namespace {
+
+/// The fingerprints of the pictures that were stored before the session file
+/// learned to keep them: path -> (mtime, fingerprint). Without this a search
+/// would hash the same picture again for every session that mentions it.
+std::map<std::string, std::pair<std::string, std::string> >& image_fingerprint_cache() {
+  static std::map<std::string, std::pair<std::string, std::string> >* cache =
+      new std::map<std::string, std::pair<std::string, std::string> >();
+  return *cache;
+}
+
+std::mutex& image_fingerprint_mutex() {
+  static std::mutex* mu = new std::mutex();
+  return *mu;
+}
+
+}  // namespace
+
+std::string Workspace::image_fingerprint(const ImageAttachment& att) const {
+  if (!att.sha256.empty()) return att.sha256;
+  // A picture stored before the fingerprint existed: hash it once, here.
+  const std::string absolute = layer_image_absolute(*this, att.path);
+  if (absolute.empty() || !path_is_file(absolute)) return std::string();
+  const std::string mtime = file_mtime_iso(absolute);
+  {
+    std::lock_guard<std::mutex> lock(image_fingerprint_mutex());
+    std::map<std::string, std::pair<std::string, std::string> >::const_iterator it =
+        image_fingerprint_cache().find(absolute);
+    if (it != image_fingerprint_cache().end() && it->second.first == mtime) {
+      return it->second.second;
+    }
+  }
+  std::string bytes;
+  if (!read_file_binary(absolute, &bytes, 64u * 1024u * 1024u)) return std::string();
+  const std::string sha = sha256_hex(bytes);
+  std::lock_guard<std::mutex> lock(image_fingerprint_mutex());
+  image_fingerprint_cache()[absolute] = std::make_pair(mtime, sha);
+  return sha;
+}
+
+std::string Workspace::image_placeholder_line(const ImageAttachment& att) const {
+  std::ostringstream out;
+  out << "[图片";
+  const std::string sha = image_fingerprint(att);
+  if (!sha.empty()) out << " sha256:" << sha.substr(0, 12);
+  if (!att.mime.empty()) out << " " << att.mime;
+  int width = att.width;
+  int height = att.height;
+  if (width <= 0 || height <= 0) {
+    const std::string absolute = layer_image_absolute(*this, att.path);
+    std::string bytes;
+    if (!absolute.empty() && read_file_binary(absolute, &bytes, 64u * 1024u * 1024u)) {
+      image_dimensions(bytes, &width, &height);
+    }
+  }
+  if (width > 0 && height > 0) out << " " << width << "x" << height;
+  long long bytes = att.bytes;
+  if (bytes <= 0) {
+    const std::string absolute = layer_image_absolute(*this, att.path);
+    if (!absolute.empty()) bytes = static_cast<long long>(file_size(absolute));
+  }
+  if (bytes > 0) out << " " << bytes << " 字节";
+  out << "]";
+  return out.str();
+}
+
+bool Workspace::find_image_by_sha(const std::string& sha_prefix, std::string* out_path,
+                                  std::string* out_mime, std::string* out_sha) const {
+  if (out_path) out_path->clear();
+  if (out_mime) out_mime->clear();
+  if (out_sha) out_sha->clear();
+  const std::string want = to_lower(trim(sha_prefix));
+  if (want.size() < 8) return false;
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    const char c = want[i];
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!hex) return false;
+  }
+  // The pictures live in two places: the ones a person pasted and the ones
+  // a tool loaded. Both are under the artifacts directory.
+  const std::vector<std::string> dirs = {artifacts_dir(),
+                                         path_join(artifacts_dir(), "images")};
+  constexpr std::size_t kMaxCandidates = 500;
+  constexpr std::size_t kMaxHashBytes = 64u * 1024u * 1024u;
+  std::vector<std::string> named;   // the files whose name is the fingerprint
+  std::vector<std::string> others;  // the files stored before the naming was
+  std::size_t seen = 0;
+  for (std::size_t d = 0; d < dirs.size(); ++d) {
+    std::vector<DirEntryInfo> entries;
+    if (!list_directory(dirs[d], &entries, nullptr)) continue;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (entries[i].is_dir) continue;
+      if (!layer_image_extension(path_extension(entries[i].name))) continue;
+      if (++seen > kMaxCandidates) break;
+      // A picture stored now is named after its fingerprint: the name is the
+      // answer, no hashing needed. Only a full fingerprint counts - a short
+      // prefix would match the random names of the pictures stored before
+      // this naming existed, and then the wrong picture would come back.
+      const std::string stem = path_stem(entries[i].name);
+      const bool addressed = stem.size() == 4 + 64 && starts_with(stem, "img_");
+      if (addressed) {
+        if (starts_with(stem.substr(4), want)) named.push_back(entries[i].path);
+        // A picture named after another fingerprint cannot be this one.
+        continue;
+      }
+      others.push_back(entries[i].path);
+    }
+  }
+  std::vector<std::string> candidates = named;
+  if (candidates.empty()) {
+    // A picture stored before the naming was in place: find it by hashing.
+    for (std::size_t i = 0; i < others.size(); ++i) {
+      std::string bytes;
+      if (!read_file_binary(others[i], &bytes, kMaxHashBytes)) continue;
+      if (sha256_hex(bytes).compare(0, want.size(), want) == 0) candidates.push_back(others[i]);
+    }
+  }
+  if (candidates.empty()) return false;
+  const std::string& file = candidates[0];
+  std::string bytes;
+  if (!read_file_binary(file, &bytes, kMaxHashBytes)) return false;
+  const char* mime = sniff_image_mime(bytes);
+  if (!mime) return false;
+  if (out_path) *out_path = file;
+  if (out_mime) *out_mime = mime;
+  if (out_sha) *out_sha = sha256_hex(bytes);
+  return true;
+}
+
+bool Workspace::store_picture(const std::string& subdir, const std::string& bytes,
+                              const std::string& mime, std::string* out_path,
+                              std::string* out_sha, int* out_width, int* out_height,
+                              std::string* err) const {
+  const std::string dir =
+      subdir.empty() ? artifacts_dir() : path_join(artifacts_dir(), subdir);
+  if (!make_dirs(dir)) {
+    if (err) *err = "cannot create " + dir;
+    return false;
+  }
+  const std::string sha = sha256_hex(bytes);
+  // The name is the fingerprint: the same picture is stored once, and a
+  // fingerprint names the file without hashing anything.
+  const std::string file = path_join(dir, "img_" + sha + image_extension_for(mime));
+  if (!path_exists(file) && !write_file(file, bytes, false, err)) return false;
+  int width = 0;
+  int height = 0;
+  image_dimensions(bytes, &width, &height);
+  if (out_path) *out_path = display_path(file);
+  if (out_sha) *out_sha = sha;
+  if (out_width) *out_width = width;
+  if (out_height) *out_height = height;
+  return true;
+}
+
 MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) const {
   MemoryLayerResults out;
   const std::string needle = trim(query.text);
@@ -3495,13 +3689,24 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
         const Message& msg = session.messages[m];
         if (msg.role != "user" && msg.role != "assistant") continue;
         const std::string& text = msg.content;
-        if (text.empty()) continue;
+        // The pictures of a message are part of what it said: they show up as
+        // one line each, so a message that carried a picture is findable even
+        // when it carried no words at all.
+        std::string searchable = text;
+        std::vector<std::string> placeholders;
+        for (std::size_t p = 0; p < msg.images.size(); ++p) {
+          const std::string line = image_placeholder_line(msg.images[p]);
+          placeholders.push_back(line);
+          if (!searchable.empty()) searchable += "\n";
+          searchable += line;
+        }
+        if (searchable.empty()) continue;
         const int64_t when = memory_iso_ms(msg.created_at);
         if (from_ms > 0 && when > 0 && when < from_ms) continue;
         if (to_ms > 0 && when > 0 && when >= to_ms) continue;
         std::size_t at = 0;
         if (!needle.empty()) {
-          const std::vector<std::size_t> ats = layer_matches(text, needle, cs);
+          const std::vector<std::size_t> ats = layer_matches(searchable, needle, cs);
           if (ats.empty()) continue;
           at = ats[0];
         }
@@ -3511,8 +3716,10 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
         item.time = msg.created_at.empty() ? info.updated_at : msg.created_at;
         item.title = info.title;
         item.who = msg.role;
-        item.text = layer_excerpt(text, at, needle.size());
+        item.text = layer_excerpt(searchable, at, needle.size());
+        if (item.text.empty() && !placeholders.empty()) item.text = placeholders[0];
         item.source = info.id;
+        item.images = placeholders;
         hits.push_back(item);
         if (hits.size() >= kLayerMaxCollected) {
           out.truncated = true;
@@ -3697,6 +3904,9 @@ MemoryLayerRead Workspace::memory_read_layer(const std::string& ref, std::size_t
       }
       const Message& msg = session.messages[index];
       content = msg.content;
+      for (std::size_t p = 0; p < msg.images.size(); ++p) {
+        out.images.push_back(image_placeholder_line(msg.images[p]));
+      }
       out.who = msg.role;
       out.time = msg.created_at.empty() ? out.time : msg.created_at;
     }
@@ -3905,6 +4115,12 @@ KnowledgeCatalog Workspace::knowledge_catalog(const std::string& focus,
     std::string description;
     std::string time;
     double relevance = 0.0;
+    /// The pages this one links to.
+    std::vector<std::string> links;
+    /// The pages this one links to that nobody has written yet. A link to a
+    /// page that does not exist is a thing to fix, not to store - and the
+    /// catalog is where the model would otherwise stumble over it.
+    std::vector<std::string> missing;
   };
   std::vector<Page> pages;
   std::string index_text;
@@ -3923,7 +4139,40 @@ KnowledgeCatalog Workspace::knowledge_catalog(const std::string& focus,
     p.slug = f.slug;
     p.title = layer_title(text, f.slug);
     p.time = f.time;
+    p.links = layer_links(text);
     pages.push_back(p);
+  }
+  // Which links point at pages nobody has written yet. The relation is
+  // computed from the pages as they are now - a link to a page that does not
+  // exist is a thing to fix, and the catalog is where the model would
+  // otherwise stumble over it.
+  {
+    std::vector<std::pair<std::string, std::string> > known;  // (lower name, title)
+    for (std::size_t i = 0; i < pages.size(); ++i) {
+      known.push_back(std::make_pair(to_lower(pages[i].slug), pages[i].title));
+      known.push_back(std::make_pair(to_lower(pages[i].title), pages[i].title));
+    }
+    for (std::size_t i = 0; i < pages.size(); ++i) {
+      for (std::size_t k = 0; k < pages[i].links.size(); ++k) {
+        const std::string& link = pages[i].links[k];
+        bool found = false;
+        for (std::size_t n = 0; n < known.size(); ++n) {
+          if (known[n].first == to_lower(link)) {
+            found = true;
+            break;
+          }
+        }
+        if (found) continue;
+        bool already = false;
+        for (std::size_t m = 0; m < pages[i].missing.size(); ++m) {
+          if (pages[i].missing[m] == link) {
+            already = true;
+            break;
+          }
+        }
+        if (!already) pages[i].missing.push_back(link);
+      }
+    }
   }
   const std::map<std::string, std::string> descriptions = layer_index_descriptions(index_text);
   const std::vector<char32_t> focus_cps = memory_normalized(focus);
@@ -3964,6 +4213,24 @@ KnowledgeCatalog Workspace::knowledge_catalog(const std::string& focus,
   out.listed = static_cast<int>(listed);
   const std::size_t hidden = pages.size() - listed;
 
+  // The links that point at pages nobody wrote yet. Naming them here is the
+  // difference between "the link is broken" and "the model follows it and
+  // finds nothing".
+  std::vector<std::string> broken;
+  for (std::size_t i = 0; i < pages.size(); ++i) {
+    for (std::size_t k = 0; k < pages[i].missing.size(); ++k) {
+      const std::string line = "[[" + pages[i].missing[k] + "]] (from " + pages[i].title + ")";
+      bool already = false;
+      for (std::size_t m = 0; m < broken.size(); ++m) {
+        if (broken[m] == line) {
+          already = true;
+          break;
+        }
+      }
+      if (!already) broken.push_back(line);
+    }
+  }
+
   std::ostringstream out_text;
   out_text << "\nKnowledge pages (what this workspace understands about people, things and "
               "systems - your own notes, one page per thing)\n";
@@ -3971,6 +4238,15 @@ KnowledgeCatalog Workspace::knowledge_catalog(const std::string& focus,
   if (hidden > 0) {
     out_text << "(" << hidden << " more page" << (hidden == 1 ? "" : "s")
              << " not listed; ask for one by name, or search with toolkit_memory_find)\n";
+  }
+  if (!broken.empty()) {
+    out_text << "(" << broken.size() << " link" << (broken.size() == 1 ? "" : "s")
+             << " point at pages that do not exist yet: ";
+    for (std::size_t i = 0; i < broken.size(); ++i) {
+      if (i > 0) out_text << ", ";
+      out_text << broken[i];
+    }
+    out_text << " - write the page, or fix the link)\n";
   }
   out_text << "Read one with toolkit_knowledge_open(\"<title>\"). Write one with the file tools: "
               ".tea_agent_run/knowledge/<slug>.md, first line \"# Title\", link to another page with "

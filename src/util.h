@@ -107,6 +107,11 @@ std::string normalize_base_url(const std::string& url);
 const char* sniff_image_mime(const std::string& bytes);
 /// ".png" / ".jpg" / ".gif" / ".webp" for a sniffed MIME type.
 std::string image_extension_for(const std::string& mime);
+/// The pixel size of an image, read from its header (PNG, GIF, JPEG, WebP).
+/// False when the bytes are none of those, or when the header does not
+/// carry the size (a truncated file). The pixels are not decoded: only the
+/// header is read.
+bool image_dimensions(const std::string& bytes, int* width, int* height);
 
 // --------------------------------------------------------------------------
 // base64 (used for data: URLs carrying pasted images)

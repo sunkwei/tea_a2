@@ -1435,12 +1435,14 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     tools_json = kept;
   }
   if (model_info && !model_info->supports_tools) tools_json = nlohmann::json::array();
-  // toolkit_load_image is only meaningful for a model that can see: advertising
-  // it to a text-only model would buy a tool call that can only fail.
+  // The picture tools are only meaningful for a model that can see:
+  // advertising them to a text-only model would buy a tool call that can only
+  // fail.
   if (model_info && !model_info->supports_vision) {
     nlohmann::json kept = nlohmann::json::array();
     for (std::size_t i = 0; i < tools_json.size(); ++i) {
-      if (tools_json[i]["function"]["name"].get<std::string>() == "toolkit_load_image") continue;
+      const std::string name = tools_json[i]["function"]["name"].get<std::string>();
+      if (name == "toolkit_load_image" || name == "toolkit_memory_image") continue;
       kept.push_back(tools_json[i]);
     }
     tools_json = kept;
@@ -1488,9 +1490,12 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
   const int kMaxIdenticalOutputs = 3;
   std::string last_signature;
   int identical_run = 0;
-  // Per-turn bookkeeping for toolkit_load_image: the collected attachments and
-  // the budget that keeps one turn from filling the context with pictures.
+  // Per-turn bookkeeping for the tools that hand out pictures
+  // (toolkit_load_image, toolkit_memory_image): the collected attachments, the
+  // tool each came from, and the budget that keeps one turn from filling the
+  // context with pictures.
   std::vector<ImageAttachment> tool_images;
+  std::vector<std::string> tool_image_tools;
   std::size_t tool_images_attached = 0;
 
   // Take the message the user asked to insert **now** and append it as a
@@ -2066,9 +2071,9 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
         const ImageAttachment& att = tool_result.images[k];
         if (tool_images_attached >= kMaxToolImagesPerTurn) {
           tool_result.output +=
-              "\n(toolkit_load_image: per-turn image limit reached; this image was not attached. "
+              "\n(per-turn image limit reached; this image was not attached. "
               "Look at it in a later turn or downscale/combine the images.)";
-          LOG_WARN("agent: toolkit_load_image per-turn limit reached");
+          LOG_WARN("agent: per-turn image limit reached (", call.name, ")");
           continue;
         }
         if (!model_info || !model_info->supports_vision) {
@@ -2086,6 +2091,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
         }
         image_urls[att.path] = "data:" + att.mime + ";base64," + base64_encode(bytes);
         tool_images.push_back(att);
+        tool_image_tools.push_back(call.name);
         ++tool_images_attached;
       }
 
@@ -2219,9 +2225,10 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     // here) because the map is built from the user turn at the start of the run
     // and each image is encoded exactly once.
     if (!out.cancelled && !tool_images.empty()) {
-      std::string text = "Images loaded by toolkit_load_image (attached so you can see them):";
+      std::string text = "Images attached (so you can see them):";
       for (std::size_t i = 0; i < tool_images.size(); ++i) {
         text += "\n- " + tool_images[i].path + " (" + tool_images[i].mime + ")";
+        if (i < tool_image_tools.size()) text += " via " + tool_image_tools[i];
       }
       Message attach = Message::make("user", text);
       attach.created_at = now_iso8601();
@@ -2239,9 +2246,9 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       event["images"] = list;
       emit(event);
       LOG_INFO("agent: attached ", tool_images.size(), " tool image(s) to the conversation");
-      workspace.log("info", "toolkit_load_image: attached " + std::to_string(tool_images.size()) +
-                                " image(s)");
+      workspace.log("info", "attached " + std::to_string(tool_images.size()) + " image(s) from the tools");
       tool_images.clear();
+      tool_image_tools.clear();
     }
 
     session->info.updated_at = now_iso8601();

@@ -14,6 +14,7 @@
 | `toolkit_memory_find` | **一次查完四层记忆**：对话原文（会话）、日记（`journal/YYYY-MM-DD.md`）、主题页（`knowledge/<slug>.md`）。查询串**按原样逐字节匹配**（区分大小写，**不做正则/模糊匹配**）——「当时真写的字」是检索唯一能诚实给的东西；`kinds=conversation\|journal\|knowledge`、`from`/`to`（ISO-8601，左闭右开）、`sourceId`、`order=newest\|oldest`、`limit`（默认 8，最多 100）、`cursor`（翻页）。命中带 `ref`，用 `toolkit_memory_read` 读原文；来源读不到时结果里带 `coverage`，**零命中 ≠ 没发生过**。见 [memory-design.md](memory-design.md) |
 | `toolkit_memory_read` | 按 `ref` 读**原文**（不是摘要）：`offset` 从哪开始、`limit` 读多少（默认 2000，最多 16000），返回 `nextOffset` 表示还有后文 |
 | `toolkit_knowledge_open` | 按页名打开一页主题页（`小林` / `[[小林]]` / `小林.md` 都行），并给出它的关系：`links`（它链到的页）、`linkedFrom`（链到它的页）、`missing`（链到了但还没写的页） |
+| `toolkit_memory_image` | 把**记忆里的图片**取回来重新看：`sha256` 是 `toolkit_memory_find` 命中里那行 `[图片 sha256:… image/png 800x600 12345 字节]` 的指纹（可传前缀）。图片是文件不是文本，所以检索只给一行指纹；这个工具按指纹找到文件并把图片附到对话里。仅在模型声明 `supports_vision: true` 时出现在工具表里 |
 | `toolkit_agent_doc` | `read` `append` `replace` `scripts`：维护 `.tea_agent_run/agent.md`（本工作区的经验：坑、可复用命令与脚本） |
 | `toolkit_load_image` | 从磁盘加载图片（PNG / JPEG / GIF / WebP）并让模型真正看见它。仅在模型声明 `supports_vision: true` 时出现在工具表里 |
 | `toolkit_todo` | 把复杂任务分解成阶段列表并维护进度：`list` `set`/`replace` `add` `update` `clear`。列表存在会话里、每轮注入 system prompt、每次变更通过 SSE 的 `todo` 事件推给 UI |
@@ -52,7 +53,7 @@
 
 对端那一侧要 `--api-token`（机器对机器的通道 `/api/peer/*`），细节见 [peer.md](peer.md)。
 
-### 图片：`toolkit_load_image`
+### 图片：`toolkit_load_image` 与 `toolkit_memory_image`
 
 `toolkit_file` 只能把字节当文本返回，视觉模型读不了；在此之前，图片唯一的入口是人手动粘贴。
 `toolkit_load_image` 补上另一半：
@@ -66,9 +67,17 @@
 `.tea_agent_run/artifacts/images/`（源文件之后被改、被删都不影响已存下的会话，`/raw` 也能把它
 送回界面），然后返回一段文本结果 —— 图片本身不能挂在工具结果上：OpenAI 的 wire 协议只允许
 **user** 消息带图片。所以 agent loop 在这一次迭代的所有工具结果之后追加一条 follow-up user
-消息（内容形如 `Images loaded by toolkit_load_image (attached so you can see them): - …`），
+消息（内容形如 `Images attached (so you can see them): - … via toolkit_load_image`），
 下一轮请求就从这里读到图片。UI 通过 SSE 的 `tool_images` 事件立刻把这条消息和图片显示出来，
 刷新后从会话里恢复，位置不变。
+
+`toolkit_memory_image` 是同一件事的另一半：**记忆里的图片**。图片是文件，不是文本，所以
+`toolkit_memory_find` 命中一条带图的消息时，给的是一行指纹
+（`[图片 sha256:949e22933c7b image/png 4x3 73 字节]`），不是图片本身。把那行里的指纹交给
+`toolkit_memory_image`，它按指纹找到文件并把图片附到对话里。
+
+指纹是**内容寻址**的：图片存进 artifacts 目录时，文件名就是它的 sha256，所以同一张图只会存一份，
+指纹也直接就是文件名。指纹短前缀（12 个十六进制字符）就能定位。
 
 几条边界：
 
@@ -77,7 +86,7 @@
 - **每轮最多 6 张**（`kMaxToolImagesPerTurn`）：每张图之后每次请求都要重新上传，占上下文也占带宽，
   超出部分在工具结果里说明「未附加」，模型可以下一轮再看；
 - **单张 8 MB**：超了就让模型先缩放（工具结果里会说清楚）；
-- **历史图片会继续发送**：会话里存的是路径，每轮把上下文里所有图片重新编码成 data URL
+- **记忆里的图片**：会话里存着路径，每轮把上下文里所有图片重新编码成 data URL
   （压缩掉的部分跳过），所以「上一轮看过的那张图还能不能接着问」的答案是能。为免无限增长，
   一次请求的图片总量封顶 24 MB，超出时最旧的几张降级为纯文本并记一条 WARN。
 

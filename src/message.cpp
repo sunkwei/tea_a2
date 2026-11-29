@@ -340,6 +340,10 @@ nlohmann::json Message::to_store() const {
       nlohmann::json img = nlohmann::json::object();
       img["path"] = images[i].path;
       img["mime"] = images[i].mime;
+      if (!images[i].sha256.empty()) img["sha256"] = images[i].sha256;
+      if (images[i].width > 0) img["width"] = images[i].width;
+      if (images[i].height > 0) img["height"] = images[i].height;
+      if (images[i].bytes > 0) img["bytes"] = images[i].bytes;
       arr.push_back(img);
     }
     j["images"] = arr;
@@ -385,6 +389,14 @@ Message Message::from_store(const nlohmann::json& j) {
       if (pit != it->end() && pit->is_string()) img.path = pit->get<std::string>();
       auto mit = it->find("mime");
       if (mit != it->end() && mit->is_string()) img.mime = mit->get<std::string>();
+      auto sit = it->find("sha256");
+      if (sit != it->end() && sit->is_string()) img.sha256 = sit->get<std::string>();
+      auto wit = it->find("width");
+      if (wit != it->end() && wit->is_number()) img.width = wit->get<int>();
+      auto hit = it->find("height");
+      if (hit != it->end() && hit->is_number()) img.height = hit->get<int>();
+      auto bit = it->find("bytes");
+      if (bit != it->end() && bit->is_number()) img.bytes = bit->get<long long>();
       if (!img.path.empty()) m.images.push_back(img);
     }
   }

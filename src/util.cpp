@@ -527,6 +527,126 @@ std::string image_extension_for(const std::string& mime) {
   return ".bin";
 }
 
+namespace {
+
+/// 16 bits, little endian (GIF, WebP).
+unsigned read_le16(const unsigned char* b) {
+  return static_cast<unsigned>(b[0]) | (static_cast<unsigned>(b[1]) << 8);
+}
+
+/// 24 bits, little endian (WebP's canvas size).
+unsigned read_le24(const unsigned char* b) {
+  return static_cast<unsigned>(b[0]) | (static_cast<unsigned>(b[1]) << 8) |
+         (static_cast<unsigned>(b[2]) << 16);
+}
+
+}  // namespace
+
+bool image_dimensions(const std::string& bytes, int* width, int* height) {
+  if (width) *width = 0;
+  if (height) *height = 0;
+  const unsigned char* b = reinterpret_cast<const unsigned char*>(bytes.data());
+  const std::size_t n = bytes.size();
+  if (n < 10) return false;
+
+  // PNG: the IHDR chunk is the first one; width and height are big endian.
+  if (n >= 24 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' &&
+      b[12] == 'I' && b[13] == 'H' && b[14] == 'D' && b[15] == 'R') {
+    const unsigned w = (static_cast<unsigned>(b[16]) << 24) |
+                       (static_cast<unsigned>(b[17]) << 16) |
+                       (static_cast<unsigned>(b[18]) << 8) | b[19];
+    const unsigned h = (static_cast<unsigned>(b[20]) << 24) |
+                       (static_cast<unsigned>(b[21]) << 16) |
+                       (static_cast<unsigned>(b[22]) << 8) | b[23];
+    if (width) *width = static_cast<int>(w);
+    if (height) *height = static_cast<int>(h);
+    return true;
+  }
+
+  // GIF: the logical screen descriptor carries the size.
+  if (n >= 10 && bytes.compare(0, 4, "GIF8") == 0) {
+    if (width) *width = static_cast<int>(read_le16(b + 6));
+    if (height) *height = static_cast<int>(read_le16(b + 8));
+    return true;
+  }
+
+  // JPEG: walk the segments to the frame header (SOF0..SOF15).
+  if (n >= 4 && b[0] == 0xFF && b[1] == 0xD8) {
+    std::size_t p = 2;
+    while (p + 3 < n) {
+      if (b[p] != 0xFF) {
+        ++p;
+        continue;
+      }
+      const unsigned char marker = b[p + 1];
+      if (marker == 0xFF) {
+        ++p;
+        continue;
+      }
+      if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+        p += 2;
+        continue;
+      }
+      if (marker == 0xD9 || marker == 0xDA) break;  // end of image, start of scan
+      const unsigned len = (static_cast<unsigned>(b[p + 2]) << 8) | b[p + 3];
+      const bool frame = (marker >= 0xC0 && marker <= 0xCF) && marker != 0xC4 &&
+                         marker != 0xC8 && marker != 0xCC;
+      if (frame) {
+        if (p + 8 < n) {
+          if (height) {
+            *height = static_cast<int>((static_cast<unsigned>(b[p + 5]) << 8) | b[p + 6]);
+          }
+          if (width) {
+            *width = static_cast<int>((static_cast<unsigned>(b[p + 7]) << 8) | b[p + 8]);
+          }
+        }
+        return true;
+      }
+      if (len < 2) break;
+      p += 2 + len;
+    }
+    return false;
+  }
+
+  // WebP: the size lives in the first chunk (VP8, VP8L or VP8X).
+  if (n >= 30 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0) {
+    const std::string tag = bytes.substr(12, 4);
+    if (tag == "VP8X") {
+      // The extended format: the canvas size, minus one, as 24 bits each.
+      if (width) *width = static_cast<int>(read_le24(b + 24) + 1);
+      if (height) *height = static_cast<int>(read_le24(b + 27) + 1);
+      return true;
+    }
+    if (tag == "VP8L") {
+      // The lossless format: 14 bits of width and 14 of height, minus one.
+      if (n >= 25 && b[20] == 0x2F) {
+        const unsigned bits = static_cast<unsigned>(b[21]) |
+                              (static_cast<unsigned>(b[22]) << 8) |
+                              (static_cast<unsigned>(b[23]) << 16) |
+                              (static_cast<unsigned>(b[24]) << 24);
+        if (width) *width = static_cast<int>((bits & 0x3FFF) + 1);
+        if (height) *height = static_cast<int>(((bits >> 14) & 0x3FFF) + 1);
+        return true;
+      }
+      return false;
+    }
+    if (tag == "VP8 ") {
+      // The lossy format: a frame tag, the sync code, then 14 bits each.
+      if (n >= 30 && b[23] == 0x9D && b[24] == 0x01 && b[25] == 0x2A) {
+        const unsigned w = read_le16(b + 26);
+        const unsigned h = read_le16(b + 28);
+        if (width) *width = static_cast<int>(w & 0x3FFF);
+        if (height) *height = static_cast<int>(h & 0x3FFF);
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  return false;
+}
+
 std::string human_size(uint64_t bytes) {
   static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
   double v = static_cast<double>(bytes);
