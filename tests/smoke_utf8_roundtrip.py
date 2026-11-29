@@ -141,6 +141,33 @@ def call(port, method, path, body=None, timeout=60):
         return resp.status, {"raw": raw.decode("utf-8", "replace")}
 
 
+def history_text(body):
+    """The messages of a request, without the trailing block.
+
+    The tail block is the one that carries the recent turns of the other
+    sessions (docs/memory-design.md R2) - a quotation, not this turn's
+    transcript.
+    """
+    try:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return body.decode("utf-8", "replace")
+    msgs = payload.get("messages") or []
+    end = len(msgs)
+    while end > 0 and msgs[end - 1].get("role") == "system":
+        end -= 1
+    parts = []
+    for m in msgs[:end]:
+        c = m.get("content")
+        if isinstance(c, str):
+            parts.append(c)
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+    return "\n".join(parts)
+
+
 def run_turn(port, workspace_id, message, session_id=None):
     body = {"workspace_id": workspace_id, "message": message}
     if session_id:
@@ -298,10 +325,15 @@ providers:
         # A cut in the middle of a character would show up as U+FFFD in what the
         # provider got: the request is valid UTF-8 either way (the serialiser
         # replaces the bad byte), but the character is lost.
-        broken_char = [r for r in mock.requests if "\ufffd" in r["body"].decode("utf-8", "replace")]
+        # Only the transcript of the request is scanned. The tail block
+        # (docs/memory-design.md R2) quotes the words of OTHER sessions, and
+        # the first scenario deliberately produced a broken byte there: the
+        # replacement character it left behind is a quote, not a cut. The cut
+        # this check guards against is the one in the transcript itself.
+        broken_char = [r for r in mock.requests if "\ufffd" in history_text(r["body"])]
         check("no character was cut in half on the way to the provider",
               not broken_char,
-              broken_char[0]["body"][:160] if broken_char else "")
+              history_text(broken_char[0]["body"])[:160] if broken_char else "")
         broken_files = []
         for path in session_files(ws_dir):
             with open(path, "rb") as f:

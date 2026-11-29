@@ -314,6 +314,47 @@ struct JournalPointers {
   std::string today;  ///< the local date of today ("YYYY-MM-DD")
 };
 
+/// One turn of ANOTHER session, as it was actually said: the person's words
+/// and the answer that closed the turn (docs/memory-design.md R2).
+struct RecentTurn {
+  std::string session_id;
+  std::string session_title;
+  std::string time;         ///< ISO-8601 UTC of the person's message
+  int message_index = -1;   ///< index of the person's message in that session
+  std::string user;         ///< the person's words (quoted, not summarized)
+  std::string assistant;    ///< the answer that closed the turn
+  bool user_cut = false;        ///< the quote was shortened for the budget
+  bool assistant_cut = false;
+};
+
+/// What the recent block asks for: the turns of the OTHER sessions of this
+/// workspace within a window. The current conversation is not quoted - its
+/// words are already in the context, and repeating them would cost tokens
+/// and confuse the "which conversation am I in" question.
+struct RecentQuery {
+  std::string exclude_session_id;  ///< this conversation
+  std::string from;                ///< ISO-8601 UTC, inclusive; empty => `max_days` back
+  std::string to;                  ///< ISO-8601 UTC, exclusive; empty => now
+  int max_days = 7;                ///< the window when `from` is empty
+  int max_turns = 6;               ///< how many turns the block may show
+  std::size_t max_chars = 2400;    ///< the budget of the whole block
+  /// How much of one message is quoted. A turn says what was said; a pasted
+  /// file stays out of the prompt.
+  std::size_t max_turn_chars = 400;
+};
+
+/// The recent turns of the other sessions, and what the budget left out.
+struct RecentConversation {
+  std::string text;                  ///< the block (empty when there is nothing)
+  std::vector<RecentTurn> turns;     ///< the turns that made it in, newest first
+  int sessions = 0;                  ///< sessions that contributed a turn
+  int sessions_scanned = 0;
+  int sessions_skipped = 0;          ///< sessions that could not be read
+  int turns_total = 0;               ///< turns there were in the window
+  int turns_hidden = 0;              ///< turns the budget left out
+  bool truncated = false;            ///< older turns were not read
+};
+
 /// What the nightly round already did for a workspace (docs/memory-design.md
 /// R1): the local day it ran for, the session it ran in and the turn that
 /// did it. The state is what keeps the round to one turn a day.
@@ -434,6 +475,12 @@ class Workspace {
   bool knowledge_delete(const std::string& slug, std::string* err) const;
   /// The days that have a journal page (L2), newest first.
   std::vector<nlohmann::json> journal_days() const;
+  /// The turns of the OTHER sessions of this workspace, quoted as they were
+  /// said (docs/memory-design.md R2). A person works in more than one
+  /// conversation; a turn that starts in one of them is often a continuation
+  /// of another, and the words are what says so - a summary would lose the
+  /// thing being continued.
+  RecentConversation recent_conversation(const RecentQuery& query) const;
   /// The journal pointers for the prompt: one line per day that has a page
   /// (newest first), plus the date of today - the file the agent is to
   /// write. `max_days` is the budget: the days that did not fit are

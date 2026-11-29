@@ -49,7 +49,11 @@ dsh-world 的实测（它自己写在 NOTES.md 里）：多跳回忆题，**没�
 - **谁写**：系统，每轮自动落盘。人不能手改（改了会被下一轮覆盖）。
 - **格式**：JSON（会话）/ JSONL（轨迹），**不新建数据库**。理由同 dsh-world：量不大，
   「查的时候现读」比维护索引省事，也省掉升级建库。
-- **注入**：会话内，历史消息本来就在上下文里；跨会话**不常驻**（P2 再考虑「近期块」）。
+- **注入**：会话内，历史消息本来就在上下文里；跨会话**不常驻正文**，但尾块里有
+  「近期原文块」（R2，2026-11-29 落地）：**其它会话**最近的几轮原话（问句 + 收尾的回答），
+  带时间窗（`memory_recent_days`，默认 3 天）、条数（`memory_recent_turns`，默认 4）、
+  字符预算（`memory_recent_chars`，默认 2000）。当前会话自己的话不重复——它已经在上下文里了；
+  nightly 轮的会话（机器对自己说话）也不算。砍掉的轮次写明「还有 N 轮没放进来」。
 - **检索**：扫会话文件，按字面匹配。
 
 ### 2.2 L2 日记层
@@ -167,8 +171,8 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 ### 4.3 尾块是怎么发的
 
 系统提示词只留稳定的头部（人设、角色、环境、instructions、压缩摘要）；**每轮会变的那一块**
-（工作区经验 agent.md、结论层记忆、主题页目录、任务列表、日记的写法）合成**一条尾消息**，
-放在上下文的最末尾。好处：改一次记忆条目只废掉缓存的尾巴，不废掉整段对话。
+（工作区经验 agent.md、结论层记忆、主题页目录、日记的指针与写法、跨会话近期原文块、任务列表）
+合成**一条尾消息**，放在上下文的最末尾。好处：改一次记忆条目只废掉缓存的尾巴，不废掉整段对话。
 
 尾消息用 `role=system` 发。万一某个网关不接受历史之后的 system 消息（会回 400），
 服务端会自动把它折回系统提示词再试一次——回合不丢，只是那一次缓存不省。
@@ -179,6 +183,7 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 | --- | --- | --- | --- |
 | 结论层（notes） | 尾部 | ≤60 条（v1.2 不变） | 每步（内容变了就变） |
 | 目录层（L4） | 尾部，紧挨 notes | ≤40 行 / 4000 字符 | 每轮重算 |
+| 近期原文块（L1，其它会话） | 尾部，日记之后 | ≤4 轮 / 2000 字符 / 3 天（`memory_recent_*`） | 每轮重算 |
 | L1/L2/L3 正文 | 不常驻 | — | 按需 `memory_find` / `memory_read` |
 | agent.md | 尾部 | 文件 ≤32 KB，注入 ≤6 KB | 每步 |
 
@@ -268,12 +273,11 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 | # | 待办 | 下次怎么做 | 落点 |
 | --- | --- | --- | --- |
 | R1 | ~~**日记的 nightly 触发器**~~ | **已落地（2026-11-29，C++ 层）**：不再走任务队列的 schedule，改成 tea_a2 自己的后台线程——server 起来后每分钟看一眼本地钟，到了 `journal_nightly_hour`（默认 23，可按工作区在 `settings.yaml` 里改，`-1` 关掉）就给**当天用过**的工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。一天只发一次（状态写在 `journal_nightly.json`）；错过的那天开机后也会补上。也可以随时手动补：`POST /api/workspaces/{id}/journal/nightly`（可带 `{"date":"YYYY-MM-DD"}`） | `src/server.cpp::journal_nightly_fire` + `src/workspace.cpp::journal_nightly_state` |
-| R2 | **跨会话「近期原文块」** | dsh-world 的做法：最近 N 轮原文放在眼前。tea_a2 的会话本来就能恢复，收益一般；要做就放进尾块，按 `from`/`to` 取最近 N 轮 | `src/workspace.cpp` 取法 + 尾块 |
+| R2 | ~~**跨会话「近期原文块」**~~ | **已落地（2026-11-29）**：尾块里引用**其它会话**最近的几轮原话——问句 + 收尾的回答，带 `conv:<sid>#m<idx>` 的 ref（要读整轮就 `toolkit_memory_read`）。当前会话自己的话不重复；nightly 轮的会话跳过；fork 带过来的同一轮按「时间 + 原话」去重。时间窗/条数/字符预算都可配（`memory_recent_days` 默认 3、`memory_recent_turns` 默认 4、`memory_recent_chars` 默认 2000，0 = 不注入）；被预算或上限砍掉的轮次**写明还有几轮没放进来**，没读完的会话数也写明。来源端见 `Workspace::recent_conversation`，接入点在 `Agent::build_tail_block` | `src/workspace.cpp::recent_conversation` + `src/agent.cpp::build_tail_block` |
 | R3 | ~~**记忆里的图片占位符 + 取回**~~ | **已落地（2026-11-29）**：图片在记忆里存成一行占位符（`[图片 sha256:949e22933c7b image/png 4x3 73 字节]`），新工具 `toolkit_memory_image` 凭那一行把图片取回。**图片按内容寻址存储**：存进 artifacts 目录时文件名就是它的 sha256，所以同一张图只存一份，指纹直接就是文件名（短前缀即可定位）。会话里记着指纹、类型、像素尺寸和字节数；`memory_find` 命中带图的消息时给 `images` 数组（一行一张），`memory_read` 同理 | `src/workspace.cpp::image_placeholder_line` + `src/tools.cpp::tool_memory_image` |
 | R4 | ~~**目录块里报告断链**~~ | **已落地（2026-11-29）**：目录块现在点名「哪些链接指向了还没写的页」（`[[Nowhere]] (from MQTT Broker)`），不用等模型自己撞上 | `src/workspace.cpp::knowledge_catalog` |
 
-**建议的顺序**：R2（跨会话「近期原文块」，改尾块，改动面最大）。
-R1、R3、R4 都已做完（见上），接下来从 R2 开始。
+R1、R2、R3、R4 都已做完（见上），§8 的待办清单清空。
 
 **别做的**（§6 的规矩仍然成立）：向量检索、程序代写主题页、把四层倒进结论层、跨工作区共享。
 
@@ -285,5 +289,6 @@ R1、R3、R4 都已做完（见上），接下来从 R2 开始。
 | `tests/ui_memory_layers.mjs`（10 项） | 网页里列出/打开/保存/新建/删除主题页 |
 | `tests/smoke_memory_weights.py`（45 项） | 结论层的权重基线（尾块之后仍成立） |
 | `tests/smoke_memory_journal_nightly.py`（21 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘 |
+| `tests/smoke_memory_recent.py`（21 项） | 跨会话近期原文块：只引其它会话、原话而非摘要、时间窗、nightly 会话跳过、自会话不重复、预算与「砍了几轮」、没答完的轮次、图片占位行、`memory_recent_turns: 0` 关掉 |
 | `tests/smoke_memory_images.py`（34 项） | 记忆里的图片：指纹进会话、检索给占位行、凭指纹取回原图、找不到就拒绝、四种格式的尺寸从各自文件头读出、目录块报告断链 |
 | `tests/e2e.ps1`（158 项） | 整体回归 |

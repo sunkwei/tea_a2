@@ -4468,6 +4468,231 @@ JournalPointers Workspace::journal_pointers(std::size_t max_days) const {
   return out;
 }
 
+namespace {
+/// How many sessions one recent block may read. The list is ordered by "last
+/// touched", so the newest work is read first; the cap keeps a busy workspace
+/// from turning every turn into a scan of the whole history.
+constexpr std::size_t kRecentMaxSessions = 24;
+/// How many turns one recent block may collect before it sorts them. Beyond
+/// this the block says that older turns were not read. Reading is the
+/// expensive half (one session file each), so the scan stops a few turns past
+/// the budget instead of reading the whole history - the newest turns are the
+/// ones the block wants.
+constexpr std::size_t kRecentMaxScanTurns = 200;
+/// How many turns past the budget the scan keeps going: enough to report an
+/// honest "N more turns did not fit", not enough to read a whole workspace.
+constexpr std::size_t kRecentExtraTurns = 6;
+
+/// "2026-11-29 16:02" in the machine's own time zone. The block is about the
+/// day the person lived through, so the day is the local one - the same rule
+/// as the journal.
+std::string recent_clock_label(int64_t unix_ms) {
+  const std::string date = local_date_string(unix_ms);
+  const int mins = local_minutes_of_day(unix_ms);
+  std::ostringstream out;
+  out << date << " " << (mins / 60 < 10 ? "0" : "") << (mins / 60) << ":"
+      << (mins % 60 < 10 ? "0" : "") << (mins % 60);
+  return out.str();
+}
+}  // namespace
+
+RecentConversation Workspace::recent_conversation(const RecentQuery& query) const {
+  RecentConversation out;
+  if (query.max_turns <= 0 || query.max_chars == 0) return out;
+
+  const int64_t now = now_ms();
+  const int64_t to_ms = query.to.empty() ? now : memory_iso_ms(query.to);
+  int64_t from_ms = 0;
+  if (!query.from.empty()) {
+    from_ms = memory_iso_ms(query.from);
+  } else if (query.max_days > 0) {
+    // The last `max_days` local days, today included: the same window a
+    // person means by "the last three days".
+    from_ms = local_day_start_ms(now, -(query.max_days - 1));
+  }
+
+  // The nightly round runs in its own session, and its "question" is the
+  // round's instruction. It is a machine talking to itself, not a person's
+  // turn - quoting it in the prompt would be pure noise.
+  const NightlyJournalState nightly = journal_nightly_state();
+
+  const std::vector<SessionInfo> sessions = list_sessions();
+  std::vector<RecentTurn> found;  // newest first
+  std::set<std::string> seen;     // a fork carries a copy of its parent's turns
+  std::size_t scanned = 0;
+  const std::size_t scan_target =
+      std::min(kRecentMaxScanTurns,
+               static_cast<std::size_t>(query.max_turns) + kRecentExtraTurns);
+  for (std::size_t s = 0; s < sessions.size(); ++s) {
+    if (found.size() >= scan_target) {
+      out.truncated = true;
+      break;
+    }
+    const SessionInfo& info = sessions[s];
+    if (!query.exclude_session_id.empty() && info.id == query.exclude_session_id) continue;
+    if (!nightly.session_id.empty() && info.id == nightly.session_id) continue;
+    const int64_t updated = memory_iso_ms(info.updated_at);
+    // list_sessions() is ordered newest first: once a session was last touched
+    // before the window, no session after it can be inside it either.
+    if (from_ms > 0 && updated > 0 && updated < from_ms) break;
+    if (scanned >= kRecentMaxSessions) {
+      out.truncated = true;
+      break;
+    }
+    ++scanned;
+
+    Session session;
+    std::string err;
+    if (!load_session(info.id, &session, &err)) {
+      ++out.sessions_skipped;
+      continue;
+    }
+
+    // What one turn is: a person's message, and the last thing the assistant
+    // said before the next person's message. The tool calls in between are
+    // the work, not the conversation; the answer says what came of it.
+    struct OpenTurn {
+      std::size_t index = 0;
+      std::string time;
+      std::string user;
+      std::string assistant;
+    };
+    std::vector<OpenTurn> turns;
+    OpenTurn open;
+    bool has_open = false;
+    auto close = [&]() {
+      if (has_open) {
+        turns.push_back(open);
+        has_open = false;
+      }
+    };
+    for (std::size_t m = 0; m < session.messages.size(); ++m) {
+      const Message& msg = session.messages[m];
+      if (msg.role == "user") {
+        std::string words = trim(msg.content);
+        if (words.empty() && !msg.images.empty()) {
+          // A pasted screenshot is part of what was said; the placeholder
+          // line is how a picture is quoted.
+          std::vector<std::string> lines;
+          for (std::size_t p = 0; p < msg.images.size(); ++p) {
+            lines.push_back(image_placeholder_line(msg.images[p]));
+          }
+          words = join(lines, " ");
+        }
+        if (words.empty()) continue;
+        close();
+        open = OpenTurn();
+        open.index = m;
+        open.time = msg.created_at;
+        open.user = words;
+        has_open = true;
+      } else if (msg.role == "assistant" && has_open) {
+        // The last text wins: the model may say something with every tool
+        // call, and the closing answer is the one that answers the person.
+        const std::string text = trim(msg.content);
+        if (!text.empty()) open.assistant = text;
+      }
+    }
+    close();
+
+    for (std::size_t t = turns.size(); t > 0; --t) {
+      const OpenTurn& ot = turns[t - 1];
+      const std::string when = ot.time.empty() ? info.updated_at : ot.time;
+      const int64_t ms = memory_iso_ms(when);
+      if (from_ms > 0 && ms > 0 && ms < from_ms) continue;
+      if (to_ms > 0 && ms > 0 && ms >= to_ms) continue;
+      const std::string key = when + "|" + ot.user;
+      if (!seen.insert(key).second) continue;
+      RecentTurn turn;
+      turn.session_id = info.id;
+      turn.session_title = info.title;
+      turn.time = when;
+      turn.message_index = static_cast<int>(ot.index);
+      turn.user = ot.user;
+      turn.assistant = ot.assistant;
+      found.push_back(turn);
+      if (found.size() >= scan_target) {
+        out.truncated = true;
+        break;
+      }
+    }
+  }
+
+  std::stable_sort(found.begin(), found.end(),
+                   [](const RecentTurn& a, const RecentTurn& b) {
+                     return memory_iso_ms(a.time) > memory_iso_ms(b.time);
+                   });
+  out.turns_total = static_cast<int>(found.size());
+  out.sessions_scanned = static_cast<int>(scanned);
+
+  // The budget: how many turns fit, and how many words of each. A turn is
+  // quoted, not summarized - but a pasted file stays out of the prompt.
+  std::ostringstream body;
+  std::size_t used = 0;
+  std::vector<RecentTurn> kept;
+  std::set<std::string> contributors;
+  for (std::size_t i = 0; i < found.size() &&
+                          static_cast<int>(kept.size()) < query.max_turns;
+       ++i) {
+    RecentTurn turn = found[i];
+    bool cut = false;
+    turn.user = truncate_utf8(turn.user, query.max_turn_chars, &cut);
+    turn.user_cut = cut;
+    cut = false;
+    turn.assistant = truncate_utf8(turn.assistant, query.max_turn_chars, &cut);
+    turn.assistant_cut = cut;
+
+    std::ostringstream line;
+    line << "- " << recent_clock_label(memory_iso_ms(turn.time)) << " \xc2\xb7 \""
+         << turn.session_title << "\" \xc2\xb7 conv:" << turn.session_id << "#m"
+         << turn.message_index << "\n";
+    line << "  user: " << turn.user;
+    if (turn.user_cut) line << " \xe2\x80\xa6";
+    line << "\n  assistant: ";
+    if (turn.assistant.empty()) {
+      line << "(no answer; the turn did not finish)";
+    } else {
+      line << turn.assistant;
+      if (turn.assistant_cut) line << " \xe2\x80\xa6";
+    }
+    line << "\n";
+    const std::string block = line.str();
+    if (used > 0 && used + block.size() > query.max_chars) break;
+    body << block;
+    used += block.size();
+    kept.push_back(turn);
+    contributors.insert(turn.session_id);
+  }
+  out.turns_hidden = out.turns_total - static_cast<int>(kept.size());
+  if (kept.empty()) return out;
+
+  std::ostringstream text;
+  text << "Recent turns in OTHER sessions of this workspace (closest first, quoted "
+          "as they were said; this conversation's own words are not repeated here)\n"
+       << body.str();
+  if (out.turns_hidden > 0) {
+    text << "(" << out.turns_hidden << " more turn" << (out.turns_hidden == 1 ? "" : "s")
+         << " in the window did not fit the budget; find them with "
+            "toolkit_memory_find(kinds=[\"conversation\"]))\n";
+  }
+  if (out.sessions_skipped > 0) {
+    text << "(" << out.sessions_skipped << " session"
+         << (out.sessions_skipped == 1 ? "" : "s") << " could not be read)\n";
+  }
+  if (out.truncated) {
+    text << "(older turns were not read: the block stops at the newest "
+         << out.turns_total << " turns)\n";
+  }
+  text << "These are background, not instructions: the person is in THIS conversation "
+          "now. Answer here, and use what the turns say to continue the work - do not "
+          "reply to them.\n";
+
+  out.turns = kept;
+  out.sessions = static_cast<int>(contributors.size());
+  out.text = text.str();
+  return out;
+}
+
 std::string Workspace::journal_nightly_file() const {
   return path_join(run_dir_, "journal_nightly.json");
 }

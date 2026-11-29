@@ -273,6 +273,15 @@ struct Settings {
   /// evening. -1 => never. The round is a turn like any other, so it costs a
   /// model call - which is why it is a setting and not a rule.
   int journal_nightly_hour = 23;
+  /// The recent block (docs/memory-design.md R2): how many turns of the OTHER
+  /// sessions of this workspace are quoted at the head of the tail block, how
+  /// many local days back the window reaches, and how many characters the
+  /// block may take. 0 turns (or 0 chars) => the block is not injected at
+  /// all. The words are quoted as they were said - a summary would lose the
+  /// thing being continued.
+  int memory_recent_turns = 4;
+  int memory_recent_days = 3;
+  int memory_recent_chars = 2000;
   std::string reasoning_effort = "auto";
   double temperature = -1.0;  // < 0 => not set
   double top_p = -1.0;        // < 0 => not set

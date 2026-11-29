@@ -471,13 +471,20 @@ providers:
         # ---- 8. the catalog of the pages ---------------------------------
         status, outputs = chat(agent_port, wid, FIND + KEYWORD)
         catalog = seen_system[-1] if seen_system else ""
+        # The tail block also quotes the turns of OTHER sessions now
+        # (docs/memory-design.md R2), and one of those turns may talk about a
+        # page. The catalog is its own section: from its heading to the
+        # journal block after it.
+        start = catalog.find("Knowledge pages")
+        end = catalog.find("Journal days", start)
+        catalog_block = catalog[start:end] if start >= 0 and end > start else catalog
         check("the catalog is in the prompt", "Knowledge pages" in catalog, catalog[-300:])
         check("the page that matters for this conversation is listed first",
-              "[[MQTT Broker]]" in catalog, catalog[-300:])
-        check("the page that did not fit is not listed", "[[Zone]]" not in catalog,
-              catalog[-300:])
+              "[[MQTT Broker]]" in catalog_block, catalog_block[-300:])
+        check("the page that did not fit is not listed", "[[Zone]]" not in catalog_block,
+              catalog_block[-400:])
         check("the model is told how many pages it did not see",
-              "1 more page not listed" in catalog, catalog[-300:])
+              "1 more page not listed" in catalog_block, catalog_block[-300:])
 
         # ---- 9. the oldest first ----------------------------------------
         status, outputs = chat(agent_port, wid, OLDEST + KEYWORD)

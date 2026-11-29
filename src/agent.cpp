@@ -685,6 +685,29 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
          "conclusion (a conclusion you will need every time is a note above). Use the "
          "file tools; keep today's page, do not rewrite an earlier one.\n";
 
+  // The recent turns of the OTHER sessions (docs/memory-design.md R2).
+  //
+  // A person works in more than one conversation, and the next turn often
+  // continues what another session was doing. The turns are quoted as they
+  // were said: a summary would lose exactly the thing being continued (a
+  // command that failed, a decision that was made). This conversation's own
+  // words are not repeated - they are already in the context above.
+  {
+    const Settings& recent_settings = workspace.settings();
+    RecentQuery recent_query;
+    recent_query.exclude_session_id = session.info.id;
+    recent_query.max_days = recent_settings.memory_recent_days;
+    recent_query.max_turns = recent_settings.memory_recent_turns;
+    recent_query.max_chars =
+        static_cast<std::size_t>(recent_settings.memory_recent_chars > 0
+                                     ? recent_settings.memory_recent_chars
+                                     : 0);
+    if (recent_query.max_turns > 0 && recent_query.max_chars > 0) {
+      const RecentConversation recent = workspace.recent_conversation(recent_query);
+      if (!recent.text.empty()) out << "\n" << recent.text;
+    }
+  }
+
   // The task list is last on purpose: it is the one block that changes during a
   // turn, and it is the block the model updates while it works.
   if (!session.todos.empty()) {
