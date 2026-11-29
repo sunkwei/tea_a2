@@ -115,7 +115,12 @@ class FakeQueue(object):
         return [item for item in items if item.get("check") == check]
 
     def stop_it(self):
-        self.server.shutdown()
+        # shutdown() blocks for ever when serve_forever() is not running
+        # (the socketserver docs say exactly that), and the server only
+        # runs when start() was called. A test that dies early would hang
+        # here instead of reporting the failure.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.server.server_close()
 
 

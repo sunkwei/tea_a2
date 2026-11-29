@@ -114,7 +114,12 @@ class FakeQueue(object):
                 self.cond.notify_all()
         except Exception:  # noqa: BLE001
             pass
-        self.server.shutdown()
+        # shutdown() blocks for ever when serve_forever() is not running
+        # (the socketserver docs say exactly that), and the server only
+        # runs when start() was called. A test that dies early would hang
+        # here instead of reporting the failure.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.server.server_close()
 
 
@@ -247,11 +252,24 @@ def main():
         token = ""
         deadline = time.time() + 20
         while time.time() < deadline:
-            status, _ = call(bus_port, "GET", "/health")
+            try:
+                status, _ = call(bus_port, "GET", "/health")
+            except Exception:  # noqa: BLE001  (the server is still coming up)
+                status = 0
             if status == 200:
                 break
             time.sleep(0.1)
-        token = open(os.path.join(data, "token"), encoding="utf-8").read().strip()
+        # The token file is written at startup; read it when it is there.
+        token = ""
+        deadline = time.time() + 20
+        while time.time() < deadline and not token:
+            try:
+                with open(os.path.join(data, "token"), encoding="utf-8") as handle:
+                    token = handle.read().strip()
+            except OSError:
+                token = ""
+            if not token:
+                time.sleep(0.1)
 
         queue.start()
         pump = subprocess.Popen(

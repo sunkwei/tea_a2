@@ -150,7 +150,12 @@ class FakeQueue(object):
                 self.cond.notify_all()
         except Exception:  # noqa: BLE001
             pass
-        self.server.shutdown()
+        # shutdown() blocks for ever when serve_forever() is not running
+        # (the socketserver docs say exactly that), and the server only
+        # runs when start() was called. A test that dies early would hang
+        # here instead of reporting the failure.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.server.server_close()
 
 

@@ -685,7 +685,13 @@ class BusServer(ThreadingHTTPServer):
     """A server that refuses to share its port (silently) and knows its app."""
 
     daemon_threads = True
-    allow_reuse_address = False
+    # POSIX: SO_REUSEADDR lets the bus come back on the same port while the
+    # old socket is still in TIME_WAIT - a restart must not have to wait for
+    # the kernel to forget the port. It does NOT let a second bus listen on
+    # the same port: that needs SO_REUSEPORT, which nobody sets here.
+    # Windows: SO_REUSEADDR would let another process steal the port, so it
+    # stays off there and SO_EXCLUSIVEADDRUSE does the refusing instead.
+    allow_reuse_address = os.name != "nt"
 
     def server_bind(self):
         # Windows: SO_REUSEADDR off is not enough - another process may still

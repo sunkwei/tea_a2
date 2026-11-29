@@ -111,7 +111,12 @@ class FakeQueue(object):
                 self.cond.notify_all()
         except Exception:  # noqa: BLE001
             pass
-        self.server.shutdown()
+        # shutdown() blocks for ever when serve_forever() is not running
+        # (the socketserver docs say exactly that), and the server only
+        # runs when start() was called. A test that dies early would hang
+        # here instead of reporting the failure.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.server.server_close()
 
 
@@ -330,6 +335,10 @@ def main():
         bus, health = start_bus()
         check("the bus came back", health is not None)
         reader.close()
+        if health is None:
+            # No platform, no subscription: say so instead of raising.
+            print("the bus did not come back; the rest of the test needs it")
+            return 1
         reader = SseReader(bus_port, token, "a2/heartbeat/#", since=0)
         beats = reader.wait(1, timeout=10,
                             where=lambda f: f["data"].get("topic") == "a2/heartbeat/router")
