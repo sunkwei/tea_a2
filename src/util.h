@@ -132,6 +132,12 @@ std::string random_hex(size_t nbytes);
 int random_int(int lo, int hi);
 std::string make_id(const std::string& prefix);
 
+/// This process's identity on the network: a tea_a2 that drives another one
+/// puts it in the `X-A2-Chain` header, and a request that comes back around
+/// with this id already in its chain is a loop, not a cascade. Stable for the
+/// life of the process, different on every start (and on every machine).
+const std::string& a2_instance_id();
+
 // --------------------------------------------------------------------------
 // paths -- all strings are UTF-8
 // --------------------------------------------------------------------------

@@ -260,13 +260,13 @@ agent 自带五个角色，**它们是程序里的模板，不是工作区里的
 | `design` | 项目设计 | 把已确认的需求变成架构、模块、接口、数据模型与技术方案 | 能写文件、能 `git add/commit/push`；围栏挡住 `rm -rf` / `git reset` / `git clean` 与**强推** |
 | `dev` | 开发 | 按需求与设计实现代码，保证可运行、可读、可测 | 能 `git add/commit/push`；围栏只挡**强推**；工具表里带 `mcp__*`（扩展层的工具照常用） |
 | `test` | 测试 | 测试计划、用例、执行验证、缺陷报告、回归跟踪 | 能写测试代码与报告、能 `git add/commit/push`；围栏挡住 `git reset --hard` 与**强推**；工具表里有 `toolkit_load_image`（核对界面截图） |
-| `ops` | 运维 | 部署、监控、告警、日志、容量、安全与回滚 | **git 只读**：能 `status` / `diff` / `log` / `show`，不能 `add` / `commit` / `push` / `pull` / `merge` / `rebase` / `reset` / `checkout` / `stash` / …；工具表里有 `toolkit_load_image`、`toolkit_peer`（远程 a2）、`toolkit_fleet`（机群） |
+| `ops` | 运维 | 部署、监控、告警、日志、容量、安全与回滚 | **git 只读**：能 `status` / `diff` / `log` / `show`，不能 `add` / `commit` / `push` / `pull` / `merge` / `rebase` / `reset` / `checkout` / `stash` / …；工具表里有 `toolkit_load_image`、`toolkit_fleet`（机群） |
 
 每个角色的「工具/能力」清单是按 a2 **真实存在**的工具写的
 （`toolkit_exec` / `toolkit_file` / `toolkit_workspace_search` /
 `toolkit_history_search` / `toolkit_memory` / `toolkit_todo` / `toolkit_task` /
 `toolkit_agent_doc` / `toolkit_load_image` / `toolkit_search` / `toolkit_fetch` /
-`toolkit_peer` / `toolkit_fleet`），写一个 a2 没有的工具，模型是没法照做的。
+`toolkit_exec` / `toolkit_fleet`），写一个 a2 没有的工具，模型是没法照做的。
 
 > 围栏是**前缀匹配**：模式 `"git push *"` 匹配 `git push origin main`，但**不**匹配
 > `sudo git push …`，也**不**匹配 `git push --force-with-lease …`（安全变体，故意放行）。

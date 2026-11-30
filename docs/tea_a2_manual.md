@@ -231,7 +231,7 @@ B=http://127.0.0.1:8383
 
 ```bash
 curl -s $B/api/health
-# {"ok":true,"version":"1.9.2","git_hash":"2e9185f1d5c4","provider":"deepseek",
+# {"ok":true,"version":"1.10.0","git_hash":"2e9185f1d5c4","provider":"deepseek",
 #  "model":"deepseek-flash","http_engine":"auto","tea_home":"/home/me/.tea_agent",
 #  "config_loaded":true,"uptime_s":42.1}
 
@@ -798,42 +798,37 @@ curl -s -X POST $B/api/mcp/servers/uiautomation/call \
 `/api/mcp/servers` 里写着原因（`error`），别的服务器照常工作。细节见
 [配置](config.md#mcp-服务器mcp-yaml)。
 
-### 2.17 级联：控制另一台 tea_a2
+### 2.17 跨设备：驱动另一台 tea_a2
 
-被控端加一个令牌（`--api-token`）就多出一组**机器对机器**的路由：
-`/api/peer/<路由>` 是 `/api/<路由>` 的令牌版镜像。没配令牌时这些路由**不存在**（404）。
+另一台 tea_a2 就是**一个普通 HTTP 端点**：`POST /api/chat` 跑它自己的 agent loop（SSE
+流回来），`GET /api/chat/turn?s=<会话>` 查那一轮，`POST /api/chat/stop` 停掉它；
+`GET /api/status`、`POST /api/exec` 要 `--api-token`（没配时这两条路由不存在）。
 
 ```bash
-# 被控端
-tea_agent --host 0.0.0.0 --port 8383 --api-token "$(cat /etc/tea/peer-token)"
+# 被控端：让别的机器能连进来（默认只绑 127.0.0.1）
+tea_agent --host 0.0.0.0 --port 8383
 
 # 控制端：问对端自己的 agent（SSE，边跑边收）
-curl -N -X POST http://peer:8383/api/peer/chat \
-     -H "Authorization: Bearer $PEER_TOKEN" -H "Content-Type: application/json" \
+curl -N -X POST "http://peer:8383/api/chat?s=s_9f2c1a4b" \
+     -H "Content-Type: application/json" \
+     -H "X-A2-Chain: $TEA_A2_CHAIN" \
      -d '{"workspace_id":"ws_9f2c","message":"这台机器现在有什么在跑？"}'
 
-# 让对端跑一条命令（不经过模型）
-curl -s -X POST http://peer:8383/api/peer/exec \
+# 那一轮跑完了吗 / 停掉它
+curl -s "http://peer:8383/api/chat/turn?s=s_9f2c1a4b"
+curl -s -X POST "http://peer:8383/api/chat/stop?s=s_9f2c1a4b"
+
+# 快照 / 不经过模型跑一条命令（要令牌）
+curl -s -H "Authorization: Bearer $PEER_TOKEN" http://peer:8383/api/status
+curl -s -X POST http://peer:8383/api/exec \
      -H "Authorization: Bearer $PEER_TOKEN" -H "Content-Type: application/json" \
      -d '{"command":"uptime","timeout_ms":5000}'
-
-# 对端在不在 / 什么状态 / 有哪些工具 / 哪些工作区
-curl -s -H "Authorization: Bearer $PEER_TOKEN" http://peer:8383/api/peer/health
-curl -s -H "Authorization: Bearer $PEER_TOKEN" http://peer:8383/api/peer/status
-curl -s -H "Authorization: Bearer $PEER_TOKEN" http://peer:8383/api/peer/tools
-curl -s -H "Authorization: Bearer $PEER_TOKEN" http://peer:8383/api/peer/workspaces
-
-# 停掉对端正在跑的一轮
-curl -s -X POST http://peer:8383/api/peer/chat/stop \
-     -H "Authorization: Bearer $PEER_TOKEN" -H "Content-Type: application/json" \
-     -d '{"session_id":"s_xxx"}'
 ```
 
-想让**模型**去控制对端（而不是脚本），在 settings 里配 `peers:` 段（名字 + 地址 + 令牌），
-模型就能用 `toolkit_peer` 这个工具（`chat` / `exec` / `status` / …）指名道姓地问对端；
-不配也能用 `url=` 临时指一台地址，但那样没有令牌。细节见 [级联](peer.md)。
-
----
+想让**模型**去驱动对端（而不是脚本），把地址告诉它就行（一句话，或者工作区
+`.tea_agent_run/instructions.md` 里的一行）：它会用 `toolkit_exec` + curl。
+**跨机请求要带 `X-A2-Chain: $TEA_A2_CHAIN`**（toolkit_exec 给每条命令都设好了），
+否则 A↔B 互相驱动会成环，服务端回 `409 loop_detected`。细节见 [跨设备](peer.md)。
 
 ---
 

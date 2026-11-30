@@ -790,6 +790,15 @@ std::string uuid4() {
 
 std::string make_id(const std::string& prefix) { return prefix + random_hex(6); }
 
+const std::string& a2_instance_id() {
+  // Generated once, on first use, from the (already seeded) random source: two
+  // processes on one machine must not share an id, and a restarted process
+  // must not keep the old one - a chain that mentions a dead id would refuse a
+  // request forever.
+  static const std::string id = "i_" + random_hex(6);
+  return id;
+}
+
 // ---------------------------------------------------------------------------
 // home / executable location
 // ---------------------------------------------------------------------------

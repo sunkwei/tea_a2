@@ -21,7 +21,7 @@
 几条刻意的选择：
 
   * **只传配置，不传历史**。同步的是「跟谁说话、怎么干活」——provider.yaml 里带着
-    API key，tea_agent.yaml 里带着 peers 的令牌。会话记录、数据库、日志一律不同步：
+    API key，tea_agent.yaml 里带着机群令牌。会话记录、数据库、日志一律不同步：
     那是每台机器自己的历史，搬过去只会把两边的记录搅在一起。
   * **推上去之前先加密**。provider.yaml 里有 API key，明文躺在网盘里等于把钥匙挂在
     门上。口令用 PBKDF2 派生密钥，整包加密 + HMAC 校验（encrypt-then-MAC）。

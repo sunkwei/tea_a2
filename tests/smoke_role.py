@@ -350,8 +350,7 @@ providers:
         known = {"toolkit_exec", "toolkit_file", "toolkit_workspace_search",
                  "toolkit_history_search", "toolkit_memory", "toolkit_todo",
                  "toolkit_task", "toolkit_load_image", "toolkit_agent_doc",
-                 "toolkit_search", "toolkit_fetch", "toolkit_peer", "toolkit_fleet",
-                 "toolkit_phone"}
+                 "toolkit_search", "toolkit_fetch", "toolkit_fleet", "toolkit_phone"}
         unknown = []
         for role in (info.get("roles") or []):
             for name in (role.get("tools") or []):
@@ -599,21 +598,23 @@ providers:
         check("the preview shows the role block", "Current role: 开发 (dev)" in
               (preview.get("system_prompt") or ""), (preview.get("system_prompt") or "")[:200])
 
-        # ---- the peer channel may switch the role too ------------------------
+        # ---- another a2 may switch the role too ------------------------------
         # The operator may be another a2 driving this machine; the agent
-        # itself may not switch.
+        # itself may not switch (it has no tool for it).
         status, body = call(agent_port, "POST", base + "/role", {"role": "qa"})
         check("the role is switched again", status == 200, body)
+        # There is no separate machine-to-machine namespace any more: the
+        # peer path is gone and says where to go instead.
         peer_base = "/api/peer" + base[len("/api"):]
         status, body = call(agent_port, "POST", peer_base + "/role", {"role": "dev"},
                             token="role-test-token")
-        check("another a2 may switch the role over the peer channel",
+        check("the peer path is gone", status == 404, (status, body))
+        check("it says where to go instead",
+              "ordinary routes" in json.dumps(body), json.dumps(body)[:200])
+        # The operator's route is the ordinary one; another a2 uses it too.
+        status, body = call(agent_port, "POST", base + "/role", {"role": "dev"})
+        check("another a2 switches the role over the ordinary route",
               status == 200 and body.get("current_id") == "dev", (status, body))
-        status, body = call(agent_port, "GET", peer_base + "/roles")
-        check("the peer channel needs the token", status == 401, (status, body))
-        status, body = call(agent_port, "GET", peer_base + "/roles",
-                            token="role-test-token")
-        check("the peer channel may read the roles", status == 200, (status, body))
 
         # ---- deleting a role clears the pointer -------------------------------
         status, body = call(agent_port, "DELETE", base + "/roles/dev")

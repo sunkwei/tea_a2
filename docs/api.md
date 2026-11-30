@@ -9,20 +9,13 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/health` | 探活、版本（`1.9.2`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
+| `GET` | `/api/health` | 探活、版本（`1.10.0`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
 | `GET` | `/api/doc` | **这份文档自己**。默认返回渲染好的网页（设备上没网、没仓库也能读）；`?format=md` 返回 Markdown 原文，`?format=json` 返回 `{ok, version, title, markdown, html}`。文档是**编译进二进制**的（`docs/api.md`），所以它跟这个二进制说的是同一件事 |
 | `POST` | `/api/tools/call` | **调一个网页工具，不要模型**：`{"tool":"toolkit_search","arguments":{"query":"…"}}` → `{ok, tool, provider, output, elapsed_ms}`。走的是 provider 自己的搜索端点（DeepSeek 的 `/v1/tools/search` 那一类）。只有 `toolkit_search` / `toolkit_fetch` 两个——别的工具要工作区、要会话，属于一轮对话，不属于一次调用 |
-| `GET` | `/api/status` | **机群通道**：这台设备的结构化快照（名称、版本、运行时长、系统、CPU、内存、磁盘、工作区数、进行中的轮次）。只读；没配 `--api-token` 时开放，配了就要带令牌 |
+| `GET` | `/api/status` | **机群通道**：这台设备的结构化快照（名称、**`instance_id`**、版本、运行时长、系统、CPU、内存、磁盘、工作区数、进行中的轮次）。只读；没配 `--api-token` 时开放，配了就要带令牌 |
 | `GET` | `/api/capabilities` | **这台机器能做什么**：`{version, git_hash, features{async_turns, turn_handles, limits, policy, approvals, idempotency, exec_fence, mcp, request_id, error_catalog}, limits{max_active_turns, max_subscribers, max_tool_output}, routes[{method, path, since}]}`。上层（任务队列）读一次，按 `features` 降级——没有 `async_turns` 就退回「一条 SSE 撑到底」的老路 |
 | `GET` | `/api/errors` | **错误目录**：每一个接口可能回的错误，带 `{code, http, retryable, retry_after, meaning, hint}`。调用方**查表**就行，不必去读英文消息猜「这个能不能重试」 |
 | `POST` | `/api/exec` | **机群通道**：在这台设备上跑一条命令，**不经过模型**，返回退出码和输出。**没配 `--api-token` 时这个路由不存在（404）**；配了就要带 `Authorization: Bearer <token>`（或 `X-Api-Token`） |
-| `GET` | `/api/peer/health` | **对端通道**：`/api/health` 的令牌版镜像（见下「机器对机器的通道」） |
-| `GET` | `/api/peer/status` | **对端通道**：`/api/status` 的令牌版镜像 |
-| `POST` | `/api/peer/chat` | **对端通道**：`/api/chat` 的令牌版镜像（级联真正用的那条，SSE） |
-| `POST` | `/api/peer/chat/stop` | **对端通道**：停掉对端正在跑的一轮 |
-| `POST` | `/api/peer/exec` | **对端通道**：`/api/exec` 的令牌版镜像 |
-| `GET` | `/api/peer/tools` | **对端通道**：对端有哪些工具（能力探测） |
-| `GET` | `/api/peer/workspaces` | **对端通道**：对端的工作区 |
 | `GET` | `/api/workspaces` | 工作区索引（`index_path` + `workspaces[]`）。**按「最近用过的在前」排**（一轮跑在哪个工作区里，就把哪个挪到前面；`last_used_at` 是那个时间戳，毫秒精度，所以同一秒里用过两个也能分出来。没用过的按登记顺序）。每条带 `writable`（这个工作区进程**能不能写**）与 `write_error`（不能写的原因，带着操作系统自己的话）；`run_dir` 是运行数据的位置——项目目录写不进去时它落在 tea home 里 |
 | `POST` | `/api/workspaces` | 注册工作区 `{"path":"…","name":"…"}`（可加 `"create":true` 让服务端先把目录建出来）。路径里的 `~` / `$HOME` / `${HOME}`（Windows 上还有 `%USERPROFILE%`）会先展开成**服务端那台机器**的用户目录，索引里存的是展开后的绝对路径；相对路径仍然拒绝。回答里带 `warning` 就说明工作区写不进去、或者索引 `workspaces.json` 没写成功（重启后这条登记就没了） |
 | `GET` | `/api/workspaces/{id}/tree?path=` | 列目录 |
@@ -407,28 +400,44 @@ python tools/workspace_bundle.py import /path/to/other    ws.zip
 回归：`python tests/smoke_workspace_bundle.py`（49 项，服务端那一半）、
 `python tests/smoke_workspace_bundle_tool.py`（36 项，工具那一半 + 两边互通）。
 
-## 机器对机器的通道（级联：一台 a2 控制另一台）
+## 机器对机器（级联：一台 a2 控制另一台）
 
-`/api/peer/<路由>` 是 `/api/<路由>` 的**令牌版镜像**：`/api/peer/chat` → `/api/chat`，
-`/api/peer/exec` → `/api/exec`，以此类推。镜像只有七条（`chat`、`chat/stop`、`exec`、
-`status`、`health`、`tools`、`workspaces`），其它前缀下的路径一律 404。
+**没有单独的机器通道。** 另一台 tea_a2 驱动这一台，用的就是上面那些普通路由——
+`POST /api/chat`（SSE）、`POST /api/chat/stop`、`GET /api/status`、`POST /api/exec`……
+和网页端走的是同一条路。
 
-规矩：
+会话用 **`?s=<session_id>`** 寻址：这是网页主题链接本来就在用的那个短写法
+（`http://<机器>:<端口>/?s=<会话>`），所以**一个地址，人和机器都能用**：
 
-- **没配 `--api-token`，`/api/peer/*` 根本不存在**（404，不是 403）；
-- 令牌不对是 **401**（`Authorization: Bearer <token>` 或 `X-Api-Token`），常数时间比对；
-- 镜像**不改变**普通路由的行为：`/api/chat` 还是原来那个样子（网页端要用它）。
+- `GET /api/chat/turn?s=s_xxx` —— 这个会话还有轮次在跑吗
+- `POST /api/chat/stop?s=s_xxx` —— 停掉它
+- `POST /api/chat?s=s_xxx` —— 接着这个会话说（body 里给 `session_id` 也一样，body 优先）
 
-它存在的理由是给「机器对机器」一个自己的身份：另一台 tea_a2 用它来驱动这一台，
-这一台的日志里就能分出「这是另一台 agent 来的」和「这是网页里那个人来的」。
-用法见 [peer.md](peer.md)。
+老的 `?session_id=` 长写法仍然认。用法见 [peer.md](peer.md)。
+
+### 防环：`X-A2-Instance` 与 `X-A2-Chain`
+
+两个 a2 互相驱动时，A→A、A→B→A 会串成环（每跳占一条 SSE 线程，一直烧 token）。
+所以每个实例有身份，每个请求带链：
+
+| 头 | 方向 | 内容 |
+| --- | --- | --- |
+| `X-A2-Instance` | **回答** | 回答者的实例号 `i_<12hex>`（进程启动时生成；`/api/status` 里也叫 `instance_id`） |
+| `X-A2-Chain` | 请求 + 回答 | 这个请求**已经经过**哪些实例，逗号分隔。回答里是「收到的链 + 自己」 |
+
+驱动另一台 a2 时把收到的链带上（`toolkit_exec` 里就是 `$TEA_A2_CHAIN`）。
+**链里出现本实例** → 立刻 `409 loop_detected`（在 `pre_route` 里拒绝，路由和模型都不进）；
+链长度 ≥ 8 也按环拒绝。开始一条新链路（人 → a2）时**不带这个头**。
 
 ```bash
-# 问对端自己的 agent（SSE）
-curl -N -X POST http://peer:8383/api/peer/chat \
-     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+# 问对端自己的 agent（SSE）；会话用 ?s= 寻址
+curl -N -X POST "http://peer:8383/api/chat?s=s_9f2c1a4b" \
+     -H "Content-Type: application/json" \
      -d '{"workspace_id":"ws_9f2c","message":"这台机器现在有什么在跑？"}'
 ```
+
+`/api/status` 和 `/api/exec` 仍然是**机群通道**：没配 `--api-token` 时它们不存在（404），
+配了就要带 `Authorization: Bearer <token>`（或 `X-Api-Token`），常数时间比对。
 
 ## 机群通道（服务器管 40 台设备）
 
@@ -789,7 +798,7 @@ curl -N -X POST http://127.0.0.1:8383/api/chat -H 'Content-Type: application/jso
 
 `timeout_ms` 不是猜的，是各工具报上来的那份真值：`toolkit_exec` 用命令自己拿到的
 `timeout_ms`（没写就用配置的 `command_timeout_ms`），web 工具用它们的读超时，
-`toolkit_peer` 用模型给的 `timeout_s`，`toolkit_fleet` 用 15 分钟，
+`toolkit_fleet` 用 15 分钟，
 MCP 工具用那个 MCP 服务器在 `mcp.yaml` 里的 `timeout_ms`。
 
 跑着的调用，服务端**不会**再说话（它在等工具返回）。界面上那个「已用 Xs」是浏览器

@@ -188,8 +188,8 @@ ssh -L 9931:127.0.0.1:8383 user@device
 a2_tunnel --role client --session <码>
 ```
 
-所以**用法完全一样**：浏览器开 `http://127.0.0.1:9931/`、`curl http://127.0.0.1:9931/api/health`、
-在运维机 a2 的 `peers:` 里写 `url: http://127.0.0.1:9931`。
+所以**用法完全一样**：浏览器开 `http://127.0.0.1:9931/`、`curl http://127.0.0.1:9931/api/health`，
+在运维机的 a2 里让它 `curl http://127.0.0.1:9931/api/chat`（见 [peer.md](peer.md)）。
 **差别全在「怎么把这条连接送到设备」和「谁有资格用」。**
 
 #### 1.6.2 逐项对比
@@ -556,7 +556,7 @@ tea_a2 --mqtt 203.0.113.10:8382 --mqtt_user u --mqtt_pass p \
 | `--host <addr>` | `127.0.0.1` | 监听地址。**保持默认**，不要绑 `0.0.0.0` |
 | `--port <n>` | `8383` | 监听端口；MQTT 召唤时隧道目标会自动用这个端口 |
 | `--web-dir <path>` | 内置 | 从磁盘目录伺服 Web UI（改前端时用） |
-| `--api-token <secret>` | 无 | 打开机群通道（`/api/exec`、`/api/status`、`/api/peer/*`）并要求 Bearer 令牌；环境变量 `TEA_AGENT_API_TOKEN` |
+| `--api-token <secret>` | 无 | 打开机群通道（`/api/exec`、`/api/status`）并要求 Bearer 令牌；环境变量 `TEA_AGENT_API_TOKEN` |
 | `--open` | 关 | 启动后打开默认浏览器 |
 
 #### 3.2.3 模型参数
@@ -971,7 +971,7 @@ curl -s http://127.0.0.1:8383/api/health
 | --- | --- | --- |
 | Web/API 认证 | **没有**。任何能连到端口的人都能驱动 agent | 永远绑 `127.0.0.1`，外网只走隧道 |
 | 终端页 | 是设备上的真实 shell | 隧道口只绑 127.0.0.1；session 码当钥匙管 |
-| `--api-token` | 打开 `/api/exec`、`/api/status`、`/api/peer/*`，并要求 Bearer | 不用机群通道就别设；设了要保管好 |
+| `--api-token` | 打开 `/api/exec`、`/api/status`，并要求 Bearer | 不用机群通道就别设；设了要保管好 |
 | `--allow-outside-workspace` | 文件工具可碰工作区之外 | 不要给客户设备开 |
 | MQTT 口令 | 明文在 `ps` 和 unit 里 | unit `chmod 600`；账号用最小权限（device 角色） |
 | provider key | 在 `provider.yaml` | 权限 `0600`，不要打进镜像/工单 |
@@ -1104,19 +1104,15 @@ a2_tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 
 #### 4.3.3 给运维机上的 a2 做级联
 
-如果运维机上也有 a2，可以在它的 `provider.yaml` 里加一条 peer：
+如果运维机上也有 a2，直接告诉它设备那台在哪就行——被控端就是一个普通 HTTP 端点：
 
-```yaml
-settings:
-  peers:
-    plant-a-01:
-      url: http://127.0.0.1:9931
-      token: <设备 a2 的 --api-token，可选>
-      description: 客户 A 厂的内网设备
+```
+> 客户 A 厂的内网设备在 http://127.0.0.1:9931，去问它投影仪服务是不是在跑
 ```
 
-然后运维机上的 a2 就能用 `toolkit_peer` 问设备那台 a2。client 侧启动时也会
-直接把这段 YAML 打印出来，复制即可。
+固定下来的话写进工作区的 `.tea_agent_run/instructions.md`。跨机请求要带
+`X-A2-Chain`（`toolkit_exec` 里就是 `$TEA_A2_CHAIN`），否则两边互相驱动会成环——
+见 [peer.md](../docs/peer.md)。client 侧启动时也会把地址和令牌打出来，复制即可。
 
 #### 4.3.4 断线行为
 
@@ -1845,18 +1841,15 @@ bot 会立即回一条 `a2_tunnel --role client --session ...`（死命令，不
 
 ### 6.4 场景 D：从运维机的 a2 级联
 
-运维机 a2 的 `provider.yaml`：
+运维机 a2 的 `.tea_agent_run/instructions.md`：
 
-```yaml
-settings:
-  peers:
-    plant-a-01:
-      url: http://127.0.0.1:9931
-      description: 客户 A 厂
+```markdown
+## 另一台机器
+- `plant-a-01`：http://127.0.0.1:9931 —— 客户 A 厂的内网设备（走隧道）
 ```
 
-然后对运维机的 a2 说「用 peer plant-a-01 看看它的工作区」，
-`toolkit_peer` 会通过隧道去问设备那台 a2（它用自己的模型回答）。
+然后对运维机的 a2 说「问一下 plant-a-01 它的工作区有哪些」，
+它会让 `toolkit_exec` 走隧道去问设备那台 a2（它用自己的模型回答）。
 
 ### 6.5 场景 E：多客户、多设备
 

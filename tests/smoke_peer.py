@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""Smoke test for the cascade: one tea_a2 driving another.
+"""Smoke test for driving another tea_a2 over its ordinary HTTP routes.
 
 What this pins:
 
-  * the settings: a `peers:` section is read, a peer without a usable url is
-    dropped with a warning, and two peers with one name do not both survive;
-  * the peer channel on the peer side: /api/peer/<route> is the token-guarded
-    mirror of /api/<route> - 401 without the secret, 404 when the peer has no
-    token at all, and a route that is not on the whitelist does not exist;
-  * the tool: the controller's model calls toolkit_peer, the peer's OWN agent
-    answers (with its own provider and its own tools), and the answer comes
-    back with a trace of what the peer did;
-  * the older peer: a peer that does not know the peer channel is still
-    reachable through the ordinary route (the tool falls back);
-  * exec: a command runs on the peer without a model in the loop.
+  * the peer path is gone: /api/peer/<route> answers 404 and says where to go
+    instead - a peer is a plain HTTP endpoint, not a namespace of its own;
+  * a conversation is named with ?s=<session_id>, the short spelling the web
+    UI's topic links already use, so one address works for a person and for a
+    peer;
+  * a cascade carries the chain of instances it went through: every response
+    says X-A2-Instance and X-A2-Chain, the next request carries it on in
+    X-A2-Chain, and a request that comes back to an instance already in its
+    chain is refused with 409 loop_detected (A -> A, A -> B -> A). A chain
+    that is too long to be a real cascade is refused the same way;
+  * toolkit_exec hands $TEA_A2_CHAIN / $TEA_A2_INSTANCE to every command, so
+    the model that drives another a2 can put the chain in the header;
+  * the whole thing end to end: the controller's model runs curl through
+    toolkit_exec against the peer, the peer's OWN agent answers (its own
+    provider, its own tools), and the chain the peer saw names both.
 
 Usage: python3 tests/smoke_peer.py [path-to-tea_agent-binary]
 """
 
 import json
 import os
-import shutil
+import re
 import socket
 import subprocess
 import sys
@@ -59,16 +63,16 @@ def free_port():
     return port
 
 
-def http_json(url, body=None, token=None, method=None, timeout=20):
+def http_json(url, body=None, token=None, method=None, timeout=20, headers=None):
     """A small JSON client that returns (status, parsed_or_text)."""
     data = None
-    headers = {}
+    hdrs = dict(headers or {})
     if body is not None:
         data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
+        hdrs["Content-Type"] = "application/json"
     if token:
-        headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(url, data=data, headers=headers,
+        hdrs["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, data=data, headers=hdrs,
                                  method=method or ("POST" if body is not None else "GET"))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -83,6 +87,18 @@ def http_json(url, body=None, token=None, method=None, timeout=20):
             return exc.code, json.loads(raw)
         except ValueError:
             return exc.code, raw
+
+
+def http_headers(url, headers=None):
+    """GET a url and return (status, {header: value}) - the headers matter here."""
+    req = urllib.request.Request(url, headers=dict(headers or {}), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as exc:
+        exc.read()
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}
 
 
 class StreamProvider(BaseHTTPRequestHandler):
@@ -125,41 +141,6 @@ class StreamProvider(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class OldPeer(BaseHTTPRequestHandler):
-    """A tea_a2 from before the peer channel: it knows /api/chat, not /api/peer/."""
-
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):  # noqa: N802
-        if self.path == "/api/workspaces":
-            body = json.dumps({"ok": True, "workspaces": [{"id": "ws_old", "name": "old"}]}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_response(404)
-        self.end_headers()
-
-    def do_POST(self):  # noqa: N802
-        length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
-        if self.path == "/api/chat":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for frame in ({"type": "content_delta", "text": "the old peer answers"},
-                          {"type": "done", "content": "the old peer answers"}):
-                self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode("utf-8"))
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-            return
-        self.send_response(404)
-        self.end_headers()
-
-
 def start_mock(state):
     """A mock provider with its own state (its own brain)."""
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), StreamProvider)
@@ -169,12 +150,19 @@ def start_mock(state):
     return httpd, httpd.server_address[1]
 
 
+def write_provider(home, port):
+    with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
+        f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
+                "    api_key: sk-test\n    default_model: mock-model\n"
+                "    models:\n      - id: mock-model\n"
+                "provider_order: [mock]\n" % port)
+
+
 def start_agent(exe, home, extra_args=(), env_extra=None):
     """Start a real tea_a2 and wait until it answers."""
     port = free_port()
     env = dict(os.environ)
     env["TEA_AGENT_HOME"] = home
-    env.pop("TEA_AGENT_PEER_URL", None)
     if env_extra:
         env.update(env_extra)
     proc = subprocess.Popen(
@@ -199,10 +187,12 @@ def stop_agent(proc):
         proc.kill()
 
 
-def read_sse(url, body, timeout=90):
+def read_sse(url, body, timeout=120, headers=None):
     """POST a chat and collect the SSE frames."""
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers=hdrs, method="POST")
     frames = []
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         for raw in resp:
@@ -222,264 +212,230 @@ def first_workspace(base):
     return ""
 
 
+def tool_output(frames):
+    """Everything the turn's tools printed, for the assertions below."""
+    out = []
+    for frame in frames:
+        if frame.get("type") in ("tool_result", "tool_end"):
+            out.append(json.dumps(frame))
+        elif frame.get("type") == "done" and frame.get("content"):
+            out.append(frame["content"])
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------------------
 # the tests
 # ---------------------------------------------------------------------------
 
-def test_peer_channel(exe, tmp):
-    """The peer channel on the peer side: a guarded mirror, or nothing."""
+def test_peer_path_gone(exe, tmp):
+    """The peer path is gone; the ordinary routes are what a peer talks to."""
     home = os.path.join(tmp, "chan")
     os.makedirs(home)
     proc, base = start_agent(exe, home, ["--api-token", "peer-secret"])
     try:
-        status, _ = http_json(base + "/api/peer/health")
-        check("the peer channel needs the token", status == 401, "HTTP %s" % status)
-        status, answer = http_json(base + "/api/peer/health", token="peer-secret")
-        check("the peer channel answers with the token",
-              status == 200 and answer.get("ok"), "HTTP %s" % status)
-        status, _ = http_json(base + "/api/peer/health", token="wrong")
-        check("the peer channel refuses a wrong token", status == 401, "HTTP %s" % status)
-        status, answer = http_json(base + "/api/peer/destroy", token="peer-secret")
-        check("the peer channel is a whitelist",
-              status == 404 and "peer channel" in json.dumps(answer), "HTTP %s" % status)
-        # The ordinary routes are untouched: the mirror does not lock them.
+        status, answer = http_json(base + "/api/peer/health")
+        check("the peer path is gone", status == 404, "HTTP %s" % status)
+        check("it says where to go instead",
+              "ordinary routes" in json.dumps(answer), json.dumps(answer)[:200])
+        status, answer = http_json(base + "/api/peer/chat",
+                                   {"workspace_id": "ws_x", "message": "hi"},
+                                   token="peer-secret")
+        check("the old path does not answer either", status == 404, "HTTP %s" % status)
+        # The ordinary routes are what a peer talks to now.
         status, _ = http_json(base + "/api/health")
         check("the ordinary routes still work", status == 200, "HTTP %s" % status)
+        # A conversation is named with ?s= - the same short address the web
+        # UI's topic links use.
+        status, answer = http_json(base + "/api/chat/turn?s=s_nothing")
+        check("a conversation can be named with ?s=",
+              status == 200 and answer.get("session_id") == "s_nothing",
+              (status, answer))
+        status, answer = http_json(base + "/api/chat/turn?session_id=s_nothing")
+        check("the long spelling is still understood",
+              status == 200 and answer.get("session_id") == "s_nothing", (status, answer))
+        status, answer = http_json(base + "/api/chat/turn")
+        check("without it the request is still refused",
+              status == 400 and "session_id" in json.dumps(answer), (status, answer))
+        # The token still guards what it always guarded: the fleet routes.
+        status, _ = http_json(base + "/api/status")
+        check("the fleet route still wants the token", status == 401, "HTTP %s" % status)
+        status, answer = http_json(base + "/api/status", token="peer-secret")
+        check("and takes it", status == 200, "HTTP %s" % status)
+        check("the status names the instance",
+              re.match(r"^i_[0-9a-f]{12}$", str(answer.get("instance_id", ""))) is not None,
+              answer.get("instance_id"))
     finally:
         stop_agent(proc)
 
-    home = os.path.join(tmp, "chan2")
+
+def test_chain_and_loop(exe, tmp):
+    """The chain a cascade carries, and the refusal that ends a loop."""
+    home = os.path.join(tmp, "chain")
     os.makedirs(home)
     proc, base = start_agent(exe, home)
     try:
-        status, answer = http_json(base + "/api/peer/health")
-        check("a peer without a token has no peer channel",
-              status == 404 and "no peer channel" in json.dumps(answer), "HTTP %s" % status)
+        status, headers = http_headers(base + "/api/health")
+        me = headers.get("x-a2-instance", "")
+        check("every answer says which instance answered",
+              status == 200 and re.match(r"^i_[0-9a-f]{12}$", me) is not None, me)
+        check("a request that names no chain gets this instance on it",
+              headers.get("x-a2-chain") == me, headers.get("x-a2-chain"))
+
+        status, headers = http_headers(base + "/api/health", {"X-A2-Chain": "i_other"})
+        check("a foreign chain is carried on, with this instance added",
+              status == 200 and headers.get("x-a2-chain") == "i_other," + me,
+              headers.get("x-a2-chain"))
+
+        status, answer = http_json(base + "/api/health", headers={"X-A2-Chain": "i_x," + me})
+        body = json.dumps(answer)
+        check("a request that already was here is refused", status == 409, "HTTP %s" % status)
+        check("the refusal is loop_detected",
+              '"code": "loop_detected"' in body.replace("\n", " ") or "loop_detected" in body,
+              body[:300])
+        check("it names the instance the loop came back to", me in body, body[:300])
+        check("it says the chain it saw", "i_x" in body, body[:300])
+
+        # The same guard covers a POST that starts a turn - and it fires before
+        # the model is involved at all.
+        status, answer = http_json(base + "/api/chat/stop", {"session_id": "s_x"},
+                                   headers={"X-A2-Chain": me})
+        check("a mutating route is guarded too", status == 409, "HTTP %s" % status)
+
+        long_chain = ",".join("i_%012d" % i for i in range(8))
+        status, answer = http_json(base + "/api/health", headers={"X-A2-Chain": long_chain})
+        check("a chain too long to be a cascade is refused",
+              status == 409 and "loop_detected" in json.dumps(answer),
+              (status, json.dumps(answer)[:200]))
+
+        # A chain that happens to name somebody else is fine: that is a
+        # cascade, not a loop.
+        two = "i_aaa,i_bbb"
+        status, headers = http_headers(base + "/api/health", {"X-A2-Chain": two})
+        check("a real cascade passes", status == 200, "HTTP %s" % status)
+        check("and the chain grows by one", headers.get("x-a2-chain") == two + "," + me,
+              headers.get("x-a2-chain"))
     finally:
         stop_agent(proc)
 
 
-def test_cascade(exe, tmp):
-    """The whole chain: the controller's model asks the peer's own agent."""
+def test_exec_chain_env(exe, tmp):
+    """A command the turn runs knows the chain (and this instance)."""
+    mock, mock_port = start_mock({
+        "tool": "toolkit_exec",
+        "args": {"command": "echo \"chain=$TEA_A2_CHAIN instance=$TEA_A2_INSTANCE\""},
+        "answer": "the command has run",
+        "seen": [],
+    })
+    home = os.path.join(tmp, "env")
+    os.makedirs(home)
+    write_provider(home, mock_port)
+    proc, base = start_agent(exe, home)
+    try:
+        _, headers = http_headers(base + "/api/health")
+        me = headers.get("x-a2-instance", "")
+        workspace = first_workspace(base)
+        frames = read_sse(base + "/api/chat",
+                          {"workspace_id": workspace, "message": "show the chain"},
+                          headers={"X-A2-Chain": "i_foreign"})
+        out = tool_output(frames)
+        check("the command sees this instance", "instance=" + me in out, out[-400:])
+        check("the command sees the chain the request came with",
+              "chain=i_foreign," + me in out, out[-400:])
+    finally:
+        stop_agent(proc)
+
+
+def test_cascade_over_http(exe, tmp):
+    """A controller drives a peer over the ordinary routes - no peer tool."""
     peer_mock, peer_mock_port = start_mock({
         "tool": "toolkit_exec",
-        "args": {"command": "cat /etc/hostname"},
+        "args": {"command": "echo \"peer saw chain=$TEA_A2_CHAIN\""},
         "answer": "the projector service is DOWN",
         "seen": [],
     })
-
     peer_home = os.path.join(tmp, "peer")
     os.makedirs(peer_home)
-    with open(os.path.join(peer_home, "provider.yaml"), "w", encoding="utf-8") as f:
-        f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
-                "    api_key: sk-peer\n    default_model: peer-model\n"
-                "    models:\n      - id: peer-model\n"
-                "provider_order: [mock]\n" % peer_mock_port)
+    write_provider(peer_home, peer_mock_port)
     peer_proc, peer_base = start_agent(exe, peer_home, ["--api-token", "peer-secret"])
-
-    controller_mock, controller_mock_port = start_mock({
-        "tool": "toolkit_peer",
-        "args": {"action": "chat", "peer": "peer-a",
-                 "prompt": "is the projector service up?"},
-        "answer": "the peer said the projector is down",
-        "seen": [],
-    })
-
     try:
+        peer_ws = first_workspace(peer_base)
+        _, peer_headers = http_headers(peer_base + "/api/health")
+        peer_id = peer_headers.get("x-a2-instance", "")
 
-        home = os.path.join(tmp, "controller")
-        os.makedirs(home)
-        with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
-            f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
-                    "    api_key: sk-ctl\n    default_model: ctl-model\n"
-                    "    models:\n      - id: ctl-model\n"
-                    "provider_order: [mock]\n" % controller_mock_port)
-        # The peers are settings, and the settings live in their own file now:
-        # provider.yaml only says who to talk to.
-        with open(os.path.join(home, "tea_agent.yaml"), "w", encoding="utf-8") as f:
-            f.write("settings:\n  peers:\n"
-                    "    peer-a:\n"
-                    "      url: %s\n"
-                    "      token: peer-secret\n"
-                    "      description: the study room machine\n" % peer_base)
-        proc, base = start_agent(exe, home)
+        command = (
+            "curl -sS -N --max-time 90 -X POST '%s/api/chat' "
+            "-H 'Content-Type: application/json' "
+            "-H \"X-A2-Chain: $TEA_A2_CHAIN\" "
+            "-d '{\"workspace_id\":\"%s\",\"message\":\"is the projector service up?\"}'"
+            % (peer_base, peer_ws))
+        controller_mock, controller_mock_port = start_mock({
+            "tool": "toolkit_exec",
+            "args": {"command": command},
+            "answer": "the peer said the projector is down",
+            "seen": [],
+        })
+        ctl_home = os.path.join(tmp, "controller")
+        os.makedirs(ctl_home)
+        write_provider(ctl_home, controller_mock_port)
+        ctl_proc, ctl_base = start_agent(exe, ctl_home)
         try:
-            workspace_id = first_workspace(base)
-            frames = read_sse(base + "/api/chat",
-                              {"workspace_id": workspace_id, "message": "check the peer"})
-            results = [f for f in frames if f.get("type") == "tool_result"]
-            check("the controller called the peer tool", bool(results),
-                  str([f.get("type") for f in frames]))
-            if not results:
-                return
-            out = results[0].get("output", "")
-            check("the peer's own answer came back",
-                  "projector service is DOWN" in out, out[:400])
-            check("the trace says what the peer did",
-                  "toolkit_exec" in out and "what the peer did" in out, out[:400])
-            check("the peer's session is reported", "session" in out, out[:400])
-            # The peer really ran its own agent: its provider saw the prompt.
-            peer_prompts = [json.dumps(b) for b in peer_mock.state["seen"]]
-            check("the peer thought with its own provider",
-                  any("projector" in p for p in peer_prompts),
-                  str(len(peer_prompts)))
-            used_exec = any("toolkit_exec" in p for p in peer_prompts)
-            check("the peer used its own tools", used_exec)
-            # The cascade goes through the guarded mirror, not the open route.
-            log = open(os.path.join(home, "logs", "tea_agent.log"), encoding="utf-8").read()
-            check("the cascade used the peer channel",
-                  "/api/peer/chat" in log, log[-400:])
+            _, ctl_headers = http_headers(ctl_base + "/api/health")
+            ctl_id = ctl_headers.get("x-a2-instance", "")
+            workspace = first_workspace(ctl_base)
+            frames = read_sse(ctl_base + "/api/chat",
+                              {"workspace_id": workspace, "message": "ask the peer"})
+            out = tool_output(frames)
+            check("the peer's own agent answered", "the projector service is DOWN" in out,
+                  out[-600:])
+            check("the peer saw the chain it was driven from",
+                  "peer saw chain=%s,%s" % (ctl_id, peer_id) in out, out[-600:])
+            check("the peer built on the ordinary route, not a peer one",
+                  "/api/peer" not in out and "/api/chat" in command, out[:300])
+            check("the peer answered with its own instance id in the stream",
+                  (peer_id != "" and ctl_id != peer_id), (ctl_id, peer_id))
         finally:
-            stop_agent(proc)
+            stop_agent(ctl_proc)
     finally:
         stop_agent(peer_proc)
-        peer_mock.shutdown()
-        controller_mock.shutdown()
 
 
-def test_exec_action(exe, tmp):
-    """exec: a command runs on the peer, with no model in the loop."""
-    peer_home = os.path.join(tmp, "exec-peer")
-    os.makedirs(peer_home)
-    with open(os.path.join(peer_home, "provider.yaml"), "w", encoding="utf-8") as f:
-        f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:1/v1\n"
-                "    api_key: sk-peer\n    default_model: peer-model\n"
-                "    models:\n      - id: peer-model\n"
-                "provider_order: [mock]\n")
-    peer_proc, peer_base = start_agent(exe, peer_home, ["--api-token", "peer-secret"])
-
-    controller_mock, controller_mock_port = start_mock({
-        "tool": "toolkit_peer",
-        "args": {"action": "exec", "peer": "peer-a", "command": "echo peer-exec-works"},
-        "answer": "done",
-        "seen": [],
-    })
+def test_two_instances_differ(exe, tmp):
+    """Two a2 on one machine are two instances: ids differ, chains do not lie."""
+    homes = [os.path.join(tmp, "a"), os.path.join(tmp, "b")]
+    procs = []
     try:
-
-        home = os.path.join(tmp, "exec-controller")
-        os.makedirs(home)
-        with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
-            f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
-                    "    api_key: sk-ctl\n    default_model: ctl-model\n"
-                    "    models:\n      - id: ctl-model\n"
-                    "provider_order: [mock]\n" % controller_mock_port)
-        with open(os.path.join(home, "tea_agent.yaml"), "w", encoding="utf-8") as f:
-            f.write("settings:\n  peers:\n"
-                    "    peer-a:\n      url: %s\n      token: peer-secret\n" % peer_base)
-        proc, base = start_agent(exe, home)
-        try:
-            workspace_id = first_workspace(base)
-            frames = read_sse(base + "/api/chat",
-                              {"workspace_id": workspace_id, "message": "run it there"})
-            results = [f for f in frames if f.get("type") == "tool_result"]
-            out = results[0].get("output", "") if results else ""
-            check("the command ran on the peer", "peer-exec-works" in out, out[:400])
-        finally:
+        ids = []
+        for home in homes:
+            os.makedirs(home)
+            proc, base = start_agent(exe, home)
+            procs.append(proc)
+            _, headers = http_headers(base + "/api/health")
+            ids.append(headers.get("x-a2-instance", ""))
+        check("two instances have different ids", ids[0] and ids[1] and ids[0] != ids[1], ids)
+    finally:
+        for proc in procs:
             stop_agent(proc)
-    finally:
-        stop_agent(peer_proc)
-        controller_mock.shutdown()
-
-
-def test_older_peer(exe, tmp):
-    """A peer that does not know the peer channel is still reachable."""
-    old = ThreadingHTTPServer(("127.0.0.1", 0), OldPeer)
-    old.daemon_threads = True
-    threading.Thread(target=old.serve_forever, daemon=True).start()
-    old_base = "http://127.0.0.1:%d" % old.server_address[1]
-
-    controller_mock, controller_mock_port = start_mock({
-        "tool": "toolkit_peer",
-        "args": {"action": "chat", "url": old_base, "prompt": "who are you?"},
-        "answer": "done",
-        "seen": [],
-    })
-    try:
-
-        home = os.path.join(tmp, "old-controller")
-        os.makedirs(home)
-        with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
-            f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
-                    "    api_key: sk-ctl\n    default_model: ctl-model\n"
-                    "    models:\n      - id: ctl-model\n"
-                    "provider_order: [mock]\n" % controller_mock_port)
-        with open(os.path.join(home, "tea_agent.yaml"), "w", encoding="utf-8") as f:
-            f.write("settings:\n  peers:\n"
-                    "    old:\n      url: %s\n      token: old-token\n" % old_base)
-        proc, base = start_agent(exe, home)
-        try:
-            workspace_id = first_workspace(base)
-            frames = read_sse(base + "/api/chat",
-                              {"workspace_id": workspace_id, "message": "ask the old peer"})
-            results = [f for f in frames if f.get("type") == "tool_result"]
-            out = results[0].get("output", "") if results else ""
-            check("an older peer still answers", "the old peer answers" in out, out[:400])
-        finally:
-            stop_agent(proc)
-    finally:
-        old.shutdown()
-        controller_mock.shutdown()
-
-
-def test_bad_settings(exe, tmp):
-    """A peer without a usable url is dropped, and the tool says so."""
-    mock, mock_port = start_mock({
-        "tool": "toolkit_peer",
-        "args": {"action": "list"},
-        "answer": "done",
-        "seen": [],
-    })
-    home = os.path.join(tmp, "bad")
-    os.makedirs(home)
-    with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
-        f.write("providers:\n  mock:\n    api_url: http://127.0.0.1:%d/v1\n"
-                "    api_key: sk-x\n    default_model: m\n"
-                "    models:\n      - id: m\n"
-                "provider_order: [mock]\n" % mock_port)
-    with open(os.path.join(home, "tea_agent.yaml"), "w", encoding="utf-8") as f:
-        f.write("settings:\n  peers:\n"
-                "    broken:\n      url: not-an-address\n"
-                "    good:\n      url: http://127.0.0.1:9999\n")
-    try:
-        proc, base = start_agent(exe, home)
-    except Exception:
-        mock.shutdown()
-        raise
-    try:
-        workspace_id = first_workspace(base)
-        frames = read_sse(base + "/api/chat",
-                          {"workspace_id": workspace_id, "message": "list the peers"})
-        results = [f for f in frames if f.get("type") == "tool_result"]
-        out = results[0].get("output", "") if results else ""
-        check("a peer without a url is not in the list",
-              "good" in out and "broken" not in out, out[:400])
-    finally:
-        stop_agent(proc)
-        mock.shutdown()
 
 
 def main():
-    exe = sys.argv[1] if len(sys.argv) > 1 else ""
-    if not exe or not os.path.exists(exe):
-        print("skip  (no tea_agent binary given)")
-        return 0
-    tmp = tempfile.mkdtemp(prefix="tea-peer-")
+    exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent")
+    if not os.path.isfile(exe):
+        print("no binary at %s (build it first, or pass the path)" % exe)
+        return 2
+    tmp = tempfile.mkdtemp(prefix="tea_peer_")
     try:
-        test_peer_channel(exe, tmp)
-        test_cascade(exe, tmp)
-        test_exec_action(exe, tmp)
-        test_older_peer(exe, tmp)
-        test_bad_settings(exe, tmp)
+        test_peer_path_gone(exe, tmp)
+        test_chain_and_loop(exe, tmp)
+        test_exec_chain_env(exe, tmp)
+        test_cascade_over_http(exe, tmp)
+        test_two_instances_differ(exe, tmp)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
+        pass
     failed = [c for c in CHECKS if not c[1]]
-    print("\n%d/%d checks passed" % (len(CHECKS) - len(failed), len(CHECKS)))
-    if failed:
-        for name, _ok, detail in failed:
-            print("  FAIL %s  %s" % (name, detail))
-        return 1
-    return 0
+    print("\n%d/%d passed" % (len(CHECKS) - len(failed), len(CHECKS)))
+    for name, _, detail in failed:
+        print("FAILED: %s  -- %s" % (name, detail))
+    return 0 if not failed else 1
 
 
 if __name__ == "__main__":

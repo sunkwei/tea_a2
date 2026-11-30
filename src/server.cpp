@@ -838,6 +838,66 @@ std::string json_string(const nlohmann::json& j, const char* key, const std::str
   return it->get<std::string>();
 }
 
+/// The session a request names, in the spelling the caller used. "s" is the
+/// short form a topic link carries ("/?s=<session_id>" - one address that
+/// works in a browser and in a script); "session_id" is the long form the
+/// older scripts use. Both are accepted.
+std::string query_session_id(const httplib::Request& req) {
+  if (req.has_param("s")) return trim(req.get_param_value("s"));
+  if (req.has_param("session_id")) return trim(req.get_param_value("session_id"));
+  return std::string();
+}
+
+/// The same, but a body that names the session wins over the query string:
+/// the body is the more specific instruction of the two.
+std::string request_session_id(const httplib::Request& req, const nlohmann::json& body) {
+  const std::string from_body = json_string(body, "session_id");
+  if (!from_body.empty()) return from_body;
+  return query_session_id(req);
+}
+
+/// The header a cascade carries: the ids of the tea_a2 instances a request has
+/// already passed through, in the order it met them. A caller that drives
+/// another a2 puts this there (see docs/peer.md); the receiving side appends
+/// its own id, so A -> B -> A comes back with A already in it - and that is a
+/// loop, not a cascade.
+const char* const kA2ChainHeader = "X-A2-Chain";
+/// The id of the instance that answered. Every response carries it, so a
+/// caller can start a chain without asking /api/status first.
+const char* const kA2InstanceHeader = "X-A2-Instance";
+
+/// How long a chain may get. A real cascade is two or three hops; a chain this
+/// long is a loop that keeps changing hands, and every hop is a held connection.
+const std::size_t kMaxChainDepth = 8;
+
+/// The ids in a chain header value: commas and whitespace both separate them,
+/// because both spellings are natural when a script builds the header.
+std::vector<std::string> chain_hops(const std::string& value) {
+  std::vector<std::string> out;
+  std::string current;
+  for (char c : value) {
+    if (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      const std::string hop = trim(current);
+      if (!hop.empty()) out.push_back(hop);
+      current.clear();
+      continue;
+    }
+    current.push_back(c);
+  }
+  const std::string hop = trim(current);
+  if (!hop.empty()) out.push_back(hop);
+  return out;
+}
+
+/// The chain this request carries, with this instance on the end: what a
+/// command run by the turn must send as X-A2-Chain when it drives another a2.
+std::string request_chain_with_self(const httplib::Request& req) {
+  std::string chain = trim(req.get_header_value(kA2ChainHeader));
+  if (!chain.empty()) chain += ",";
+  chain += tea::a2_instance_id();
+  return chain;
+}
+
 int64_t json_int(const nlohmann::json& j, const char* key, int64_t def = 0) {
   if (!j.is_object()) return def;
   auto it = j.find(key);
@@ -1119,6 +1179,10 @@ struct TurnSpec {
   ExecPolicy exec_policy;
   nlohmann::json knob_overrides = nlohmann::json::object();
   TurnBudget budget;
+  /// The chain of tea_a2 instances this turn belongs to, ending with this one.
+  /// It reaches toolkit_exec as $TEA_A2_CHAIN, so a command that drives
+  /// another a2 carries the chain back and a loop is refused (see pre_route).
+  std::string a2_chain;
   /// The id of the request that started the turn. Every frame of the turn
   /// carries it.
   std::string request_id;
@@ -2821,8 +2885,9 @@ bool ApiServer::Impl::run_web_tools(ChatRequest* req, ChatResult* result,
   return true;
 }
 
-/// What happens before the router runs: the request gets its id, and the peer
-/// channel is kept behind its token.
+/// What happens before the router runs: the request gets its id, and the
+/// path a machine-to-machine caller used to have its own copy of is answered
+/// with a pointer to the ordinary routes.
 ///
 /// Both live in one function because cpp-httplib has a single pre-routing
 /// hook: a second registration would silently replace the first (and the
@@ -2836,54 +2901,51 @@ httplib::Server::HandlerResponse ApiServer::Impl::pre_route(const httplib::Reque
   // turn it started and the log lines in between together.
   res.set_header(kRequestIdHeader, request_id_of(req));
 
-  // The peer channel: /api/peer/<route> is the token-guarded mirror of
-  // /api/<route>. It is a whitelist: everything else under /api/peer/ is a
-  // 404 that says so - the peer channel is not a second copy of the whole API.
-  const std::string prefix = "/api/peer/";
-  if (req.path.size() <= prefix.size() ||
-      req.path.compare(0, prefix.size(), prefix) != 0) {
-    return httplib::Server::HandlerResponse::Unhandled;
+  // Who answered, and the chain so far. Every response says both, so a caller
+  // that drives another instance can put the chain in its next request without
+  // asking anybody first.
+  res.set_header(kA2InstanceHeader, tea::a2_instance_id());
+  res.set_header(kA2ChainHeader, request_chain_with_self(req));
+
+  // A request that has already been served by this instance is a loop: A -> A,
+  // or A -> B -> A. It is refused here, before the router runs, because running
+  // it is exactly the expensive part: the model starts a turn, that turn drives
+  // another a2, and every hop holds an SSE connection until the whole thing
+  // unwinds (measured: 128 such connections make every ordinary API call time
+  // out). The chain travels in a header and survives any number of hops, so a
+  // loop is recognised at the first request that closes it.
+  const std::vector<std::string> hops = chain_hops(req.get_header_value(kA2ChainHeader));
+  for (std::size_t i = 0; i < hops.size(); ++i) {
+    if (hops[i] != tea::a2_instance_id()) continue;
+    send_error(res, 409, "loop_detected",
+               "this request has already been here: '" + tea::a2_instance_id() +
+                   "' is in its X-A2-Chain, so serving it would drive this instance from "
+                   "inside its own turn. The chain is: " + trim(req.get_header_value(kA2ChainHeader)));
+    return httplib::Server::HandlerResponse::Handled;
   }
-  if (api_token.empty()) {
-    // No token => no peer channel. 404, not 403: the route is not part of
-    // this build's surface at all.
+  if (hops.size() >= kMaxChainDepth) {
+    send_error(res, 409, "loop_detected",
+               "the X-A2-Chain of this request already names " + std::to_string(hops.size()) +
+                   " tea_a2 instances; that is not a cascade any more. Forgetting the header "
+                   "on one hop is the usual cause, and it makes the chain start over.");
+    return httplib::Server::HandlerResponse::Handled;
+  }
+
+  // The peer channel is gone. /api/peer/<route> used to be a token-guarded
+  // mirror of a handful of ordinary routes; a machine-to-machine caller now
+  // uses the ordinary routes themselves and names the conversation with
+  // ?s=<session_id>. The path is still answered - with a 404 that says where
+  // it went - so a script written against the old build learns what to do
+  // instead of guessing.
+  const std::string peer_prefix = "/api/peer";
+  if (req.path.compare(0, peer_prefix.size(), peer_prefix) == 0 &&
+      (req.path.size() == peer_prefix.size() || req.path[peer_prefix.size()] == '/')) {
     send_error(res, 404, "not_found",
-               "this device has no peer channel (start it with --api-token <token>)");
+               "the peer channel is gone: use the ordinary routes (POST /api/chat, "
+               "POST /api/chat/stop, GET /api/status, POST /api/exec) and name the "
+               "conversation with ?s=<session_id>");
     return httplib::Server::HandlerResponse::Handled;
   }
-  if (!secret_equals(request_token(req), api_token)) {
-    send_error(res, 401, "unauthorized",
-               "the peer channel needs the API token (Authorization: Bearer <token>)");
-    return httplib::Server::HandlerResponse::Handled;
-  }
-  const std::string tail = req.path.substr(prefix.size());
-  static const char* kMirrored[] = {"chat", "chat/stop", "exec",  "status",
-                                    "health", "tools", "workspaces"};
-  bool known = false;
-  for (std::size_t i = 0; i < sizeof(kMirrored) / sizeof(kMirrored[0]); ++i) {
-    if (tail == kMirrored[i]) {
-      known = true;
-      break;
-    }
-  }
-  if (!known && tail.compare(0, 11, "workspaces/") == 0 &&
-      tail.find("/role") != std::string::npos) {
-    // The role routes of a workspace are mirrored as well. Switching the
-    // stage is the operator's business, and the operator may well be another
-    // a2 driving this one over the peer channel - the agent itself may not
-    // switch (a stage that could promote itself could lift its own fences).
-    known = true;
-  }
-  if (!known) {
-    send_error(res, 404, "not_found", "the peer channel has no route '" + tail + "'");
-    return httplib::Server::HandlerResponse::Handled;
-  }
-  // cpp-httplib hands the pre-routing handler a *const* request, but the
-  // object comes from the request being served (it is not const), and the
-  // path is what the router matches on. Rewriting it here is what lets the
-  // mirror work without touching a single route registration.
-  httplib::Request& routed = const_cast<httplib::Request&>(req);
-  routed.path = "/api/" + tail;
   return httplib::Server::HandlerResponse::Unhandled;
 }
 
@@ -3120,6 +3182,7 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
     // identifies this turn everywhere.
     options.turn_id = turn->turn_id;
     options.queue_id = turn_spec_ptr->queue_id;
+    options.a2_chain = turn_spec_ptr->a2_chain;
     EventEmitter emit = [turn](const nlohmann::json& event) {
       turn->observe_event(event);
       turn->emit_event(event);
@@ -3819,6 +3882,9 @@ void ApiServer::Impl::install_routes() {
     nlohmann::json j = nlohmann::json::object();
     j["ok"] = true;
     j["name"] = env.hostname;
+    // The identity a cascade names: another a2 puts this in its X-A2-Chain, and
+    // a request that comes back with it is refused as a loop.
+    j["instance_id"] = tea::a2_instance_id();
     j["version"] = std::string(tea::version_string());
     j["git_hash"] = tea::version_git_hash();
     j["uptime_s"] = static_cast<double>(now_ms() - started_ms) / 1000.0;
@@ -7121,7 +7187,7 @@ void ApiServer::Impl::install_routes() {
       send_error(res, 400, "bad_request", "'workspace_id' is required");
       return;
     }
-    const std::string requested_session = json_string(body, "session_id");
+    const std::string requested_session = request_session_id(req, body);
     bool interrupt = false;
     if (body.contains("interrupt")) {
       if (!body["interrupt"].is_boolean()) {
@@ -7262,6 +7328,7 @@ void ApiServer::Impl::install_routes() {
     spec.workspace_id = workspace_id;
     spec.session_id = requested_session;
     spec.message = message;
+    spec.a2_chain = request_chain_with_self(req);
     spec.request_id = response_request_id(res);
     spec.provider = json_string(body, "provider");
     spec.model = json_string(body, "model");
@@ -7716,10 +7783,9 @@ void ApiServer::Impl::install_routes() {
   // laptop waking up - so a turn that outlived its connection is picked up
   // instead of being shown as a conversation that stopped mid-sentence.
   svr.Get("/api/chat/turn", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string session_id =
-        req.has_param("session_id") ? req.get_param_value("session_id") : std::string();
+    const std::string session_id = query_session_id(req);
     if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required");
+      send_error(res, 400, "bad_request", "'session_id' is required (as ?s= or ?session_id=)");
       return;
     }
     std::shared_ptr<ChatTurn> turn;
@@ -7784,9 +7850,9 @@ void ApiServer::Impl::install_routes() {
   svr.Post("/api/chat/attach", [this](const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = json_string(body, "session_id");
+    const std::string session_id = request_session_id(req, body);
     if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required");
+      send_error(res, 400, "bad_request", "'session_id' is required (in the body, or as ?s=)");
       return;
     }
     std::shared_ptr<ChatTurn> turn;
@@ -7822,7 +7888,7 @@ void ApiServer::Impl::install_routes() {
   svr.Post("/api/chat/stop", [this](const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = json_string(body, "session_id");
+    const std::string session_id = request_session_id(req, body);
     bool found = false;
     {
       std::lock_guard<std::mutex> lock(mu);
@@ -7851,7 +7917,7 @@ void ApiServer::Impl::install_routes() {
   svr.Post("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = json_string(body, "session_id");
+    const std::string session_id = request_session_id(req, body);
     const std::string message = json_string(body, "message");
     if (session_id.empty()) {
       send_error(res, 400, "bad_request", "'session_id' is required");
@@ -7998,7 +8064,7 @@ void ApiServer::Impl::install_routes() {
                                             httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = json_string(body, "session_id");
+    const std::string session_id = request_session_id(req, body);
     const std::string id = json_string(body, "id");
     if (session_id.empty()) {
       send_error(res, 400, "bad_request", "'session_id' is required");
@@ -8023,10 +8089,9 @@ void ApiServer::Impl::install_routes() {
   });
 
   svr.Get("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string session_id =
-        req.has_param("session_id") ? req.get_param_value("session_id") : std::string();
+    const std::string session_id = query_session_id(req);
     if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required");
+      send_error(res, 400, "bad_request", "'session_id' is required (as ?s= or ?session_id=)");
       return;
     }
     std::shared_ptr<InsertQueue> queue = session_queue(session_id);

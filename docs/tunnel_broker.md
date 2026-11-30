@@ -167,4 +167,4 @@ VPS 开好之后，顺序是：
 2. 用 `nat_probe.py --stun <vps>:3478` 和 `--stun <vps>:3478 --stun <vps>:443`
    在**真客户网络**上再测一次 STUN 行为（这次是「我们自己控制的 STUN」，结果更可预期）；
 3. 再写两个侧载（`a2_tunnel --agent` / `--client`），跑通 **帧化 HTTP over TURN**；
-4. 最后接进 `peers:`（a2 侧零改动）。
+4. 最后告诉控制端的 a2 这个本地地址（`http://127.0.0.1:9931`），它 curl 过去即可（a2 侧零改动）。

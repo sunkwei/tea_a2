@@ -87,6 +87,12 @@ struct TurnOptions {
   /// directly). It goes into the `start` event, so a client knows which of
   /// its queued messages this turn is about.
   std::string queue_id;
+  /// The chain of tea_a2 instances this turn belongs to, ending with this one
+  /// (`i_ab12cd,i_ef34ab`). A command the turn runs sees it in
+  /// `$TEA_A2_CHAIN`; a request that drives another a2 carries it back, and an
+  /// instance that finds itself in it refuses the request as a loop. Empty =>
+  /// the turn is not part of a cascade (the tools use this instance's id).
+  std::string a2_chain;
   /// Per-turn overrides of the model knobs (`reasoning_effort`, `temperature`,
   /// `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `seed`,
   /// `max_tokens`), in the same shape the request body uses. They win over the

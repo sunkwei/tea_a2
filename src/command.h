@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstddef>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace tea {
 
@@ -17,6 +19,10 @@ struct CommandOptions {
   int timeout_ms = 180000;
   size_t max_output_bytes = 131072;
   bool utf8_console = true;
+  /// Extra environment variables for the command (name, value), on top of the
+  /// environment this process was started with. Written into the generated
+  /// script, so it works the same in sh, cmd.exe and PowerShell.
+  std::vector<std::pair<std::string, std::string>> env;
   /// Interrupt the command when this flag is set.
   ///
   /// The whole process group is killed (SIGTERM first, SIGKILL if the command

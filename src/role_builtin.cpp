@@ -15,8 +15,7 @@
 // The text is deliberately written against the tools a2 actually has
 // (toolkit_exec, toolkit_file, toolkit_workspace_search, toolkit_history_search,
 // toolkit_memory, toolkit_todo, toolkit_task, toolkit_agent_doc,
-// toolkit_load_image, toolkit_search/toolkit_fetch, toolkit_peer,
-// toolkit_fleet, MCP tools): a checklist that names a tool a2 does not have is
+// toolkit_load_image, toolkit_search/toolkit_fetch, toolkit_fleet, MCP tools): a checklist that names a tool a2 does not have is
 // a checklist the model cannot follow.
 //
 // The structural limits live in the role, not only in the prompt:
@@ -271,7 +270,8 @@ checklist: |
   - toolkit_exec：部署、看日志、查状态、跑健康检查
   - toolkit_file：读配置与部署脚本；写发布说明与检查单
   - toolkit_load_image：看界面截图确认服务正常
-  - toolkit_peer：在另一台机器的 a2 上执行命令或提问（远程处置）
+  - toolkit_exec + curl：另一台机器的 a2 也是普通 HTTP 端点（远程处置走 `/api/chat`，
+    会话用 `?s=<session_id>`；跨机请求带 `X-A2-Chain: $TEA_A2_CHAIN`，否则会被当成环拒掉）
   - toolkit_fleet：管理一组设备（批量下发、滚动升级、收集状态）
   - toolkit_workspace_search / toolkit_history_search：找相关配置与历史事故
   - toolkit_memory：记下环境差异与运维约定
@@ -296,7 +296,6 @@ tools:
   - toolkit_task
   - toolkit_agent_doc
   - toolkit_load_image
-  - toolkit_peer
   - toolkit_fleet
   - toolkit_search
   - toolkit_fetch

@@ -12,7 +12,7 @@ tea_a2 是个**被动**的东西：有人跟它说话，它才动。要让它在
 | 方向 | 场景 | 用什么 | 现成的东西 |
 | --- | --- | --- | --- |
 | **它调别人** | agent 干活时需要某个应用的能力（发消息、查库、点界面） | MCP server | `mcp.yaml`，见 [MCP](mcp.md) |
-| **别人调它** | 脚本 / 服务 / 另一台机器要驱动它 | `POST /api/chat`（SSE）、原语 `/api/llm/chat`、队列 API、`/api/peer/*`、机群 | [HTTP 接口](api.md)、[级联](peer.md)、[机群](fleet.md) |
+| **别人调它** | 脚本 / 服务 / 另一台机器要驱动它 | `POST /api/chat`（SSE）、原语 `/api/llm/chat`、队列 API、机群 | [HTTP 接口](api.md)、[跨设备](peer.md)、[机群](fleet.md) |
 | **别人那边发生事** | 新邮件、订阅更新、提醒、告警 | **watcher**：`sched/` 里一个常驻脚本 | 这一页 + `sched/mail_watch.py` |
 
 前两个方向都齐了，第三个一直是空的 —— 而「定期从 Gmail 查邮件、自动处理、只在该我参与时

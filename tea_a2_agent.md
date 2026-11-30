@@ -855,46 +855,60 @@ agent 的 `POST /api/llm/chat`（一次模型调用，判读用）、agent 的
 
 ---
 
-## 级联（0.16.0）：一台 tea_a2 控制另一台
+## 跨设备（原「级联」）：一台 tea_a2 驱动另一台
 
-**不用新协议。** HTTP/SSE 本来就是总线（`POST /api/chat` = 一台 agent 的完整入口），
-缺的是「对端」这一层：名字、地址、令牌、工具、轨迹。
+**不用新协议。** HTTP/SSE 本来就是总线（`POST /api/chat` = 一台 agent 的完整入口）。
 
-### 三样东西
+### 现在是什么（1.9.3 起）
 
-| 东西 | 在哪 | 干什么 |
-| --- | --- | --- |
-| `peers:` 段 | settings（`provider.yaml` / `tea_agent.yaml` / 工作区 `settings.yaml`） | 对端的 name/url/token/workspace/description |
-| `toolkit_peer` | `src/tools.cpp` | `list/health/status/chat/exec/tools/workspaces/stop` |
-| `/api/peer/*` | `src/server.cpp`（pre-routing handler） | `/api/<路由>` 的**令牌版镜像**（白名单七条） |
+对端就是**一个普通 HTTP 端点**，控制端在 `toolkit_exec` 里 curl 它：
 
-### 为什么是镜像（而不是新路由）
+| 路由 | 干什么 |
+| --- | --- |
+| `POST /api/chat?s=<会话>` | 跑对端自己的 agent loop（SSE） |
+| `GET /api/chat/turn?s=` / `POST /api/chat/stop?s=` | 查/停那一轮 |
+| `GET /api/status` / `POST /api/exec` | 要 `--api-token`（没配时这两条路由**不存在**） |
 
-对端已经有一整套路由了；再造一套只会漂。镜像 = 同一份实现、另一把锁：
-`/api/peer/chat` → 改写 `req.path` 成 `/api/chat` → 走原来那个 handler。
-**没配 `--api-token` 时 `/api/peer/*` 根本不存在（404）**，默认安装不多出攻击面。
+会话寻址 `?s=` 就是网页主题链接那个短写法（`query_session_id()`），body 里的
+`session_id` 优先。
 
-### 坑（写的时候踩到的）
+**删掉的东西**（别再往回加）：
+- `toolkit_peer`（工具、注册、`ToolRegistry::timeout_ms` 分支、`PeerConfig`/`parse_peers`、
+  `peer_*` 那一整段辅助函数）；
+- `/api/peer/*` 镜像（pre_route 里那个改 `req.path` 的 handler）；
+- settings 的 `peers:` 段（没人读了；留着只会让 `pan_sync`、tunnel 文档继续引用它）。
 
-- **镜像路径别拼错**：`"/api/peer" + "/api/chat"` = `/api/peer/api/chat`（白名单不认 →
-  404 → 工具退回普通路由 → 「级联没走令牌通道」但**看起来一切正常**）。用
-  `peer_channel_path()`：剥掉 `/api` 前缀再拼 `/api/peer/`。
-- **SSE 解析器每次尝试前必须 reset**。上一次尝试（404、被拒）留下的半行会粘到下一帧
-  前面，那一帧的整行就不以 `data:` 开头 → **被静默丢掉**。症状：答案少了一帧、
-  工具结果里没有 session id，而日志里那帧明明到过。
-- **cpp-httplib 的 pre-routing handler 拿到的是 `const Request&`**，要改 `req.path` 得
-  `const_cast`（那个对象其实不是 const：`Server::routing(Request&, …)` 传的是引用）。
-- **写 mock 时对端和控制端不能共用类级状态**。共用 `seen` 计数 → 对端以为自己在第二轮
-  → 直接答话不调工具 → 看起来「对端没有自己的脑子」，其实是你 mock 写错了。
-- **令牌只从配置取**。模型给的是**名字**（或一个地址）；地址和某个已配置对端相同时才借用
-  那一台的令牌。模型自己编的地址拿不到令牌——这是有意的。
+### 防环（X-A2-Chain）
+
+两个 a2 互相驱动时 A→A、A→B→A 会串成环：每跳占一条 SSE 线程（32/128），一直烧 token。
+现在每个请求带**链**：
+
+- 响应头 `X-A2-Instance: i_<12hex>`（`util.cpp::a2_instance_id()`，进程启动生成）+
+  `X-A2-Chain`（收到的链 + 自己）；
+- 请求头 `X-A2-Chain` 里**出现本实例** → pre_route 直接 `409 loop_detected`
+  （错误目录里那条），连路由都不进；
+- 链长度 ≥ `kMaxChainDepth`（8）也按环拒绝；
+- `toolkit_exec` 给每条命令注入 `TEA_A2_INSTANCE` / `TEA_A2_CHAIN`
+  （`CommandOptions::env` → 写进生成的脚本：sh `export`、cmd `set`、ps `$env:`），
+  系统提示里那行告诉模型 curl 时带 `-H "X-A2-Chain: $TEA_A2_CHAIN"`。
+
+### 坑
+
+- **环境变量不是进程级注入，是写进脚本**：Windows 的 `CreateProcess` 要整块环境，写进
+  脚本最简单，三种 shell 各自一行就够（`command.cpp::env_line()`）。
+- **pre_route 只能有一个**（cpp-httplib 单 hook）：请求 id、链头、`/api/peer` 的 404
+  都在同一个函数里，加东西别另外注册一个 handler。
+- **`/api/peer` 现在只回 404 指路**：旧脚本靠这条消息知道该换成普通路由；别删。
+- **链只在请求里传递**：模型不带这个头，链就断（长度上限是兜底）。所以系统提示里那行
+  是功能的一部分，不是注释。
+- 测试：`tests/smoke_peer.py`（28 项）——链头、A→A/A→B→A 拒绝、`TEA_A2_CHAIN` 注入、
+  两台真 agent 端到端。
 
 ### 约定
 
-- **确定性的事用 `exec`，别用 `chat`**：`chat` 会烧对端的模型，`exec` 不会。
-- **结果里必须带对端的轨迹**（它调了什么工具、哪一步失败）+ 对端的 session id。
-  没有这些，上层模型只能相信对端的转述。
-- **旧版本对端要能连**：对端没有镜像时 404 → 退回普通路由（工具里自动做，不要让用户配）。
+- **确定性的事别烧模型**：`POST /api/exec` 跑一条命令就完事（要 token）。
+- **结果里要带对端干了什么**：`POST /api/chat` 的 SSE 帧里有 `tool_call`/`tool_result`，
+  上层模型看到的不只是对端的一句话。
 
 ---
 
@@ -1008,8 +1022,9 @@ a2 = 通道（回合、工具、文件、轨迹），a2_task = 队列（什么�
 
 - **cpp-httplib 只有一个 `pre_routing` 钩子，后注册的会顶掉先注册的**！我把
   「给每个请求发 id」注册成 pre-routing，结果**完全不生效**——因为对端通道
-  （`/api/peer/*` 的令牌门）早就注册了一个，在它后面注册就把我的顶掉了。
-  现在两件事合成一个函数 `pre_route()`（id + 令牌门），只注册一次。
+  （当时 `/api/peer/*` 的令牌门）早就注册了一个，在它后面注册就把我的顶掉了。
+  现在所有事合成一个函数 `pre_route()`（请求 id + X-A2-Chain 防环 + `/api/peer` 的
+  404 指路），只注册一次。
   **症状是「代码明明写了却不生效」，日志里一行都没有**——查这个要记得先怀疑钩子。
 - **`Request::headers` 是 const 的**：`req.headers.insert(...)` 编不过。请求 id 因此
   放在**响应**上（`res.set_header`），处理函数再从 `res` 读回来（`response_request_id()`）。
@@ -1829,7 +1844,6 @@ API 和任务单都收 `model:`，也存进任务记录，但队列的 `Agent.ch
 | `toolkit_exec` | 命令自己拿到的 `timeout_ms`（没写就用 `command_timeout_ms`，下限 1 s） |
 | `toolkit_search` / `toolkit_fetch` | 读超时（`web_tool_timeout_ms`，默认 60 s） |
 | `toolkit_fleet` | 15 分钟（一次机群作业不是一次网页请求） |
-| `toolkit_peer` | 模型给的 `timeout_s`（默认 900 s） |
 | `mcp__<server>__<tool>` | 那个 MCP 服务器在 `mcp.yaml` 里的 `timeout_ms` |
 | 文件 / 记忆 / 待办 | 没有上限 → 0 |
 
@@ -2190,9 +2204,9 @@ uinput 那套（ioctl + struct uinput_user_dev + input_event）有三个文件�
 **第一原则（用户定的）：a2 不依赖隧道。** 隧道是**侧载（sidecar）**，不是 a2 的模块：
 
 - 内网那台：侧载连 `http://127.0.0.1:8383`，**a2 一行代码都不用改**。
-- 外网那台：侧载在本机开 `127.0.0.1:9931`，运维的 a2 只多一条
-  `settings.peers: {url: http://127.0.0.1:9931, token: <内网的 --api-token>}`——
-  `toolkit_peer` 本来就只会说 HTTP，零改动。
+- 外网那台：侧载在本机开 `127.0.0.1:9931`，运维的 a2 只是知道这个地址
+  （`toolkit_exec` + curl；`--api-token` 只在 `/api/status`、`/api/exec` 时才要）——
+  a2 本来就只会说 HTTP，零改动。
 - 三个角色：内网侧载 / 公网 broker（信令 + 中继兜底）/ 外网侧载。
 - 两种模式：**中继**（永远可用）+ **P2P**（打洞成功时直连）；隧道里跑同一套
   帧化 HTTP，外层换「字节从哪来」，回退逻辑只有一处。
@@ -2258,7 +2272,7 @@ broker 的角色也变轻了：**STUN 服务器 + 信令服务器**（几百字�
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | P0 | 现场跑 `nat_probe.py`（真客户那台 + 运维那台） | 两边都打印「P2P 打洞成立」 |
-| P1 | 侧载 + broker + libdatachannel/ICE（**P2P 主路径**） | `peers:` 指向 `127.0.0.1:9931` 就能 `toolkit_peer` 到内网 a2；日志显示走 P2P |
+| P1 | 侧载 + broker + libdatachannel/ICE（**P2P 主路径**） | curl `http://127.0.0.1:9931` 就能驱动内网 a2；日志显示走 P2P |
 | P2 | 中继兜底（自动切换）+ 多设备台账 + 令牌吊销 | 打洞条件没了时**用户无感**切中继 |
 | P3 | TURN（coturn）——给「外网侧也是对称 NAT」的运维同事兜底 | — |
 
@@ -2754,7 +2768,8 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
   拆开就变成几份互相看不见的碎片——开发阶段不知道测试阶段踩过什么坑。
   阶段的差别体现在**角色自己的边界**上，不体现在记忆的分区上。
 - **只有使用者能切，agent 自己不能**。切角色的接口是 HTTP（网页 / 另一个 a2 走
-  `/api/peer/*`），**不给 agent 任何工具**：能自己升格的阶段，也能自己松绑。
+  `POST /api/workspaces/{id}/role`），**不给 agent 任何工具**：能自己升格的阶段，
+  也能自己松绑。
 - **切换从下一轮生效**：角色在一轮开始时定下并冻结（`TurnOptions::role` 是
   `shared_ptr<const Role>`，随那一轮走完）。指针每轮重读 → 切换不用重开工作区，
   正在跑的那一轮也不受影响。
@@ -2778,8 +2793,8 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
   队列那种 `"a, b; c"` 字符串也认。
 - **角色指针每轮重读**：`settings.yaml` 平时是「打开工作区时读一次」（为了让 prompt
   前缀稳定），所以角色指针单独再读一遍那个文件。
-- **`/api/peer/*` 是白名单**：角色的那几条路由（`workspaces/<id>/role…`）要单独加进去，
-  否则另一个 a2 切不了（而「使用者可能是另一个 a2」正是需求）。
+- **角色路由从来不在 `/api/peer/*` 之外**：另一个 a2 切角色走的就是普通路由
+  `POST /api/workspaces/{id}/role`（`/api/peer/*` 已整体删除）。
 - 回归：`tests/smoke_role.py`（47 项，含 peer 通道）与 `tests/ui_role.mjs`（17 项，Chrome：
   顶栏的角色徽标 + 设置页的角色卡）。截图脚本 `.tea_agent_run/scripts/role_shot.mjs`。
 
@@ -2857,7 +2872,7 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
   `commit` / `push` / `pull` / `merge` / `rebase` / `reset` / `checkout` / `switch` /
   `restore` / `clean` / `stash` / `revert` / `cherry-pick` / `tag`。
 - 工具表跟上真工具：**测试**与**运维**加 `toolkit_load_image`（核对界面截图），
-  **运维**加 `toolkit_peer`（远程 a2）与 `toolkit_fleet`（机群）。
+  **运维**加 `toolkit_fleet`（机群）。
 - 五段提示词按上面的经验重写（每段 ~25 行）：验收标准要可测、改完要跟基线对比、
   推之前先 `fetch` + `rebase`、只 `git add` 自己的文件、原子替换 + 回读校验、
   不擅自打包发版。

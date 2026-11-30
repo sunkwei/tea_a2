@@ -36,7 +36,7 @@ SRC = os.path.join(REPO_ROOT, "src", "server.cpp")
 DOC = os.path.join(REPO_ROOT, "docs", "api.md")
 
 # The queue server's routes (Python side, sched/) - documented in docs/tasks.md.
-QUEUE_PREFIXES = ("/api/fleet", "/api/peer", "/api/tasks", "/api/projects",
+QUEUE_PREFIXES = ("/api/fleet", "/api/tasks", "/api/projects",
                   "/api/events", "/api/audit", "/api/turns")
 
 
@@ -59,9 +59,8 @@ def routes_in_code():
     return out
 
 
-# The peer channel mirrors every /api/* route under /api/peer/* (token
-# guarded). The catch-all that does the mirroring is not an endpoint of its
-# own, so it is not expected in the documentation.
+# The catch-all that answers every unknown /api/* path is not an endpoint of
+# its own, so it is not expected in the documentation.
 MIRROR_ROUTES = ("/api/.*",)
 
 

@@ -29,7 +29,7 @@
                               └── broker 只做信令 + STUN（几百字节，看不到内容）
 ```
 
-**a2 自己一行代码都不用改**：内网那台只被本地代理访问，外网那台只多一条 `peers:` 配置。
+**a2 自己一行代码都不用改**：内网那台只被本地代理访问，外网那台只是多一个能 curl 的地址。
 
 ---
 
@@ -47,19 +47,17 @@
 具体到两端，**a2 侧零改动**：
 
 - **内网那台**：侧载连 `http://127.0.0.1:8383`（a2 自己的端口），
-  a2 甚至不需要 `--api-token`，除非要用 `/api/peer/*` 镜像。
-- **外网那台（运维同事的 a2）**：`settings.peers:` 多一条，指向侧载在本机开的代理口：
+  a2 甚至不需要 `--api-token`，除非要用 `/api/status`、`/api/exec`。
+- **外网那台（运维同事的 a2）**：侧载在本机开了个代理口 `127.0.0.1:9931`，那就是
+  内网那台 a2 的全部 HTTP 接口。告诉运维机的 a2 这个地址就行（写进工作区的
+  `instructions.md`，或者直接说一句）：
 
-  ```yaml
-  settings:
-    peers:
-      customer-plant-a:
-        url: http://127.0.0.1:9931        # 侧载在本机开的本地代理
-        token: <内网 a2 的 --api-token>     # 可选：走 /api/peer/* 镜像
-        description: 客户工厂那台内网设备
+  ```
+  > 客户工厂那台内网设备在 http://127.0.0.1:9931（走隧道），去问它现在的状态
   ```
 
-  `toolkit_peer` 的代码一个字都不用动——它本来就只会说 HTTP。
+  a2 用 `toolkit_exec` + curl 打这个地址；跨机请求带 `X-A2-Chain: $TEA_A2_CHAIN`
+  （否则两边互相驱动会成环），见 [peer.md](peer.md)。
 
 ---
 
@@ -114,7 +112,7 @@
 ### 三种使用形态
 
 1. **运维同事的 a2 驱动内网 a2**（最省事）：
-   外网侧载开 `127.0.0.1:9931`，运维 a2 的 `peers:` 指过去 → `toolkit_peer` 照常问它。
+   外网侧载开 `127.0.0.1:9931`，运维 a2 让 `toolkit_exec` curl 过去 → 就是问内网那台 a2。
    这也正是 [peer.md](peer.md) 那套级联：**级联早就设计好了，只是缺一条能穿过 NAT 的腿。**
 
 2. **运维同事的浏览器直接开内网 a2 的 Web UI**：
@@ -351,7 +349,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | 面 | 结论 |
 | --- | --- |
 | 传输加密 | P2P 走 WebRTC 的 DTLS（强制）→ **broker 看不到内容**；中继兜底时建议两侧各自再包一层 TLS 到 broker |
-| 鉴权 | 复用 a2 已有的 `--api-token`（`/api/peer/*` 镜像）+ broker 层的设备令牌（每个设备一个，可单独吊销） |
+| 鉴权 | 复用 a2 已有的 `--api-token`（`/api/status`、`/api/exec`）+ broker 层的设备令牌（每个设备一个，可单独吊销） |
 | **内网 a2 的 Web UI 本身没有鉴权** | ⚠️ 隧道一旦暴露 `/`，谁拿到 broker 地址谁就能用内网 a2 的界面。**broker 的令牌就是唯一的门**，必须做对：强随机、逐设备、可吊销、走 HTTPS |
 | broker 的可见性 | **走 TURN 中继时 broker 仍然看不到内容**：WebRTC 的 DTLS 是在**两个端点之间**终结的，TURN 只转发 DTLS 密文（broker 看得到包的大小和节奏，看不到 token/prompt/文件）。⚠️ 但如果改成**自己写 HTTP 式中继**，broker 就是 HTTP 转发方 → **看得到明文**——这是选 TURN 而不是自研中继的一个隐私理由 |
 | 越权 | 侧载只转发它被配置转发的那一个地址；不要给它「任意目标」的能力 |
@@ -382,7 +380,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | 阶段 | 做什么 | 验收标准 | 粗略工作量 |
 | --- | --- | --- | --- |
 | **P0 现场验证** | 按 [tunnel_ops.md](tunnel_ops.md) 在**真客户环境**跑一次 `nat_probe.py` | 两边都打印「P2P 打洞成立」；记下 NAT 判定和 RTT | 0.5 天 |
-| **P1 侧载 + 中继主路径** | `a2_tunnel`（两端）+ `a2_broker`（**STUN + 信令 + TURN 中继**，libjuice server 模式一个进程搞定）；libdatachannel + ICE（候选里同时给 stun 和 turn）；帧化 HTTP；令牌；日志 | 外网 a2 用 `peers:` 指向 `127.0.0.1:9931` 就能 `toolkit_peer` 到内网 a2；**在实测失败的那条网络上也能通** | 5–7 天 |
+| **P1 侧载 + 中继主路径** | `a2_tunnel`（两端）+ `a2_broker`（**STUN + 信令 + TURN 中继**，libjuice server 模式一个进程搞定）；libdatachannel + ICE（候选里同时给 stun 和 turn）；帧化 HTTP；令牌；日志 | 外网 a2 curl `http://127.0.0.1:9931` 就能驱动内网 a2；**在实测失败的那条网络上也能通** | 5–7 天 |
 | **P2 直连优化** | broker 兼**打洞引导器**（把对端 srflx 主动推给对方，绕过入站过滤）；ICE 里同时留 stun 候选 | 在**允许打洞**的网络上（部分企业网、部分家用宽带）走直连；日志能看到「直连/中继」 | 1–2 天 |
 | **P3 硬化** | SSE 不缓冲、多设备台账、令牌吊销、掉线重连 | 长时间稳定、中继带宽够用 | 3–5 天 |
 
@@ -395,7 +393,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 
 - **隧道里跑的是原始 TCP 字节**（不是重新实现的 HTTP）：侧载在本机开一个代理口
   （`127.0.0.1:9931`），外面进来的 TCP 连接被原样搬进隧道，内网侧再连到 a2 的 8383。
-  于是 **a2 那边只当它是个普通 HTTP 服务器**，`peers:` 机制零改动。
+  于是 **a2 那边只当它是个普通 HTTP 服务器**：它一直就是个普通 HTTP 服务器，零改动。
   （数据通道内部是 `[u8 type][u32 len][payload]` 的分帧，用来区分
   OPEN/DATA/CLOSE 和多条并发连接。）
 - **保活不能省**：ICE 的 keepalive 负责 NAT 映射，但**应用层的长空闲连接**（比如一次跑很久的 SSE）
@@ -562,7 +560,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 
 - 本机 `curl http://127.0.0.1:9931/api/health` → **拿到内网那台 a2 的健康**（经 VPS 中继）；
 - 2.7 MB 文件穿隧道传输正常（速度受**内网侧上行**限制，家用宽带约 38 KB/s）；
-- `peers:` 里加一条 `url: http://127.0.0.1:9931`，`toolkit_peer` 就能驱动内网那台 a2。
+- 对 a2 说「内网那台在 `http://127.0.0.1:9931`」，它 curl 过去就能驱动内网那台 a2。
 
 **信令上有三个坑（都踩过）**：
 
@@ -584,8 +582,8 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 我运行在这台名为 zonekey 的 Ubuntu 20.04 机器上（主机名 zonekey，工作区根目录 /root）。
 ```
 
-即：外网那台 a2 的 `peers:` 里写 `url: http://127.0.0.1:9931`，
-`toolkit_peer` 就把问题送进了内网那台 a2，它用**自己的**模型、**自己的**上下文回答。
+即：外网那台 a2 curl `http://127.0.0.1:9931/api/chat`，
+问题就送进了内网那台 a2，它用**自己的**模型、**自己的**上下文回答。
 
 **信令走 TLS 之后还要注意**：OpenSSL 校验证书里的 **IP 地址**要用
 `X509_VERIFY_PARAM_set1_ip_asc()`，`set1_host()` 是给 DNS 名的——
@@ -718,8 +716,8 @@ sidecar: ready. Waiting in room "plant-a" for the other side.
 > 所以 limit 定在 10 分钟：**这之内的中断还是同一条 TCP 连接**，网络回来接着用；
 > 超过才放掉。
 
-> ⚠️ 反过来要注意的是**a2 自己那侧的超时**：`toolkit_peer` 的连接超时是 10 秒、
-  读超时 60 秒（聊天按工具的超时算）。隧道再稳，a2 也不会拿着一条连接永远不放——
+> ⚠️ 反过来要注意的是**a2 自己那侧的超时**：`toolkit_exec` 跑 curl 的超时是命令自己的预算
+  （`--timeout_ms`，默认 180 秒）。隧道再稳，a2 也不会拿着一条连接永远不放——
 > 那是 a2 的预算，不是隧道断链。
 
 ---
@@ -764,7 +762,7 @@ cmake --preset win64-mingw-cross && cmake --build build-win64 -j8
 | --- | --- |
 | [tunnel_ops.md](tunnel_ops.md) | **现场操作指引**：两台机器各跑两条命令，验证打洞（给客户/运维照着做） |
 | [tunnel_broker.md](tunnel_broker.md) | **broker 机器（VPS）准备清单**：规格、端口、验收、带宽成本 |
-| [peer.md](peer.md) | 级联：`peers:` 段 + `toolkit_peer`（隧道接的就是它） |
+| [peer.md](peer.md) | 跨设备：普通 HTTP 路由 + `X-A2-Chain`（隧道接的就是它） |
 
 ---
 

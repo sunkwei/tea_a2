@@ -1,6 +1,6 @@
-# 级联：让一台 tea_a2 控制另一台
+# 跨设备：让一台 tea_a2 驱动另一台
 
-> 「你能不能去控制另一台设备上的 tea_a2？比如 `http://172.16.1.31:8383`。」
+> 「你能不能去控制另一台设备上的 tea_a2？比如 `http://172.16.1.46:19318`。」
 >
 > 这一页回答这个问题，并给出做法。
 
@@ -8,283 +8,218 @@
 
 ## 一句话的答案
 
-**不用再设计一套通讯方式。** HTTP + SSE 就是总线，tea_a2 本来就把它端出来了：
-`POST /api/chat` 是一台 agent 的完整入口（跑它自己的 agent loop，用它自己的 provider、
-它自己的工具、它自己的上下文），SSE 把过程和结果流回来。
+**另一台 tea_a2 就是一个普通的 HTTP 端点。** `POST /api/chat` 是它的完整入口（跑它
+自己的 agent loop，用它自己的 provider、它自己的工具、它自己的上下文），SSE 把过程
+和结果流回来；`GET /api/chat/turn?s=<会话>`、`POST /api/chat/stop`、
+`GET /api/status`、`POST /api/exec` 也都是普通路由。
 
-真正缺的不是协议，是**「对端」这一层**：
+所以驱动它不需要专用工具，也不需要单独的一套协议：**在 `toolkit_exec` 里 curl 一下**就行。
+只多两件事要记住：
 
-| 缺什么 | 现在补上的是 |
-| --- | --- |
-| 一个「另一台机器」的地址和名字 | 配置里的 `peers:` 段（地址 + 令牌 + 说明） |
-| 一个能对端说话的**工具** | `toolkit_peer`（问它 / 让它跑命令 / 看它的状态 / 停它） |
-| 一条**机器对机器**的通道 | 被控端的 `/api/peer/*`（`--api-token` 打开，令牌保护） |
-| 看得见的「它到底干了什么」 | 工具结果里带对端的工具调用轨迹和对端的 session id |
-
-所以级联长这样：
+1. **会话用 `?s=<session_id>` 寻址**（网页主题链接本来就是这么写的，一个地址人和机器都能用）；
+2. **跨机请求要带 `X-A2-Chain`**，否则 A↔B 互相驱动会成环（见下面「防环」一节）。
 
 ```
-   人 ──▶ tea_a2 (A)  ──toolkit_peer──▶  tea_a2 (B)  ──▶  B 的工具 / B 的机器
-             │                              │
-        A 自己的脑子                  B 自己的脑子
-      （决定问什么）              （决定怎么做、用什么上下文）
+   人 ──▶ tea_a2 (A)  ── toolkit_exec + curl ──▶  tea_a2 (B)  ──▶  B 的工具 / B 的机器
+             │                                        │
+        A 自己的脑子                            B 自己的脑子
+      （决定问什么）                        （决定怎么做、用什么上下文）
 ```
 
-**上一层决定「做什么」，下一层决定「怎么做」。** 这和机群的多级是同一个道理，
-只是规模不同：机群是「一台服务器管 40 台设备」（有台账、有灰度、有审计），
-级联是「A 直接找 B」（一条命令、一次问答）。
+**上一层决定「做什么」，下一层决定「怎么做」。**
+
+> 1.9.2 及以前有一个 `toolkit_peer` 工具和一组 `/api/peer/*` 镜像路由。它们**已经删除**：
+> 镜像只是普通路由的令牌版副本，多一套命名空间并没有多出安全，反而让「机器来的请求」
+> 和「网页来的请求」分家。现在两条路是同一条，`/api/peer/*` 只回一个 404 指路。
 
 ---
 
-## 一、两种「多级」，别搞混
+## 一、被控端：把端点开到网络上
 
-|  | **级联（本文）** | **机群** |
-| --- | --- | --- |
-| 场景 | A 想让 B 干一件事 | 一台服务器管 40 台设备 |
-| 配置 | `peers:` 段，写一两台 | 台账 `devices.json` + 机群服务 |
-| 中间件 | **没有**：A 直接说 HTTP | `sched/fleet_server.py`（台账 / 批量 / 审计） |
-| 工具 | `toolkit_peer` | `toolkit_fleet` |
-| 适合 | 两台机器、临时搭一条链路 | 批量运维、灰度升级、每日巡检 |
-
-机群那一套见 [fleet.md](fleet.md)。**要管很多台**，用机群；
-**只是想让另一台机器上的 agent 干活**，用级联——它不需要装任何 Python 侧的东西。
-
----
-
-## 二、配置：对端是谁
-
-`peers:` 放在 **settings 段**里——也就是 `<tea_home>/tea_agent.yaml`（机器级）或工作区的
-`.tea_agent_run/settings.yaml`（按工作区），规则和其它设置一样：后者盖前者。
-（`provider.yaml` 的 `settings:` 段不再被读，所以别把它写在那里。）
-
-```yaml
-# ~/.tea_agent/tea_agent.yaml
-settings:
-  peers:
-    study-pc:                              # 名字：模型用它来指这台机器
-      url: http://172.16.1.31:8383         # 对端 a2 的地址
-      token: <对端的 --api-token>          # 机器对机器通道的令牌
-      workspace: ws_9f2c                   # 对端上用哪个工作区（可省）
-      description: 书房的电脑，能看家里的摄像头 # 模型会看到这句
-```
-
-也可以写成列表：
-
-```yaml
-settings:
-  peers:
-    - name: study-pc
-      url: http://172.16.1.31:8383
-      token: <对端的 --api-token>
-```
-
-规矩：
-
-- `url` 必须是 `http://` 或 `https://`；**不合法的那条会被丢掉，并在启动日志里
-  留下一条警告**（一个模型永远够不着的对端，比没有对端更糟）。
-- `name` 不能空；重名的后者被丢掉。
-- `token` 是**对端**的令牌（对端启动时 `--api-token` 给的那个）。
-  令牌写在配置里，**永远不进提示词**——模型只拿到名字。
-- `workspace` 可以省：省了就问对端「你有哪个工作区」，用第一个。
-
----
-
-## 三、被控端：把机器对机器的通道打开
-
-对端照常跑，只是多一个令牌：
+默认只绑 `127.0.0.1`；要跨机器访问，手动指定对外的地址：
 
 ```bash
-tea_agent --host 0.0.0.0 --port 8383 --api-token "$(cat /etc/tea/peer-token)"
+tea_agent --host 0.0.0.0 --port 19318
 ```
 
-于是对端多出一组路由：**`/api/peer/<路由>` 是 `/api/<路由>` 的令牌版镜像**。
+可选：`--api-token <secret>`（或环境变量 `TEA_AGENT_API_TOKEN`）打开机群通道——
+`/api/status` 与 `/api/exec` 会要求 `Authorization: Bearer <token>`；没配时这两条
+路由**不存在**（404）。`/api/chat` 始终是开的（网页端要用它），所以：
+
+> ⚠️ **能连到这台机器的人，就能驱动它的 agent**（agent 有 `toolkit_exec`）。
+> 真正的边界是网络：受控的 VLAN、或者前面加一层反向代理（nginx + token / mTLS）。
+> 和 [README](../README.md) 里「安全须知」是同一件事。
+
+---
+
+## 二、控制端：模型怎么知道对端在哪
+
+没有 `peers:` 配置了（工具没了，配置也就没必要了）。对端的地址**由使用者告诉
+模型**——一句话、工作区的 `instructions.md`、或者 `agent.md`，都可以：
+
+> 「另一台 a2 在 `http://172.16.1.46:19318`，你去问它投影仪服务是不是在跑。」
+
+如果这条链路是固定的一台机器，把它写进工作区的 `.tea_agent_run/instructions.md`
+（每次对话都会带进系统提示），或者写进 `agent.md`（长期经验）：
+
+```markdown
+## 另一台机器
+- `lab-pc`：http://172.16.1.31:8383 —— 书房的电脑，能看家里的摄像头。
+  它的 `/api/status`、`/api/exec` 要 token（见 ~/.tea_agent/peer-token.env）。
+```
+
+系统提示里本来就有这台机器的实例号（`i_...`）和 `$TEA_A2_CHAIN` 的用法，模型不需要
+被提醒第二次。
+
+---
+
+## 三、驱动它：四条路由就够
 
 | 路由 | 干什么 |
 | --- | --- |
-| `POST /api/peer/chat` | 跑对端自己的 agent loop（SSE 流回来）——**级联真正用的那条** |
-| `POST /api/peer/chat/stop` | 停掉对端正在跑的一轮 |
-| `POST /api/peer/exec` | 在对端跑一条命令（不经过模型） |
-| `GET /api/peer/status` | 对端的快照（版本、运行时长、磁盘、正在跑几轮……） |
-| `GET /api/peer/health` | 对端在不在、什么版本、用的哪个 provider |
-| `GET /api/peer/tools` | 对端有哪些工具（能力探测：它有没有机群工具？有没有 MCP？） |
-| `GET /api/peer/workspaces` | 对端的工作区 |
-| `GET`/`POST` `/api/peer/workspaces/{id}/roles…` | 对端工作区的**角色**（阶段档案）与切换。切换角色是「使用者」的事，而使用者可能正是**另一台 a2**——agent 自己没有这个权限 |
+| `POST /api/chat?s=<会话>` | 跑对端自己的 agent loop（SSE 流回来）——**级联真正用的那条** |
+| `GET /api/chat/turn?s=<会话>` | 那个会话还有轮次在跑吗（上一轮没接到结果时用它） |
+| `POST /api/chat/stop?s=<会话>` | 停掉对端正在跑的一轮 |
+| `GET /api/status` / `POST /api/exec` | 快照 / 不经过模型跑一条命令（要 `--api-token`） |
 
-三条规矩：
+`?s=` 是网页主题链接的短写法；老的 `?session_id=` 长写法仍然认，`POST` 的 body 里
+给 `session_id` 也认（body 优先）。
 
-1. **没配 `--api-token`，`/api/peer/*` 根本不存在**（404，不是 403）——
-   默认安装不会长出新的攻击面。
-2. **令牌不对就是 401**（常数时间比对，不泄露前缀）。
-3. **它是白名单**：镜像只有上面那几条（外加工作区的角色那几条）；`/api/peer/destroy`
-   这种不存在的东西是 404，不会因为「有前缀」就变成真的路由。
+```bash
+# 问对端自己的 agent（SSE，边跑边收）
+curl -N -X POST "http://172.16.1.46:19318/api/chat?s=s_9f2c1a4b" \
+     -H "Content-Type: application/json" \
+     -H "X-A2-Chain: $TEA_A2_CHAIN" \
+     -d '{"workspace_id":"ws_9f2c","message":"这台机器现在有什么在跑？"}'
 
-> 为什么要有这个镜像，而不是直接用 `/api/chat`？因为它给「机器对机器」这件事一个
-> **自己的身份**：对端可以只把这一组路由当成机器接口看待，审计日志里也能一眼分出
-> 「这是另一台 agent 来的」和「这是网页里那个人来的」。
-> 旧的 tea_a2（没有这个镜像）对端，工具会自动退回普通路由——级联不挑版本。
+# 上一轮被网络掐断了：那个会话后来跑完了吗？
+curl -s "http://172.16.1.46:19318/api/chat/turn?s=s_9f2c1a4b"
+
+# 让对端跑一条命令（不经过模型）
+curl -s -X POST http://172.16.1.46:19318/api/exec \
+     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"command":"uptime","timeout_ms":5000}'
+```
+
+`POST /api/chat` 的回答是一串 SSE 帧：`tool_call` / `tool_result` / `content_delta` /
+`done`。**A 的模型看到的不只是 B 的一句话，还有 B 试过什么、哪一步失败了**——这一
+点没变，只是现在它读的是普通 SSE，而不是某个工具替你总结好的轨迹。
+
+对端如果正忙，`POST /api/chat` 会回一个带 `queued` 的信封（消息不丢，等那轮结束就跑）；
+用同一个会话 `GET /api/chat/turn?s=` 就能拿结果。
 
 ---
 
-## 四、控制端：一个工具，七个动作
+## 四、防环：为什么需要一条链
 
-`toolkit_peer` 在工具表里（不需要额外开关；配了对端就用得上）。
-
-| action | 干什么 |
-| --- | --- |
-| `list` | 列出配置里的对端（名字、地址、有没有令牌、工作区、说明） |
-| `health` | 对端在不在、什么版本、用的哪个 provider / 模型 |
-| `status` | 对端的快照 |
-| `chat` | **问对端自己的 agent**——它用它自己的 provider、工具和上下文回答 |
-| `exec` | 在对端跑一条命令（不经过模型；退出码 + 输出） |
-| `tools` | 对端有哪些工具（能力探测） |
-| `workspaces` | 对端的工作区 |
-| `stop` | 停掉对端正在跑的一轮（用 session id） |
-
-参数：
-
-| 参数 | 说明 |
-| --- | --- |
-| `peer` | 配置里的名字（`peer="study-pc"`） |
-| `url` | 没配置过的地址（`url="http://172.16.1.31:8383"`）。**令牌仍然只从配置里取**：地址和某个已配置对端一样时，用那一台的令牌和说明 |
-| `prompt` | `chat` 的问题 |
-| `command` / `cwd` | `exec` 的命令和工作目录 |
-| `workspace_id` | 对端上用哪个工作区（默认：配置里写的，否则对端的第一个） |
-| `session_id` | `chat` 续用某个会话 / `stop` 停某轮 |
-| `timeout_s` | 等对端多久（默认 900 秒） |
-
-于是对 A 说：
-
-> 「让书房的电脑看看投影仪是不是开着，它有投影仪的控制权」
-
-A 会：
-
-1. `toolkit_peer chat peer=study-pc prompt="检查投影仪服务是否在跑，不在就看日志找原因"`；
-2. B 用**它自己的** provider 和工具去查，**用 B 自己的话**回答；
-3. A 拿到答案，外加一份 **B 干了什么**的轨迹：
+两个 a2 互相驱动时，最坏的情况不是「问错人」，而是**自己驱动自己**：
 
 ```
-[chat study-pc @ http://172.16.1.31:8383] (18422ms, 2 tool call(s) on the peer)
-投影仪服务是 DOWN，日志里说 /opt/app/displayd.conf 里的 device 字段空了。
-
---- what the peer did ---
-- called toolkit_exec({"command":"systemctl status displayd"})
-- toolkit_exec: FAILED (12ms) - [shell: sh] [exit code: 3] inactive
-- called toolkit_file({"path":"/opt/app/displayd.conf"})
-- toolkit_file: ok (2ms) - device=
-
-(the peer's session is s_5b1c9a44d2e0 - use it to stop the turn or to continue the conversation)
+A 的模型 ──curl──▶ A 的 /api/chat ──▶ A 的模型 ──curl──▶ A 的 /api/chat ──▶ …
 ```
 
-轨迹很重要：**A 的模型看到的不只是 B 的一句话，还有 B 试过什么、哪一步失败了**。
-没有它，A 只能相信 B 的转述。
+每一跳都占住一条 SSE 连接（本项目的 HTTP 栈是一连接一线程，线程池 32/128），
+同时每一跳都在**烧 token**、写日志、写轨迹。实测 128 条这样的连接会让普通 API
+全部超时 30 秒以上；而 A→A 这种串行环可以一直跑到预算烧完。
+
+所以每个实例有**身份**，每个请求带**链**：
+
+| 头 | 谁写的 | 内容 |
+| --- | --- | --- |
+| `X-A2-Instance` | 每个**回答** | 回答者的实例号，如 `i_70e8fa601cdb`（进程启动时生成，重启就换） |
+| `X-A2-Chain` | 请求 / 回答 | 这个请求**已经经过**哪些实例，逗号分隔；回答里是「收到的链 + 自己」 |
+
+规矩只有一条：**驱动另一台 a2 时，把 `X-A2-Chain` 带上**（值就是
+`$TEA_A2_CHAIN`，`toolkit_exec` 给每条命令都设好了，内容是「收到的链 + 本实例」）。
+
+于是：
+
+- **A→A**：A 的命令带着 `i_A` 去打 A 自己 → A 发现自己已经在链里 → **立刻 409**，
+  连模型都不会被叫起来。
+- **A→B→A**：A 带着 `i_A` 打 B；B 的命令里是 `i_A,i_B`，再打回 A → A 在链里 →
+  **409**。链在请求里跨机器传递，所以不管绕几跳都认得出来。
+- 链长度上限 **8**：真实的级联是两三跳，超过这个数说明有一跳忘了带链（链会从那里
+  重新开始），同样按环拒绝。
+
+被拒绝时：
+
+```json
+{"error":{"code":"loop_detected","http":409,"retryable":false,
+          "message":"this request has already been here: 'i_70e8fa601cdb' is in its X-A2-Chain, …",
+          "hint":"forget the X-A2-Chain header when starting a new chain, and pass it on when driving another a2 - a loop costs one held connection per hop"}}
+```
+
+错误码在 `GET /api/errors` 的错误目录里（`loop_detected`，409）。**开始一条新的链路
+（人 → A）时不带这个头**，A 会自己起头。
+
+手工调试时也可以显式指定，模拟一次两跳：
+
+```bash
+curl -s -D - -o /dev/null http://172.16.1.31:8383/api/health \
+     -H "X-A2-Chain: i_aaaaaaaaaaaa"      # 回答头里会是 i_aaaaaaaaaaaa,i_<B>
+```
 
 ---
 
 ## 五、级联的形状
 
-对端自己也可以有对端，于是可以串起来：
+对端自己也可以驱动对端，于是可以串起来：
 
 ```
-A ──toolkit_peer──▶ B ──toolkit_peer──▶ C
+A ──curl(i_A)──▶ B ──curl(i_A,i_B)──▶ C
 ```
 
-每台机器只认识它配置里的对端，**没有全局的拓扑**——这也意味着没有全局的故障点：
-C 挂了，B 照常，A 只是拿到一句「B 也没能问到 C」。
-
-A 想知道 C 的状态，让 B 去问：
-
-> 「让书房的电脑去问一下客厅那台还能用吗」
-
-B 的模型自己决定：它可能用 `toolkit_peer health`，也可能直接 `chat` 问 C。
+每台机器只认识使用者告诉它的地址，**没有全局拓扑**——也就没有全局故障点：
+C 挂了，B 照常，A 只是拿到 B 的一句「我也没问到 C」。
 
 ---
 
-## 六、手工调一条（不经过模型）
-
-工具是给模型用的；调试时直接 curl 也行：
-
-```bash
-# 1) 对端在不在
-curl -s -H "Authorization: Bearer $PEER_TOKEN" \
-     http://172.16.1.31:8383/api/peer/health
-
-# 2) 问对端自己的 agent（SSE，边跑边收）
-curl -N -X POST http://172.16.1.31:8383/api/peer/chat \
-     -H "Authorization: Bearer $PEER_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"workspace_id":"ws_9f2c","message":"这台机器现在有什么在跑？"}'
-
-# 3) 让对端跑一条命令（不经过模型）
-curl -s -X POST http://172.16.1.31:8383/api/peer/exec \
-     -H "Authorization: Bearer $PEER_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"command":"uptime","timeout_ms":5000}'
-```
-
----
-
-## 七、安全：现在是什么，不是什么
-
-**是什么**
-
-- 对端**默认只绑 127.0.0.1**。要跨机器访问，才需要 `--host 0.0.0.0`。
-- 机器对机器的通道（`/api/peer/*`）**必须带令牌**，没配令牌的设备根本没有这条通道。
-- 令牌在配置里，**不进提示词、不进会话、不进日志**（日志里只有 URL）。
-- 工具的每个动作都记在轨迹里：A 问了谁、问了什么、用了多久、对方干了什么。
-
-**不是什么**
-
-- **令牌不是网络隔离的替代品。** 开了 `--host 0.0.0.0` 之后，对端的网页端、
-  `/api/chat` 这些路由**仍然是开的**（网页端要能用，就不能一刀切）。
-  也就是说：**能连到这台机器的人，就能驱动它的 agent**（agent 有 `toolkit_exec`）。
-  真正的边界是网络：受控的 VLAN，或者前面加一层反向代理（nginx + token / mTLS）。
-  和 [README](../README.md#️-安全须知) 里说的是同一件事。
-
-- **令牌不会保护对端的 `/api/chat`。** 它保护的是 `/api/peer/*` 这组镜像路由
-  （以及本来就受保护的 `/api/exec`）。要让整台设备都要求令牌，是另一件事
-  （网页端也要跟着改），还没做。
-
-几条规矩，和机群那边一样：
-
-1. **别把设备直接放到公网。**
-2. **令牌分开**：谁能调用 A，和 A 拿什么去访问 B，是两个秘密。
-3. **级联出去的权限，就是对端那台机器的权限。** 让 A 能 `exec` B，就等于让 A
-   能在 B 上跑任意命令——`toolkit_exec` 能做的事，`toolkit_peer exec` 也能做。
-
----
-
-## 八、故障排查
+## 六、故障排查
 
 | 现象 | 多半是 |
 | --- | --- |
-| `this device has no peer channel`（404） | 对端没带 `--api-token` 启动 |
-| `the peer channel needs the API token`（401） | 令牌不对，或者控制端没配 `peers[].token` |
-| `the peer channel has no route 'xxx'`（404） | 对端是旧版本（没有镜像）——工具会自动退回普通路由 |
-| `cannot reach the peer at ...` | 地址不通、端口不对、对端只绑了 127.0.0.1 |
-| `the peer has no workspace to work in` | 对端一个工作区都没注册（`POST /api/workspaces`） |
-| 对端答了，但内容像是上一轮的 | 对端那个会话还在跑；用 `session_id` 续，或者 `stop` 掉 |
-| `the peer's agent failed` | 对端自己的模型/provider 出错——看对端的日志 |
+| 连不上 / `Connection refused` | 对端只绑了 `127.0.0.1`，或者端口不对 |
+| `401 unauthorized`（`/api/status`、`/api/exec`） | 对端配了 `--api-token`，请求没带或带错 `Authorization: Bearer` |
+| `404` 且提到 `/api/peer` | 对端或控制端是旧版本（镜像已删）——换成普通路由 |
+| `409 loop_detected` | 请求的 `X-A2-Chain` 里有对端自己的实例号：这是环，不是级联 |
+| `400 'session_id' is required` | 忘了 `?s=<会话>`（或 body 里的 `session_id`） |
+| 「对端答了，但内容像是上一轮的」 | 那个会话还在跑；用 `?s=` 续，或者 `POST /api/chat/stop` |
+| 对端回了 `queued` | 它正忙；消息会等那轮结束再跑，用 `GET /api/chat/turn?s=` 取 |
 
 排查的入口：
 
 ```bash
-# 控制端：这次到底往哪发的
-grep "toolkit_peer" ~/.tea_agent/logs/tea_agent.log
+# 控制端：这一轮到底发了哪条命令（命令原文在轨迹里，URL 在日志里）
+grep "/api/chat" ~/.tea_agent/logs/tea_agent.log | tail
 # 对端：它自己那边发生了什么
 tail -f ~/.tea_agent/logs/tea_agent.log
 ```
 
 ---
 
-## 九、和机群的关系
+## 七、和机群的关系
 
-- 机群管**很多台**：有台账、有每日采集、有灰度升级、有审计日志。见 [fleet.md](fleet.md)。
-- 级联管**一台**：一条命令、一次问答，不需要装 Python 侧的任何东西。
-- 两者可以叠起来：机群服务自己也可以用级联去问某一台设备自己的 agent
-  （`fleet.py ask` 走的就是设备的 `/api/chat`）。
+|  | **跨设备（本文）** | **机群** |
+| --- | --- | --- |
+| 场景 | A 想让 B 干一件事 | 一台服务器管 40 台设备 |
+| 配置 | 地址写在提示词 / `instructions.md` / `agent.md` 里 | 台账 `devices.json` + 机群服务 |
+| 中间件 | **没有**：A 直接说 HTTP | `sched/fleet_server.py`（台账 / 批量 / 审计） |
+| 工具 | `toolkit_exec` + curl | `toolkit_fleet` |
+| 适合 | 两台机器、临时搭一条链路 | 批量运维、灰度升级、每日巡检 |
 
-一句话：**要「管」，用机群；要「问」，用级联。**
+机群那一套见 [fleet.md](fleet.md)。**要管很多台**，用机群；
+**只是想让另一台机器上的 agent 干活**，就直接 curl 它。
+
+两者可以叠起来：机群服务自己也是用 `/api/chat` 去问某一台设备自己的 agent
+（`fleet.py ask`）。
 
 ---
+
+## 八、回归测试
+
+```bash
+python3 tests/smoke_peer.py
+# 28 项：镜像已删、?s=、链头、A→A / A→B→A 拒绝、exec 的 TEA_A2_CHAIN、两台真 agent 的端到端
+```
 
 ← 回到 [README](../README.md) · 接口字段见 [api.md](api.md) · 工具见 [tools.md](tools.md) · 机群见 [fleet.md](fleet.md)

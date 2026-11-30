@@ -79,7 +79,7 @@ build/bin/tea_agent --workspace . --open
 - 默认绑定 `127.0.0.1`，只允许本机访问——**请保持这个默认值**；
 - 用 `--host 0.0.0.0` 或放到公网之前，前面必须自己加一层认证（反向代理 + mTLS / token 校验 /
   VPN），否则等同于把设备的 shell 暴露出去；
-- 带令牌的通道（`--api-token` 打开的 `/api/exec`、给「另一台 tea_a2」用的 `/api/peer/*`）
+- 带令牌的通道（`--api-token` 打开的 `/api/exec`、`/api/status`）
   **默认不存在**（不配 `--api-token` 就是 404）；
 - 文件工具默认限制在工作区内；`--allow-outside-workspace`（或设置页的「全局」）会取消这个
   限制，慎用；
@@ -117,7 +117,7 @@ build/bin/tea_agent --workspace . --open
 | **任务队列**（`sched/task_server.py`） | 排队、调度、交互挂起、导出、事件流；微信 / Telegram 前端。见 [任务队列](docs/tasks.md) |
 | **两段式插话**（`insert`） | 一轮还在跑的时候再发一条：**默认等这轮结束**（它自己开新一轮，正在跑的那一轮一点不受影响）；也可以要求**立即插入**（插到这一轮里，下一次工具调用之前生效）。见 [设计](docs/insert.md) · [API](docs/api.md) |
 | **角色**（工作区的阶段档案） | 分析 / 设计 / 开发 / 测试各写一份：人设、阶段规矩、工具、命令围栏、模型、预算。**只有使用者能切**（网页或另一个 a2 调 API），切换从下一轮生效。见 [角色](docs/workspace.md#角色这个工作区的阶段档案) |
-| **级联**（`toolkit_peer`） | 一台 tea_a2 直接控制另一台。见 [级联](docs/peer.md) |
+| **跨设备**（普通 HTTP 路由） | 一台 tea_a2 直接驱动另一台：`toolkit_exec` + curl，会话用 `?s=`，跨机请求带 `X-A2-Chain`（防环）。见 [跨设备](docs/peer.md) |
 | **内网穿透**（`a2_broker` + `tea_a2` + `a2_tunnel`） | **外网访问内网的 a2**：设备旁多一个侧载，把外网的连接转到 a2 上；a2 本体零改动。设备无人值守时还能用 **MQTT 召唤**：运维发一条命令，设备自己拉起侧载并回传 session 码。见 [隧道](docs/tunnel.md) · [运维手册](docs/ops_manual.md) |
 | **机群**（`sched/fleet_server.py`） | 一台服务器管 40 台设备：台账、每日采集、灰度升级、审计。见 [机群运维](docs/fleet.md) |
 | **看门狗 / Router**（`sched/watchdog.py`、`sched/router.py`） | 在外面盯着卡住的任务与跑偏的 worker；把分开的工作区会话串成一条线索。见 [Router 与 Watchdog](docs/router-watchdog.md) |
@@ -143,7 +143,7 @@ build/bin/tea_agent --workspace . --open
 | [设备运维手册](docs/device_ops_manual.md) | 给运维/售后的图文手册：设备上的 a2（配 key → 建工作区 → 排错表） |
 | [内网穿透运维手册](docs/ops_manual.md) | 给运维同事：三个程序的分工与整体网络图、**三分钟部署实例**、a2 / a2_tunnel / a2_broker 逐项用法、MQTT 召唤、排错与安全清单 |
 | [多级协同与机群运维](docs/fleet.md) | 一台服务器管 40 台设备：台账、灰度升级、审计、让设备自己判断 |
-| [级联](docs/peer.md) | `peers:` 配置、`toolkit_peer`、`/api/peer/*`、安全边界 |
+| [跨设备](docs/peer.md) | 普通 HTTP 路由驱动另一台 a2、`?s=` 会话寻址、`X-A2-Chain` 防环、安全边界 |
 | [隧道：外网访问内网](docs/tunnel.md) | 侧载方案、WebRTC 数据通道、STUN/TURN、端口与安全边界 |
 | [隧道现场指引](docs/tunnel_ops.md) | 现场怎么测、怎么用、nat_probe 怎么跑 |
 | [隧道 broker 清单](docs/tunnel_broker.md) | VPS 上要开哪些端口、装什么 |

@@ -148,6 +148,12 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"images_not_queued", 409, false, 0,
                       "a queued prompt cannot carry images",
                       "wait for the running turn to finish, then send the images"});
+  entries.push_back({"loop_detected", 409, false, 0,
+                      "this request has already been served by this instance: the X-A2-Chain "
+                      "it carries names it, so serving it would drive this instance from "
+                      "inside its own turn",
+                      "forget the X-A2-Chain header when starting a new chain, and pass it on "
+                      "when driving another a2 - a loop costs one held connection per hop"});
   entries.push_back({"no_active_turn", 409, false, 0,
                       "there is no running turn to queue this prompt for",
                       "the turn has finished; send the prompt again as a new turn"});

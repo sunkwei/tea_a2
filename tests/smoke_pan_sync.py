@@ -408,7 +408,7 @@ def main():
     home_a = os.path.join(TMP_HOME, "home-a")
     write_provider(home_a)
     with open(os.path.join(home_a, "tea_agent.yaml"), "w", encoding="utf-8") as handle:
-        handle.write("settings:\n  peers: {}\n")
+        handle.write("settings:\n  allow_outside_workspace: false\n")
     config_a = make_config(base_url, home_a)
 
     config = pan_sync.load_config(config_a)

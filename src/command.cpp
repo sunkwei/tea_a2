@@ -89,6 +89,43 @@ std::string script_extension(const std::string& shell) {
 /// Build the script body that is written to a temporary file. Running a script
 /// file instead of passing the command on the command line sidesteps every
 /// cmd.exe/PowerShell quoting pitfall.
+/// One `export`/`set`/`$env:` line for an extra environment variable.
+///
+/// The variables are written into the script instead of being handed to the
+/// process: sh, cmd.exe and PowerShell all read them the same way, and Windows
+/// (where CreateProcess wants a whole environment block) needs no special case.
+std::string env_line(const std::string& shell, const std::string& name,
+                     const std::string& value) {
+  const bool is_ps = (shell == "powershell" || shell == "pwsh");
+#ifdef _WIN32
+  const bool is_sh = false;
+#else
+  const bool is_sh = true;
+#endif
+  if (is_ps) {
+    std::string quoted;
+    for (char c : value) {
+      if (c == '\'') quoted += "''";
+      else quoted.push_back(c);
+    }
+    return "$env:" + name + " = '" + quoted + "'\n";
+  }
+  if (is_sh || shell == "bash" || shell == "sh") {
+    std::string quoted;
+    for (char c : value) {
+      if (c == '\'') quoted += "'\\''";
+      else quoted.push_back(c);
+    }
+    return "export " + name + "='" + quoted + "'\n";
+  }
+  std::string clean;
+  for (char c : value) {
+    if (c == '"' || c == '\r' || c == '\n') continue;
+    clean.push_back(c);
+  }
+  return "set \"" + name + "=" + clean + "\"\r\n";
+}
+
 std::string script_body(const std::string& shell, const CommandOptions& opts) {
   const bool is_ps = (shell == "powershell" || shell == "pwsh");
   std::string body;
@@ -97,6 +134,7 @@ std::string script_body(const std::string& shell, const CommandOptions& opts) {
       body += "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n";
       body += "$OutputEncoding = [Console]::OutputEncoding\n";
     }
+    for (const auto& kv : opts.env) body += env_line("powershell", kv.first, kv.second);
     body += opts.command;
     body += "\n";
     body += "exit $LASTEXITCODE\n";
@@ -104,6 +142,7 @@ std::string script_body(const std::string& shell, const CommandOptions& opts) {
     body += "@echo off\r\n";
     if (opts.utf8_console) body += "chcp 65001 >nul 2>nul\r\n";
     body += "setlocal\r\n";
+    for (const auto& kv : opts.env) body += env_line("cmd", kv.first, kv.second);
     body += opts.command;
     body += "\r\n";
     body += "exit /b %ERRORLEVEL%\r\n";
@@ -328,6 +367,7 @@ CommandResult run_command(const CommandOptions& opts) {
     body += "export LANG=${LANG:-C.UTF-8}\n";
     body += "export LC_ALL=${LC_ALL:-$LANG}\n";
   }
+  for (const auto& kv : opts.env) body += env_line(shell, kv.first, kv.second);
   body += opts.command;
   body += "\n";
   if (!write_file(script_path, body, false, &res.error)) return res;

@@ -511,6 +511,13 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
   }
   out << "- The wall clock is intentionally not injected here; run `date` or "
          "`echo %DATE% %TIME%` when the current time matters.\n";
+  out << "- This instance is " << tea::a2_instance_id()
+      << ". Another tea_a2 on the network is a plain HTTP endpoint (`POST /api/chat`, "
+         "`GET /api/chat/turn?s=<session_id>`, `POST /api/chat/stop`): drive it with curl "
+         "through toolkit_exec. Add `-H \"X-A2-Chain: $TEA_A2_CHAIN\"` to every such "
+         "request - the variable holds the chain of instances already asked, and an instance "
+         "that finds itself in it refuses the request (a loop: A drives B drives A). Every "
+         "response says its own id in `X-A2-Instance` and the chain so far in `X-A2-Chain`.\n";
 
   const std::string& instructions = workspace.instructions();
   if (!instructions.empty()) {
@@ -2000,6 +2007,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       // The turn's wall clock is the tool's deadline too: a build that runs
       // past the end of the budget must not keep the turn alive.
       tool_ctx.deadline_ms = budget_deadline_ms;
+      tool_ctx.a2_chain = options.a2_chain;
       const int timeout_ms = tools_->timeout_ms(call.name, call.arguments, tool_ctx);
 
       const int64_t tool_started = now_ms();

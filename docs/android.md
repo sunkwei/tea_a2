@@ -125,25 +125,22 @@ Shizuku 给的是 **shell 身份**（截图、短信、命令），但不是每�
 
 agent **默认就听 `0.0.0.0:8383`**（手机桥那个 8384 仍然只听 127.0.0.1——那是内部
 接口，不该给外面）。app 的按钮栏下面有一行写着**手机当前的局域网地址**，旁边一个
-「复制」按钮，复制出来的是现成的配置片段：
+「复制」按钮，复制出来就是现成的地址：
 
 ```
-# 桌面上的 ~/.tea_agent/tea_agent.yaml 里加这段：
-peers:
-  phone:
-    url: http://172.16.1.220:8383
-    token: ca47e773bf9adcc5a4d00ded11ce62ee007c
+http://172.16.1.220:8383
 ```
 
 - **网页**：电脑上直接开 `http://<手机的局域网IP>:8383/` 就是手机上的 agent（同一个
   程序、同一份上下文）。
-- **当 peer 用**（桌面的 a2 驱动手机）：把上面那段加到桌面
-  `~/.tea_agent/tea_agent.yaml`，然后
-  `toolkit_peer chat peer=phone prompt="看一下今天的通知"` —— 手机用自己的
-  provider、自己的上下文干活。
+- **让桌面上的 a2 驱动手机**：把这个地址告诉它（一句「手机在
+  http://172.16.1.220:8383，问它今天的通知」就够了；固定的写进工作区
+  `instructions.md`）。它用 `toolkit_exec` curl 手机的 `/api/chat`——手机用自己的
+  provider、自己的上下文干活。跨机请求带 `X-A2-Chain: $TEA_A2_CHAIN`，见
+  [peer.md](peer.md)。
 
 实测（小米 2311DRK48C，Wi-Fi 172.16.1.220）：
-`/api/health`、`/`（网页 UI）、`/api/peer/health`、`/api/peer/tools` 从电脑都通 ✓。
+`/api/health`、`/`（网页 UI）、`/api/chat`、`/api/tools` 从电脑都通 ✓。
 
 ### 换了网络会怎样
 

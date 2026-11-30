@@ -37,7 +37,7 @@
 | 工作区索引 | `<tea_home>/workspaces.json`（登记过哪些工作区） |
 | 磁盘 | `/app` 248MB，**已用 90%（只剩 24MB）**；`/userdata` 13.8GB，剩 6.8GB |
 | 时区 | UTC+08:00 |
-| 机群通道 | **没开**：没配 `--api-token`，所以 `/api/exec`、`/api/peer/*` 都是 404 |
+| 机群通道 | **没开**：没配 `--api-token`，所以 `/api/exec`、`/api/status` 都是 404 |
 
 ---
 
@@ -344,7 +344,7 @@ a2 的日志（不是业务程序的日志）。业务程序的日志在终端�
 | GET | `/api/mcp/servers` | MCP 服务器状态（设备上未配置） |
 
 设备上**不存在**的路由（因为没加 `--api-token`）：
-`/api/exec`、`/api/peer/*` → 404。
+`/api/exec`、`/api/status` → 404。
 
 ---
 

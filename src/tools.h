@@ -96,6 +96,12 @@ struct ToolContext {
   /// command that would run past it is cut short instead of keeping the turn
   /// alive past its budget.
   long long deadline_ms = 0;
+  /// The chain of tea_a2 instances this turn is part of, ending with this one
+  /// (`i_ab12cd,i_ef34ab`). A command the turn runs sees it in
+  /// `$TEA_A2_CHAIN`, so a request that drives another a2 carries the chain
+  /// back with it and a loop is recognised instead of repeated. Empty => the
+  /// turn is not part of a cascade; the tool then only knows this instance.
+  std::string a2_chain;
 };
 
 class ToolRegistry {

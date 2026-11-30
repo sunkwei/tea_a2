@@ -1827,18 +1827,17 @@ int main(int argc, char** argv) {
                  listen_port);
   } else {
     log_line("sidecar: ready. To reach it from the outside:\n");
-    std::fprintf(stderr, "  add this to the settings.peers of the a2 that drives it:\n");
-    // 0.0.0.0 is where we listen, not an address to connect to: the peer
-    // entry needs the address of this machine.
+    std::fprintf(stderr, "  the a2 on the other side is a plain HTTP endpoint - drive it with\n");
+    std::fprintf(stderr, "  the ordinary routes (POST /api/chat, ?s=<session_id>):\n");
+    // 0.0.0.0 is where we listen, not an address to connect to: whoever
+    // connects needs the address of this machine.
     const bool every_interface =
         (listen_host == "0.0.0.0" || listen_host == "::");
     const std::string shown_host = every_interface ? "<这台机器的地址>" : listen_host;
-    std::fprintf(stderr, "      peers:\n");
-    std::fprintf(stderr, "        %s:\n", room.c_str());
-    std::fprintf(stderr, "          url: http://%s:%u\n", shown_host.c_str(), listen_port);
-    std::fprintf(stderr, "          token: %s\n", token.c_str());
-    std::fprintf(stderr, "          description: %s, reached through the tunnel\n", room.c_str());
-    std::fprintf(stderr, "  toolkit_peer can then talk to it (it answers with its own model).\n");
+    std::fprintf(stderr, "      url   : http://%s:%u\n", shown_host.c_str(), listen_port);
+    std::fprintf(stderr, "      token : %s   (for /api/status and /api/exec)\n", token.c_str());
+    std::fprintf(stderr, "      room  : %s, reached through the tunnel\n", room.c_str());
+    std::fprintf(stderr, "  (a request that drives another a2 carries X-A2-Chain, see docs/peer.md)\n");
     if (listen_host == "0.0.0.0" || listen_host == "::") {
       std::fprintf(stderr, "  It listens on every interface: any machine that can reach this one\n"
                            "  can open http://<this machine>:%u/ for its web UI.\n",
