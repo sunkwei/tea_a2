@@ -15,9 +15,13 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "tunnel_net.h"
 #include "tunnel_tls.h"
@@ -63,9 +67,9 @@ class TlsServer {
     mbedtls_x509_crt_init(&cert_);
     mbedtls_pk_init(&key_);
     mbedtls_entropy_init(&entropy_);
-    mbedtls_ctr_drbg_init(&drbg_);
+    mbedtls_ctr_drbg_init(&rng_.drbg);
 
-    const int seeded = mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_,
+    const int seeded = mbedtls_ctr_drbg_seed(&rng_.drbg, mbedtls_entropy_func, &entropy_,
                                             reinterpret_cast<const unsigned char*>("a2-broker"),
                                             std::strlen("a2-broker"));
     if (seeded != 0) {
@@ -79,7 +83,12 @@ class TlsServer {
       *err = "cannot set up the TLS configuration: " + tea_tunnel::tls_error_text(rc);
       return false;
     }
-    mbedtls_ssl_conf_rng(&conf_, mbedtls_ctr_drbg_random, &drbg_);
+    // The random generator is shared by every session, and mbedTLS' CTR-DRBG
+    // is **not** thread-safe: two handshakes at the same time would corrupt
+    // its state, the client would reject the ServerHello and hang up. The
+    // lock is held only while the random bytes are drawn, so the handshakes
+    // themselves still run in parallel.
+    mbedtls_ssl_conf_rng(&conf_, &TlsServer::locked_random, &rng_);
     // The clients do not present a certificate: the room token is what says
     // who may join, and it never leaves the TLS session.
     mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_NONE);
@@ -92,7 +101,7 @@ class TlsServer {
     }
     rc = mbedtls_pk_parse_key(&key_, reinterpret_cast<const unsigned char*>(material.key_pem.data()),
                               material.key_pem.size() + 1, nullptr, 0, mbedtls_ctr_drbg_random,
-                              &drbg_);
+                              &rng_.drbg);
     if (rc != 0) {
       *err = "cannot read the private key: " + tea_tunnel::tls_error_text(rc);
       return false;
@@ -105,12 +114,18 @@ class TlsServer {
     return true;
   }
 
-  /// Wrap an accepted socket in TLS. Returns null when the handshake failed.
+  /// Wrap an accepted socket in TLS. Returns false when the handshake failed.
   ///
   /// The socket lives in the Connection object, and the BIO helpers are given
   /// its address: mbedTLS keeps that pointer for as long as the session
   /// lives, so it must not be a local variable.
-  bool wrap(const std::shared_ptr<Connection>& conn, std::string* err) {
+  ///
+  /// `timeout_s` is the deadline for the handshake (0 = wait as long as it
+  /// takes). The handshake sits in a read, and a peer that connects and then
+  /// says nothing would hold the thread - and the socket - for ever; a
+  /// watcher cuts the socket when the time is up, so the read fails and the
+  /// session is dropped instead of hanging.
+  bool wrap(const std::shared_ptr<Connection>& conn, std::string* err, int timeout_s = 0) {
     mbedtls_ssl_init(&conn->ssl);
     int rc = mbedtls_ssl_setup(&conn->ssl, &conf_);
     if (rc != 0) {
@@ -119,7 +134,18 @@ class TlsServer {
     }
     mbedtls_ssl_set_bio(&conn->ssl, &conn->fd, &TlsServer::bio_send, &TlsServer::bio_recv,
                         nullptr);
+    std::shared_ptr<std::atomic<bool>> finished(new std::atomic<bool>(false));
+    if (timeout_s > 0) {
+      std::thread([conn, finished, timeout_s]() {
+        for (int i = 0; i < timeout_s * 10; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          if (finished->load()) return;
+        }
+        if (!finished->load()) tea_net_shutdown_both(conn->fd);
+      }).detach();
+    }
     rc = mbedtls_ssl_handshake(&conn->ssl);
+    finished->store(true);
     if (rc != 0) {
       *err = "the TLS handshake failed: " + tea_tunnel::tls_error_text(rc);
       return false;
@@ -129,6 +155,18 @@ class TlsServer {
   }
 
  private:
+  /// The random generator and the lock that keeps it whole.
+  struct Rng {
+    mbedtls_ctr_drbg_context drbg{};
+    std::mutex mutex;
+  };
+
+  static int locked_random(void* ctx, unsigned char* buf, size_t len) {
+    Rng* rng = static_cast<Rng*>(ctx);
+    std::lock_guard<std::mutex> lock(rng->mutex);
+    return mbedtls_ctr_drbg_random(&rng->drbg, buf, len);
+  }
+
   // mbedTLS' own socket helpers work on POSIX file descriptors; on Windows a
   // socket is not one, so the two calls are done here instead.
   static int bio_send(void* ctx, const unsigned char* buf, size_t len) {
@@ -151,7 +189,7 @@ class TlsServer {
   mbedtls_x509_crt cert_{};
   mbedtls_pk_context key_{};
   mbedtls_entropy_context entropy_{};
-  mbedtls_ctr_drbg_context drbg_{};
+  Rng rng_{};
 };
 
 

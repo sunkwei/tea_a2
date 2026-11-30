@@ -159,6 +159,13 @@ long long now_ms() {
 std::mutex g_rooms_mu;
 std::map<std::string, std::vector<std::shared_ptr<Peer>>> g_rooms;
 
+// The TLS and the MQTT side are needed by every peer thread: the handshake
+// and the "which protocol is this?" byte are read there, not in the accept
+// loop (a silent peer must not stop the broker from serving anybody else).
+std::shared_ptr<TlsServer> g_tls_server;
+std::shared_ptr<mqtt::Server> g_mqtt_server;
+int g_handshake_timeout_s = 15;
+
 std::string g_token;
 // The token of each room. A room learns its token from the side that
 // registers it (the agent side generates a fresh one on every start), so
@@ -277,6 +284,37 @@ void handle_line(const std::shared_ptr<Peer>& p, const json& j) {
 }
 
 void peer_loop(std::shared_ptr<Peer> p) {
+  // The TLS handshake happens here, not in the accept loop: a peer that
+  // connects and says nothing must not stop the broker from serving
+  // anybody else. The deadline keeps such a peer from holding this thread
+  // for ever.
+  if (g_tls_server) {
+    std::string err;
+    if (!g_tls_server->wrap(p->conn, &err, g_handshake_timeout_s)) {
+      std::fprintf(stderr, "broker: %s\n", err.c_str());
+      return;
+    }
+  }
+  if (g_mqtt_server) {
+    // One port, two protocols. After the handshake both start talking
+    // immediately, so the first byte decides: MQTT CONNECT is 0x10, the
+    // signalling protocol is newline-delimited JSON ('{').
+    tea_net_set_recv_timeout(p->conn->fd, 3000);
+    unsigned char first = 0;
+    const int n = p->conn->tls
+                      ? mbedtls_ssl_read(&p->conn->ssl, &first, 1)
+                      : static_cast<int>(tea_net_recv(p->conn->fd, &first, 1));
+    if (n == 1 && first == 0x10) {
+      g_mqtt_server->serve(p->conn, std::string(1, static_cast<char>(first)));
+      return;
+    }
+    if (n == 1) {
+      p->initial.assign(1, static_cast<char>(first));
+    }
+    // Blocking reads again: an old sidecar may have been slow to speak and
+    // must still be served exactly as before.
+    tea_net_set_recv_timeout(p->conn->fd, 0);
+  }
   std::string buf = p->initial;
   char chunk[4096];
   while (p->alive) {
@@ -374,6 +412,9 @@ struct BrokerOptions {
   /// Ten minutes by default: a link that comes back inside that window is still
   /// the same connection, and dropping it only renegotiates a working tunnel.
   int peer_idle_timeout_s = 600;
+  /// How long a peer may take to complete the TLS handshake. A peer that
+  /// connects and says nothing is dropped after this many seconds.
+  int handshake_timeout_s = 15;
   std::vector<std::string> cert_names;
 };
 
@@ -623,6 +664,8 @@ bool parse_number(const std::string& text, long* out) {
         "\n"
         "  --peer-idle-timeout <s>  drop a sidecar that has said nothing for\n"
         "                   <s> seconds (default 600 = 10 minutes; 0 = never).\n"
+        "  --handshake-timeout <s>  drop a peer that does not finish the TLS\n"
+        "                   handshake in <s> seconds (default 15; 0 = wait).\n"
         "                   A half-open link keeps its room occupied until it is\n"
         "                   dropped; a link that comes back inside the window is\n"
         "                   still the same connection.\n"
@@ -700,6 +743,8 @@ bool parse_options(int argc, char** argv, BrokerOptions* opts) {
       opts->max_peer_pair = static_cast<int>(take_number(0, 1000000));
     } else if (name == "--peer-idle-timeout" || name == "--peer_idle_timeout") {
       opts->peer_idle_timeout_s = static_cast<int>(take_number(0, 86400));
+    } else if (name == "--handshake-timeout" || name == "--handshake_timeout") {
+      opts->handshake_timeout_s = static_cast<int>(take_number(0, 3600));
     } else if (name == "--realm") {
       opts->realm = take_value();
     } else if (name == "--turn-user") {
@@ -1003,6 +1048,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "broker: %s\n", err.c_str());
       return 1;
     }
+    g_tls_server = tls_server;
   }
 
   std::shared_ptr<mqtt::Server> mqtt_server;
@@ -1015,6 +1061,7 @@ int main(int argc, char** argv) {
     mqtt::Server::Options mqtt_options;
     mqtt_options.db_path = opts.turn_db;
     std::string mqtt_error;
+    g_mqtt_server = mqtt_server;
     if (!mqtt_server->start(mqtt_options, &mqtt_error)) {
       std::fprintf(stderr, "broker: %s\n", mqtt_error.c_str());
       return 1;
@@ -1103,6 +1150,8 @@ int main(int argc, char** argv) {
     }).detach();
   }
 
+  g_handshake_timeout_s = opts.handshake_timeout_s;
+
   while (true) {
     tea_socket_t fd = ::accept(lfd, nullptr, nullptr);
     if (fd == kTeaInvalidSocket) continue;
@@ -1110,31 +1159,9 @@ int main(int argc, char** argv) {
     auto p = std::make_shared<Peer>();
     p->conn = std::make_shared<Connection>();
     p->conn->fd = fd;
-    if (tls_server) {
-      std::string err;
-      if (!tls_server->wrap(p->conn, &err)) {
-        std::fprintf(stderr, "broker: %s\n", err.c_str());
-        continue;
-      }
-    }
-    if (mqtt_server) {
-      // One port, two protocols. After the handshake both start talking
-      // immediately, so the first byte decides: MQTT CONNECT is 0x10, the
-      // signalling protocol is newline-delimited JSON ('{').
-      tea_net_set_recv_timeout(fd, 3000);
-      unsigned char first = 0;
-      const int n = mbedtls_ssl_read(&p->conn->ssl, &first, 1);
-      if (n == 1 && first == 0x10) {
-        mqtt_server->serve(p->conn, std::string(1, static_cast<char>(first)));
-        continue;
-      }
-      if (n == 1) {
-        p->initial.assign(1, static_cast<char>(first));
-      }
-      // Blocking reads again: an old sidecar may have been slow to speak and
-      // must still be served exactly as before.
-      tea_net_set_recv_timeout(fd, 0);
-    }
+    // The handshake and the first byte are read in the peer thread: the
+    // accept loop must never stop accepting (a silent peer would take the
+    // whole broker down with it).
     std::thread(peer_loop, p).detach();
   }
 }
