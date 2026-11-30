@@ -289,7 +289,7 @@ bool TunnelController::Impl::spawn(const std::shared_ptr<Entry>& entry, const st
   STARTUPINFOW si;
   std::memset(&si, 0, sizeof(si));
   si.cb = sizeof(si);
-  si.dwFlags = STARTF_STD_HANDLES;
+  si.dwFlags = STARTF_USESTDHANDLES;
   si.hStdOutput = write_end;
   si.hStdError = write_end;
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
