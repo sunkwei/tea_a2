@@ -3748,3 +3748,40 @@ SSE 的空注释行都不算。（a2 自己的 SSE 不发 keepalive，所以「�
 2. `tunnel.stop` **必须**带 session（旧 CLI 的 `stop <device>` 对新设备会被拒）。
 3. `status` 不带 session 时返回**列表**（以前只有单数形态）。
 4. 回执里没有 `listen` 字段了。
+
+---
+
+## broker 的 TLS 握手曾把整个 broker 卡死（2026-11-30）
+
+**症状**：运维报「`mqtt_cli` 一直 TLS 握手超时」。TCP 连得上（0.2 秒），握手永远不完成。
+
+**排查顺序**（下次照着走）：
+1. 先怀疑自己：本地连不上 ≠ 我改坏了（我只动了 CLI 的命令语义，`connect()` 没碰）；
+2. TCP 通 → 不是网络；
+3. **在 VPS 上连 127.0.0.1 也一样超时** → 不是网络，是 broker 自己；
+4. `ss -tnp | grep 8382` → 一堆 CLOSE-WAIT（接收队列里挂着 518 字节）/ FIN-WAIT-2，
+   源 IP 多是公网随机地址（扫描器）；broker 的容量行一直 `signalling 0, fds 15`；
+5. 读 `src/tunnel_broker.cpp` 的 accept 循环 → **TLS 握手在循环里同步做**：
+   `accept()` 之后立刻 `tls_server->wrap()`，握手没完成就不 accept 下一个。
+   **一个连上不说话的对端 = accept 循环永远停在那里 = 整个 broker 谁也不服务**
+   （信令与 MQTT 一起死）。VPS 上那个 broker 已经这样卡了 **1 天 18 小时**。
+
+**修法**（1.9.2）：
+- 握手挪进 peer 线程（`TlsServer` 的类注释本来就写着「the handshake is quick and doing it
+  there keeps the accept loop free」，代码不知什么时候漂了）；
+- 握手加截止时间 `--handshake-timeout`（默认 15 秒）：到期用 `shutdown()` 切 socket，
+  让阻塞在读里的握手失败退出。**靠 `SO_RCVTIMEO` 没用** —— mbedTLS 拿到 `WANT_READ` 会重试；
+- 握手真并发了以后暴露第二个问题：**mbedTLS 的 CTR-DRBG 是共享且非线程安全的** →
+  并发握手会偶发把 ServerHello 搞坏、客户端直接挂断（broker 日志里是
+  `the TLS handshake failed: SSL - The connection indicated an EOF`）。
+  解法：自己写一个带锁的 RNG 回调（**只锁取随机数那一下**，握手本身照旧并行）。
+
+**教训**：
+- **串行的代码搬到并发里，共享的可变状态就露出来了** —— 那个 DRBG 一直共享着，
+  只是握手串行时看不出来。
+- 顺手把 `TlsServer` 的注释与实现对齐了（注释说的是「在 peer 线程里握手」）。
+
+**回归**：`tests/smoke_broker_handshake.py`（5 项）——静默对端不挡下一个、真被超时踢掉、
+broker 说得出原因、**8 个握手同时来都成功**（DRBG 那条）、结束 broker 仍健康。
+写完先在旧代码上跑一遍确认它**真的红**（`git checkout 9248754^ -- src/tunnel_conn.h
+src/tunnel_broker.cpp` + 重编 → 2 项红），再把新代码放回去。

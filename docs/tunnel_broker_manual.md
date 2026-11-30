@@ -177,6 +177,7 @@ sysctl net.core.rmem_default net.core.wmem_default
 | `--relay-end <n>` | 50175 | TURN 中继端口池的终点 |
 | `--max-peer-pair <n>` | 256 | **能力上限**：多少对 peers。0 = 不限（端口池说了算）。所有 TURN 账号共用 |
 | `--peer-idle-timeout <s>` | 600 | 侧载多久没说话就放掉（0 = 永不）。半断的链路会一直占着房间，见「半断的链路」一节 |
+| `--handshake-timeout <s>` | 15 | 一个对端连上来以后，多久之内必须完成 TLS 握手（0 = 一直等）。超时的对端被踢掉，见「一个不说话的对端」一节 |
 | `--realm <name>` | a2 | TURN 的 realm |
 | `--token <secret>` | 无 | 给所有房间定一个令牌（不设就每房间自己定） |
 | `--turn-user <name>` | 内置 | TURN 账号 |
@@ -207,6 +208,24 @@ sysctl net.core.rmem_default net.core.wmem_default
 - **为什么是 10 分钟而不是 1 分钟**：`--peer-idle-timeout` 内的中断，**还是同一条 TCP 连接**——
   网络回来就接着用。断得太早只会让一个能用的隧道重新协商一遍，比等着更糟；
 - **只清扫会 ping 的侧载**：老版本侧载（不认识 ping）保持原来的行为，不会被每 10 分钟踢一次。
+
+### 一个不说话的对端：15 秒内不握手就踢掉
+
+每个进来的连接都要做一次 TLS 握手。握手**曾经是在 accept 循环里同步做的** ——
+一个连上来就不吭声的对端（扫描器、NAT 中间设备、卡住的客户端）会让 accept 循环
+永远停在那里，**整个 broker 从此谁也不服务**：信令和 MQTT 一起死，运维看到的
+症状只有一句「TLS 握手超时」。
+
+现在握手在**每个 peer 自己的线程**里做，accept 循环只管接连接；再加上
+`--handshake-timeout`（默认 15 秒）：到期就把那个 socket 切断，握手失败退出，
+线程和 socket 都不会一直挂着。
+
+自查：`ss -tnp | grep <信号端口>` —— 一堆 CLOSE-WAIT / FIN-WAIT-2 卡在端口上，
+就是有对端在握手中途消失。
+
+> **握手是并发的，所以随机数要加锁**：mbedTLS 的 CTR-DRBG 是共享且**非线程安全**的，
+> 不锁的话并发握手会偶发把 ServerHello 搞坏，客户端直接挂断（broker 日志里是
+> `the TLS handshake failed: SSL - The connection indicated an EOF`）。
 
 ---
 
@@ -443,6 +462,7 @@ a2_broker --help
 | 现象 | 大概率原因 | 怎么办 |
 | --- | --- | --- |
 | 客户端连不上 8382 | 端口没开 / 云安全组没开 | 8382/TCP 放开 |
+| 运维说「MQTT 连不上，一直握手超时」 | **accept 循环被一个不说话的对端堵住**（旧版本） | 换 1.9.2 以上的 broker；`ss -tnp \| grep 8382` 看有没有一堆 CLOSE-WAIT |
 | 中继不工作 | 3478/UDP 或端口池没开 | 三个端口都放开 |
 | `bad token` | 客户端的码是旧的 | 让设备侧重新起侧载，拿新的码 |
 | 客户端说 `not the one that was pinned` | broker 换了证书 | **只是提醒**，隧道照用（1.2.10 起不再拦） |
