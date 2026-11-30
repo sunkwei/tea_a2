@@ -27,8 +27,8 @@ src/
                              agent.md），导入时本地优先（冲突保留本地），
                              见 [api.md](api.md#工作区包把一个工作区搬到另一台设备)
   html_export.{h,cpp}       会话 → 自包含 HTML（内联 CSS/图片、可导入的 JSON 区块）
-  server.{h,cpp}            HTTP 路由、SSE 泵、内置资源；/api/peer/* 是机器对机器的
-                            令牌版镜像（级联的对端通道）
+  server.{h,cpp}            HTTP 路由、SSE 泵、内置资源；pre_route() 管请求 id、
+                            X-A2-Chain（防环）与 /api/peer 的 404 指路
   shell.{h,cpp}             网页终端的会话/缓冲/能力探测（不经过模型）
   shell_posix.cpp            Linux/macOS：pty（posix_openpt + fork + exec）
   shell_win32.cpp            Windows：ConPTY（CreatePseudoConsole）+ PowerShell
@@ -93,7 +93,7 @@ commit 则是**构建期元数据**，它既不在源码里、也不在二进制
 
 ```
 # tea_agent.buildinfo（与二进制放在一起）
-version=1.9.2
+version=1.10.0
 commit=678cd2c1f014        # 工作区有未提交改动时是 <hash>-dirty
 ```
 
