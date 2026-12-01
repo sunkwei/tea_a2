@@ -3926,3 +3926,36 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
   收尾，broker 日志 `signalling 0`，无残留。
 - ⚠️ **broker 一旦声明域名，收命令的设备侧载必须是 1.10.2+**：静态侧载没有 NSS pin 时解析域名直接
   SIGABRT（rc=134）。这台机上的 `a2_tunnel`/`tea_a2` 仍是 1.10.1（Dec 1 01:23 装的，没动，用户只要 broker）。
+
+## 静态 a2 的 MQTT 域名解析：NSS pin 必须放在启动最早处（2026-12-01）
+
+gpu 机（`ssh gpu`，172.18.229.158，Ubuntu 20.04 / glibc 2.31）上 1.10.2 起不来：
+
+```
+tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym != NULL' failed.
+```
+
+`zonekey_a2.service` 一直 crash-loop（`status=6/ABRT`）。命令行是
+`--mqtt bjzk.zonekey.com.cn:58382` —— **broker 地址写的是域名**。
+
+- 根因：`src/mqtt_client.cpp` 的 `connect_tcp()` 调 `getaddrinfo()`，**没有做 NSS pin**。
+  1.10.2 的 pin 只在 `http_socket.cpp`（HTTP 路径）和 `tunnel_sidecar.cpp`（侧载）里，
+  **a2 自己的 MQTT 路径漏了**。那台机的 `nsswitch` 是
+  `files mdns4_minimal [NOTFOUND=return] dns myhostname` —— 后两个是 dlopen 型模块，
+  静态二进制一解析域名就 dlopen → glibc 的 `_dl_call_libc_early_init` 断言 → abort。
+- 修法：把 pin 提到 **`tea_agent_main()` 的第一句**（`src/main.cpp`），一次覆盖
+  MQTT / HTTP / 本机地址（`env.cpp` 的 hostname→IP）三条路；`mqtt_client.cpp` 的
+  `connect_tcp()` 里再加一道（模块自足）。pin 是 per-process 的，**必须早于第一次解析**。
+- 真机对照（同一台机、同一个域名、同一组参数）：
+  旧件 `rc=134`（`dl-call-libc-early-init.c` 断言）→ 新件 `rc=124`（**域名解析成功、
+  连到了 broker**，只是我故意传错口令）。修好后 `zonekey_a2.service` active，
+  MQTT `connected: true`，注册名 `ai_server_aligpu@172.18.229.158-00163e2372b4`。
+- ⚠️ **本地复现不了**：开发机（Debian 12 / glibc 2.36）的 nsswitch 只有 `files mdns4_minimal
+  [NOTFOUND=return] dns`，**没装 `libnss_myhostname.so.2`**，静态二进制照样连上 → 第一次"复现"
+  其实是连成功了。只有装了 mdns/myhostname 模块的机器（Ubuntu 18.04/20.04 常见）会崩。
+  判断一台机器会不会崩：看 `/etc/nsswitch.conf` 的 hosts 行里有没有 mdns4_minimal / myhostname，
+  且 `ls /lib*/libnss_mdns4_minimal.so* /lib*/libnss_myhostname.so*` 有没有。
+- **为什么不自己实现 DNS 协议**：崩的不是 DNS 实现，是**静态 glibc 不能 dlopen NSS 模块**
+  这个加载器限制。自己写要重写 resolv.conf/hosts/CNAME 链/压缩指针/截断回退 TCP/超时重试/
+  IPv6，而且动态构建仍走 getaddrinfo → 两套行为不一致。`__nss_configure_lookup("hosts",
+  "files dns")` 一行就把查找钉回 libc.a 里**自己编进去的** files+dns，绕开所有 dlopen。

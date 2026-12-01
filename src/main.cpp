@@ -19,6 +19,7 @@
 #include "server.h"
 #include "mcp.h"
 #include "mqtt_client.h"
+#include "net_nss.h"
 #include "tools.h"
 #include "util.h"
 #include "version.h"
@@ -373,6 +374,18 @@ void agent_request_stop() {
 }
 
 int tea_agent_main(int argc, char** argv) {
+  // A statically linked build must pin the NSS "hosts" database **before
+  // anything resolves a name** (see net_nss.h). The MQTT broker address may
+  // well be a name ("--mqtt broker.example.com:8382"), and glibc would
+  // dlopen() the NSS modules that /etc/nsswitch.conf names - which aborts a
+  // static binary with
+  //   dl-call-libc-early-init.c:37: _dl_call_libc_early_init:
+  //   Assertion `sym != NULL' failed.
+  // The pin is a no-op on a dynamic build, and it is idempotent.
+  if (!tea::configure_nss_for_static_build()) {
+    LOG_WARN("nss: cannot restrict the hosts database to 'files dns'; "
+             "name resolution may crash in this statically linked build");
+  }
   attach_parent_console();
   Args args;
   for (int i = 1; i < argc; ++i) {

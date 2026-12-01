@@ -17,6 +17,7 @@
 
 #include "log.h"
 #include "mqtt_codec.h"
+#include "net_nss.h"
 #include "tls.h"
 #include "util.h"
 
@@ -101,6 +102,11 @@ bool set_send_timeout(mqtt_socket_t s, int ms) {
 }
 
 mqtt_socket_t connect_tcp(const std::string& host, int port, int timeout_ms, std::string* err) {
+  // The broker address may be a name, and a statically linked binary must not
+  // let getaddrinfo() dlopen() the NSS modules (that aborts the process).
+  // The agent already pinned this at startup; doing it here as well keeps the
+  // client safe on its own.
+  tea::configure_nss_for_static_build();
   addrinfo hints;
   std::memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
