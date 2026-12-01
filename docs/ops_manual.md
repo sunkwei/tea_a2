@@ -1165,6 +1165,15 @@ pin=<broker 启动时打印的 sha256 指纹，可选>
 
 命令行 `--broker` 优先于文件。
 
+**broker 侧也要声明自己**：broker 用 `--broker_addr <host:port>` 声明「对端用哪个地址找我」
+（默认 = 本机默认路由地址 + 信令端口）。它会被 broker 盖进 MQTT 唤醒命令与 answer，设备侧载和
+运维机的 `next` 行都用同一个地址——公网映射变了只改 broker 一处。broker 在内网、映射到公网时**必须**写。
+
+> ⚠️ 用域名时注意侧载的 DNS：静态编译的 `a2_tunnel` 会把自己钉在 glibc 内置的 `files dns` 上
+> （`src/net_nss.h`）——这是静态链接下解析域名的唯一办法。不带这个 pin，静态 arm64 侧载解析域名会
+> `dl-call-libc-early-init.c` 断言 abort（rc=134）。glibc 2.34 起 `libnss_files`/`libnss_dns`
+> 已并入 libc，**没有** `.a` 可以显式链接（`-lnss_files` 直接链不上）。
+
 #### 4.5.2 证书与指纹
 
 - broker 的证书是**自签**的，客户端**不验证书链**；

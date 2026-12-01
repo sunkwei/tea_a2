@@ -22,6 +22,11 @@ class Server {
  public:
   struct Options {
     std::string db_path;                // a2_broker.db
+    /// The address peers use to reach this broker (a2_broker --broker_addr,
+    /// "host:port", possibly a name). It is stamped into the control messages
+    /// the broker relays, so a wake pulls up a sidecar that uses it and the
+    /// operator's CLI can print it. Empty = do not stamp anything.
+    std::string broker_addr;
     size_t max_payload_bytes = 256 * 1024;
     size_t max_clients = 200;
     int read_timeout_ms = 500;          // how often a session does its chores

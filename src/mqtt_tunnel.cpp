@@ -720,9 +720,24 @@ std::string CommandHandler::Impl::do_start(const std::string& id, const nlohmann
     }
   }
 
+  // Where the sidecar reaches the broker. The broker stamps its own
+  // --broker_addr into the command; that wins over this device's
+  // --tunnel-broker, so a broker behind a NAT mapping is described in one
+  // place instead of on every device. An empty value (an older broker) keeps
+  // the device's own setting.
+  std::string broker = options.tunnel_broker;
+  const std::string told_broker = string_arg(args, "broker_addr");
+  if (!told_broker.empty()) {
+    if (told_broker.find(':') == std::string::npos) {
+      LOG_WARN("mqtt: ", "ignoring broker_addr '" + told_broker + "' (wants host:port)");
+    } else {
+      broker = told_broker;
+    }
+  }
+
   long long tunnel_id = 0;
   std::string error;
-  if (!tunnel->start(options.tunnel_broker, wait_timeout, &tunnel_id, &error)) {
+  if (!tunnel->start(broker, wait_timeout, &tunnel_id, &error)) {
     if (error == "too_many_tunnels") {
       nlohmann::json out;
       out["id"] = id;

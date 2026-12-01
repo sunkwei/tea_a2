@@ -408,6 +408,10 @@ struct BrokerOptions {
   bool usage_only = false;
   bool use_tls = true;
   bool mqtt = false;
+  /// The address peers should use to reach this broker: "host:port", where the
+  /// host may be a name. Empty means "work it out" (see main()).
+  std::string broker_addr;
+  bool broker_addr_given = false;
   /// Drop a sidecar that has said nothing for this many seconds (0 = never).
   /// Ten minutes by default: a link that comes back inside that window is still
   /// the same connection, and dropping it only renegotiates a working tunnel.
@@ -647,6 +651,81 @@ bool parse_number(const std::string& text, long* out) {
   return true;
 }
 
+/// This host's address on the default route: a UDP socket "connected" to a
+/// public address only asks the kernel which source address it would use -
+/// nothing is sent, so this works on a host without a route to the internet as
+/// long as it has a default route.
+std::string local_primary_ipv4() {
+  tea_net_init();
+  tea_socket_t fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd == kTeaInvalidSocket) return std::string();
+  sockaddr_in probe{};
+  probe.sin_family = AF_INET;
+  probe.sin_port = htons(53);
+  probe.sin_addr.s_addr = htonl(0x08080808u);
+  std::string found;
+  if (::connect(fd, reinterpret_cast<sockaddr*>(&probe), sizeof(probe)) == 0) {
+    sockaddr_in local{};
+#ifdef _WIN32
+    int length = static_cast<int>(sizeof(local));
+#else
+    socklen_t length = static_cast<socklen_t>(sizeof(local));
+#endif
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+      char text[INET_ADDRSTRLEN] = {0};
+      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) found = text;
+    }
+  }
+  tea_net_close(fd);
+  if (found == "0.0.0.0") found.clear();
+  return found;
+}
+
+/// Split "host:port". The port may be left out (signal_port is used then).
+/// The host may be a name: the broker only hands the string out, and the peer
+/// resolves it. IPv6 is not supported yet (the sidecar connects over AF_INET).
+bool split_broker_addr(const std::string& text, uint16_t default_port, std::string* host,
+                       uint16_t* port, std::string* err) {
+  std::string h = text;
+  long p = default_port;
+  const std::string::size_type colon = text.rfind(':');
+  if (colon != std::string::npos) {
+    h = text.substr(0, colon);
+    if (!parse_number(text.substr(colon + 1), &p)) {
+      *err = "--broker_addr wants host:port, got '" + text + "'";
+      return false;
+    }
+  }
+  if (h.empty()) {
+    *err = "--broker_addr: the host is empty";
+    return false;
+  }
+  if (h.find(':') != std::string::npos) {
+    *err = "--broker_addr: IPv6 is not supported yet; use an IPv4 address or a name";
+    return false;
+  }
+  if (p < 1 || p > 65535) {
+    *err = "--broker_addr: the port must be between 1 and 65535";
+    return false;
+  }
+  *host = h;
+  *port = static_cast<uint16_t>(p);
+  return true;
+}
+
+/// Would a peer outside the local network fail to reach this address? Only used
+/// for a hint at startup: the operator may well mean it.
+bool looks_private_ipv4(const std::string& host) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  if (std::sscanf(host.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return false;
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a == 10 || a == 127) return true;
+  if (a == 192 && b == 168) return true;
+  if (a == 172 && b >= 16 && b <= 31) return true;
+  if (a == 169 && b == 254) return true;
+  return false;
+}
+
 /// The help text. It goes to stderr and the broker stops (exit code 2).
 [[noreturn]] void print_usage() {
   std::fprintf(stderr,
@@ -657,6 +736,7 @@ bool parse_number(const std::string& text, long* out) {
         "          [--token <secret>] [--turn-user <user>] [--turn-pass <pass>]\n"
         "          [--turn-db <file>] [--usage] [--usage-days <n>]\n"
         "          [--cert-name <name>]... [--no-tls] [--mqtt]\n"
+        "          [--broker_addr <host:port>]\n"
         "\n"
         "  One process, one file: STUN + TURN + the signalling (with TLS).\n"
         "  The signalling port speaks TLS by default; the certificate is made\n"
@@ -669,6 +749,12 @@ bool parse_number(const std::string& text, long* out) {
         "                   A half-open link keeps its room occupied until it is\n"
         "                   dropped; a link that comes back inside the window is\n"
         "                   still the same connection.\n"
+        "  --broker_addr <host:port>  the address peers use to reach this\n"
+        "                   broker; it may be a name. Default: this host's\n"
+        "                   default-route address with --signal-port. It is\n"
+        "                   handed to the sidecars and to the operator's CLI,\n"
+        "                   so a broker behind a NAT mapping can declare its\n"
+        "                   public address in one place.\n"
         "  --max-peer-pair <n>  how many peer pairs the broker serves at the\n"
         "                   same time (one pair = two sidecars = two relay\n"
         "                   allocations). 0 means no limit from this flag.\n"
@@ -767,6 +853,9 @@ bool parse_options(int argc, char** argv, BrokerOptions* opts) {
     } else if (name == "--mqtt") {
       take_flag();
       opts->mqtt = true;
+    } else if (name == "--broker_addr" || name == "--broker-addr") {
+      opts->broker_addr = take_value();
+      opts->broker_addr_given = true;
     } else if (name == "--no-tls") {
       take_flag();
       opts->use_tls = false;
@@ -836,6 +925,42 @@ Capacity derive_capacity(const BrokerOptions& opts) {
 int main(int argc, char** argv) {
   BrokerOptions opts;
   parse_options(argc, argv, &opts);
+
+  // The address peers should use to reach this broker. --broker_addr wins (it
+  // is the only way to describe a public address behind a NAT mapping);
+  // otherwise it is this host's default-route address with the signalling port.
+  // Peers get it stamped into the MQTT control path (mqtt_server), so moving a
+  // public mapping does not mean touching every device.
+  if (opts.broker_addr_given) {
+    std::string host;
+    std::string addr_error;
+    uint16_t port = opts.signal_port;
+    if (!split_broker_addr(opts.broker_addr, opts.signal_port, &host, &port, &addr_error)) {
+      std::fprintf(stderr, "broker: %s\n", addr_error.c_str());
+      return 2;
+    }
+    opts.broker_addr = host + ":" + std::to_string(port);
+  } else {
+    const std::string local = local_primary_ipv4();
+    if (!local.empty()) {
+      opts.broker_addr = local + ":" + std::to_string(opts.signal_port);
+    }
+  }
+  if (opts.broker_addr.empty()) {
+    std::fprintf(stderr,
+                 "broker: cannot work out this host's address; pass --broker_addr <host:port> "
+                 "so peers know where to reach me\n");
+  } else {
+    std::printf("broker: peers reach this broker at %s\n", opts.broker_addr.c_str());
+    const std::string::size_type colon = opts.broker_addr.rfind(':');
+    const std::string host =
+        colon == std::string::npos ? opts.broker_addr : opts.broker_addr.substr(0, colon);
+    if (looks_private_ipv4(host)) {
+      std::printf("broker: that is a private address; behind a NAT mapping pass "
+                  "--broker_addr <public host:port>\n");
+    }
+    std::fflush(stdout);
+  }
 
   std::string validation_error;
   if (!validate_options(opts, &validation_error)) {
@@ -1060,6 +1185,7 @@ int main(int argc, char** argv) {
     mqtt_server = std::make_shared<mqtt::Server>();
     mqtt::Server::Options mqtt_options;
     mqtt_options.db_path = opts.turn_db;
+    mqtt_options.broker_addr = opts.broker_addr;
     std::string mqtt_error;
     g_mqtt_server = mqtt_server;
     if (!mqtt_server->start(mqtt_options, &mqtt_error)) {

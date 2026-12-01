@@ -413,16 +413,27 @@ def describe_error(code):
 
 def print_tunnel(data):
     session = data.get("session")
+    # The address the broker advertises (a2_broker --broker_addr); the older
+    # "broker" field says what the device's sidecar used. The client side must
+    # use the advertised one, or it cannot reach a broker behind a mapping.
+    broker_addr = data.get("broker_addr") or data.get("broker")
     if session:
         print("session : %s" % session)
     if data.get("broker"):
         print("broker  : %s" % data["broker"])
+    if data.get("broker_addr"):
+        print("broker_addr : %s" % data["broker_addr"])
     if data.get("expires_in"):
         print("expires : %ss" % data["expires_in"])
     if session:
         # The client side listens locally: every tunnel needs its own port,
-        # the default is 9931.
-        print("next    : a2_tunnel --role client --session %s --port 9931" % session)
+        # the default is 9931. --broker_addr is where THIS side reaches the
+        # broker (ip or name).
+        if broker_addr:
+            print("next    : a2_tunnel --role client --session %s --broker_addr %s --port 9931"
+                  % (session, broker_addr))
+        else:
+            print("next    : a2_tunnel --role client --session %s --port 9931" % session)
         print("          (every tunnel needs its own --port: 9931, 9932, ...)")
 
 

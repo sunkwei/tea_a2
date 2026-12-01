@@ -75,6 +75,7 @@
 
 using json = nlohmann::json;
 
+#include "net_nss.h"
 #include "tunnel_idle.h"
 #include "tunnel_net.h"
 #include "tunnel_paths.h"
@@ -248,15 +249,25 @@ std::string frame(unsigned char type, const std::string& payload) {
   return out;
 }
 
+/// "host:port" -> host, port. A bare host means port 80 (the --target case).
+///
+/// A port that is not a number keeps the caller's default instead of throwing:
+/// the sidecar is started by scripts and units, and a typo in an address should
+/// not abort the process with std::invalid_argument.
 void split_hostport(const std::string& s, std::string& host, uint16_t& port) {
-  size_t colon = s.rfind(':');
+  const size_t colon = s.rfind(':');
   if (colon == std::string::npos) {
     host = s;
     port = 80;
     return;
   }
   host = s.substr(0, colon);
-  port = static_cast<uint16_t>(std::stoi(s.substr(colon + 1)));
+  const std::string tail = s.substr(colon + 1);
+  if (tail.empty()) return;  // "host:" keeps the caller's port
+  char* end = nullptr;
+  const long value = std::strtol(tail.c_str(), &end, 10);
+  if (end == tail.c_str() || *end != '\0' || value < 1 || value > 65535) return;
+  port = static_cast<uint16_t>(value);
 }
 
 // ---- the signalling link to the broker -------------------------------------
@@ -587,6 +598,13 @@ int parse_bitrate(const std::string& text) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // A statically linked sidecar must pin the NSS "hosts" database before the
+  // first getaddrinfo(): resolving a name would otherwise abort (glibc
+  // dlopen()s the NSS modules named by /etc/nsswitch.conf). The broker
+  // address may be a name ("--broker_addr tunnel.example.com:8382").
+  if (!tea::configure_nss_for_static_build()) {
+    log_line("sidecar: cannot pin the NSS hosts database to 'files dns'\n");
+  }
   std::string role = "client";
   // The broker's address. It can come from three places, in this order:
   // the command line, the configuration file, and the built-in default. The
@@ -669,7 +687,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
           "a2_tunnel --role agent|client|desktop|control [--session <code>]\n"
           "          [--version]\n"
-          "          [--broker <host:port>] [--room <name>] [--token <secret>]\n"
+          "          [--broker <host:port>] [--broker_addr <host:port>]\n"
+          "          [--room <name>] [--token <secret>]\n"
           "          [--listen <host:port>] [--host <addr>] [--port <n>] [--target <host:port>]\n"
           "          [--stun <host:port>] [--turn <host:port> --turn-user u --turn-pass p]\n"
           "          [--turn-db <file>] [--ice-relay-only]\n"
@@ -766,7 +785,11 @@ int main(int argc, char** argv) {
       if (desktop_max_width <= desktop_max_height) {
         // keep the width, but the height is the limit now
       }
-    } else if (a == "--broker") {
+    } else if (a == "--broker" || a == "--broker_addr") {
+      // --broker_addr is the name a2_broker advertises (a2_broker
+      // --broker_addr); --broker is the older spelling of the same thing.
+      // The value may be a name: split_hostport keeps the host as it is and
+      // the connect path resolves it.
       std::string hp = next();
       split_hostport(hp, broker_host, broker_port);
     } else if (a == "--room") room = next();

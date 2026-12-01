@@ -186,11 +186,33 @@ sysctl net.core.rmem_default net.core.wmem_default
 | `--usage` | 关 | 打印中继的用量报表然后退出 |
 | `--usage-days <n>` | 15 | 明细保留几天（0 = 一直留） |
 | `--cert-name <name>` | a2-broker | 自签证书里的名字（可给多个） |
+| `--broker_addr <host:port>` | 本机默认路由地址:8382 | 告诉对端「用哪个地址找我」。IP 或域名都行；不写端口就用 `--signal-port`。见下一节 |
 | `--no-tls` | 关 | 信令走明文（只在内网用） |
 
 **写法**：`--flag value` 和 `--flag=value` 都行（`--max_peer_pair` 是 `--max-peer-pair`
 的别名）。**写错不会把 broker 搞崩**：它打印原因、退出码 2，
 不会变成 systemd 的崩溃循环。
+
+### broker 在内网、映射到公网
+
+`--broker_addr` 是 broker 对外的自我介绍：「对端请用这个地址找我」。它同时喂给三处：
+
+- `a2_tunnel` 的 `--broker_addr` / `--broker`（agent 侧与 client 侧都用它）；
+- `mqtt_cli.py` 打印的 `broker_addr` 与 `next` 行（`next` 里直接带 `--broker_addr <host:port>`）；
+- MQTT 唤醒命令（broker 盖进 `args.broker_addr`），设备照它起侧载——**压过设备自己的 `--tunnel-broker`**。
+
+不写时用**本机默认路由地址 + 信令端口**，公网直连的 VPS 这就够了。下面两种必须写：
+
+- broker 在**内网、映射到公网**（例如 `10.0.0.5:8382` 映射成 `tunnel.example.com:8382`）；
+- 对端要用**域名**访问。
+
+```bash
+a2_broker ... --broker_addr tunnel.example.com:8382
+```
+
+启动横幅会回显它；如果是私有地址（10/172.16-31/192.168/169.254/127），横幅会多一句提醒——那通常意味着你漏了公网映射。写错了不会悄悄跑：空主机、非数字端口、端口越界、IPv6 都在启动时拒绝，退出码 2。
+
+> ⚠️ 域名要能解析得动。静态编译的 `a2_tunnel` 会把自己钉在 glibc **内置**的 `files dns` 上（`src/net_nss.h`），这是静态链接下解析域名的唯一办法；不带这个 pin，静态 arm64 侧载拿域名去 `getaddrinfo` 会直接 abort（`dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`，rc=134）。
 
 ### 半断的链路：10 分钟没动静就放掉
 

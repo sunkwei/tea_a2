@@ -255,6 +255,11 @@ foreach(_bin a2_broker a2_tunnel)
       # fails to link.
       target_link_options(${_bin} PRIVATE -static -no-pie)
       target_compile_options(${_bin} PRIVATE -fno-pie)
+      # Tells net_nss.h to pin the "hosts" database to glibc's built-in
+      # "files dns": without it getaddrinfo() on a name aborts in a static
+      # binary (verified on aarch64/glibc 2.35: rc=134). a2_tunnel takes the
+      # broker address as a name (--broker_addr), so it needs this.
+      target_compile_definitions(${_bin} PRIVATE TEA_STATIC_LIBC=1)
     endif()
   endif()
 endforeach()

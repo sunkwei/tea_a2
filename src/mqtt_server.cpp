@@ -121,6 +121,44 @@ std::string device_of_topic(const std::string& topic) {
   return std::string();
 }
 
+/// The address the broker advertises to its peers (a2_broker --broker_addr).
+///
+/// It is stamped into the control messages the broker relays, so that the
+/// a2_tunnel a wake pulls up and the operator's local a2_tunnel both use the
+/// broker's declared address - a broker behind a NAT mapping describes its
+/// public address in one place instead of on every device.
+///
+/// The command carries it as args.broker_addr (the device's a2 hands it to the
+/// sidecar it spawns); the answer carries it as a top-level broker_addr (the
+/// operator's CLI prints it in the "next:" line). Anything that is not a JSON
+/// object, or a command that is not tunnel.start, is relayed untouched.
+std::string with_broker_addr(const std::string& topic, const std::string& payload,
+                             const std::string& broker_addr) {
+  if (broker_addr.empty()) return payload;
+  const std::string kControl = "mt_control/";
+  if (topic.compare(0, kControl.size(), kControl) != 0) return payload;
+  const bool is_cmd = topic.size() > 4 && topic.compare(topic.size() - 4, 4, "/cmd") == 0;
+  const bool is_resp = topic.size() > 5 && topic.compare(topic.size() - 5, 5, "/resp") == 0;
+  if (!is_cmd && !is_resp) return payload;
+  nlohmann::json request;
+  try {
+    request = nlohmann::json::parse(payload);
+  } catch (...) {
+    return payload;  // not JSON: an old or hand-made client, leave it alone
+  }
+  if (!request.is_object()) return payload;
+  if (is_cmd) {
+    if (request.value("action", std::string()) != "tunnel.start") return payload;
+    if (!request.contains("args") || !request["args"].is_object()) {
+      request["args"] = nlohmann::json::object();
+    }
+    request["args"]["broker_addr"] = broker_addr;
+  } else {
+    request["broker_addr"] = broker_addr;
+  }
+  return request.dump();
+}
+
 /// Did the read fail because the socket timed out?
 ///
 /// The session socket has a short recv timeout (the keepalive check runs on a
@@ -582,7 +620,10 @@ bool Server::Impl::handle(Session* session, const Packet& packet) {
       if (publish.topic == "mt_register/" + session->client_id) {
         update_device_info(session->client_id, session->user, publish.payload);
       }
-      broadcast(publish.topic, publish.payload, publish.retain);
+      // Tell the peers where this broker is: the wake command carries it to
+      // the device, the answer carries it back to the operator.
+      broadcast(publish.topic, with_broker_addr(publish.topic, publish.payload, options.broker_addr),
+                publish.retain);
       if (publish.qos == 1) return write_all(session, make_puback(publish.packet_id));
       return true;
     }

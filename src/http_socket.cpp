@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "log.h"
+#include "net_nss.h"
 #include "tls.h"
 #include "util.h"
 #include "version.h"
@@ -105,10 +106,6 @@ void set_nonblocking(tea_socket_t s, bool nonblocking) {
 #endif
 }
 
-#if defined(TEA_STATIC_LIBC) && defined(__GLIBC__)
-extern "C" int __nss_configure_lookup(const char* db, const char* configuration);
-#endif
-
 /// A statically linked glibc cannot load NSS modules safely: getaddrinfo
 /// dlopen()s libnss_resolve.so.2 / libnss_mdns*.so.2 from /etc/nsswitch.conf,
 /// and mixing a shared module into a static binary segfaults (verified with a
@@ -123,10 +120,9 @@ void configure_nss_for_static_build() {
 #if defined(TEA_STATIC_LIBC) && defined(__GLIBC__)
   static std::once_flag once;
   std::call_once(once, [] {
-    const int rc = __nss_configure_lookup("hosts", "files dns");
-    if (rc != 0) {
-      LOG_WARN("nss: cannot restrict the hosts database to 'files dns' (rc=", rc,
-               "); name resolution may crash in this statically linked build");
+    if (!tea::configure_nss_for_static_build()) {
+      LOG_WARN("nss: cannot restrict the hosts database to 'files dns'; "
+               "name resolution may crash in this statically linked build");
     } else {
       LOG_DEBUG("nss: hosts lookups restricted to 'files dns' (static build)");
     }

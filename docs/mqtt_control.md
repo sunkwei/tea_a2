@@ -289,10 +289,16 @@ state   : starting
 state   : ready
 session : 41b457649298c7ef027e6f6aa4567034
 broker  : 103.232.92.54:8382
+broker_addr : 103.232.92.54:8382
 expires : 120s
-next    : a2_tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --port 9931
+next    : a2_tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --broker_addr 103.232.92.54:8382 --port 9931
           (every tunnel needs its own --port: 9931, 9932, ...)
 ```
+
+`broker_addr` 是 broker 用 `--broker_addr` 声明的地址（不声明就是 broker 默认路由地址 + 信令端口）。
+broker 把它**盖进**两条消息：唤醒命令（`args.broker_addr`，设备照它起侧载，压过设备自己的
+`--tunnel-broker`）和 answer（顶层 `broker_addr`，CLI 打印在 `next` 行）。
+所以 broker 换了公网映射只改 broker 一处，设备和运维机都不用动。
 
 `status` 的输出：
 

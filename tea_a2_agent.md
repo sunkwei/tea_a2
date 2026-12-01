@@ -3882,3 +3882,27 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
 现在 **TLS 只保证「链路是加密的」，不保证「对面是谁」**。provider 的 API key
 从此不再有证书这一层保护 —— 在不可信的网络上跑 provider 时要自己掂量。
 真正的门在别处：provider 那边是 API key，隧道那条路是**房间令牌**（session 码）。
+
+## `--broker_addr`：broker 自己声明对端可达地址 + 静态侧载的域名解析（2026-12-01）
+
+- 需求：通过 a2_broker MQTT 拉起的 a2_tunnel 应该用 broker 声明的地址（broker 可能在内网、映射到公网）。
+- 链路：`a2_broker --broker_addr <host:port>`（默认本机默认路由 IPv4 + `--signal-port`，host 可域名）
+  → `mqtt_server` 中继时盖进 `mt_control/*/cmd`（`args.broker_addr`）与 `*/resp`（顶层 `broker_addr`）
+  → 设备 a2 用它 spawn 侧载（压过 `--tunnel-broker`；老 broker 不盖就沿用旧值）
+  → `mqtt_cli` 打印 `broker_addr` 并把 `--broker_addr <host:port>` 放进 `next` 行。
+  侧载的 `--broker_addr` 与 `--broker` 等价（新写法）。
+- **真坑：静态链接的域名解析**。`src/net_nss.h` 把 `__nss_configure_lookup("hosts","files dns")`
+  抽成共享函数，`http_socket.cpp` 与 `tunnel_sidecar.cpp` 共用；`tunnel/CMakeLists.txt` 现在也定义
+  `TEA_STATIC_LIBC=1`——以前**只有 tea_agent 有**，静态 `a2_tunnel` 一直是裸奔的。
+  设备实测（aarch64 / glibc 2.35）：给域名时旧二进制 rc=134
+  `dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`；带 pin 的 rc=1
+  `cannot reach the broker 127.0.0.1.nip.io:8382`（解析成功）。
+- **别试 glibc FAQ 的 `-lnss_files -lnss_dns -lresolv`**：glibc ≥2.34 已把这两个模块并进
+  `libc.so.6`，工具链里没有 `.a`（`ld: cannot find -lnss_files`）。pin 能用是因为
+  `_nss_files_gethostbyname4_r` / `_nss_dns_gethostbyname4_r` 就编在 `libc.a` 里，
+  pin 把查找钉到它们上、绕开 dlopen 型模块（设备的 nsswitch 里有 `mdns4_minimal`/`myhostname`）。
+- `split_hostport` 不再用裸 `std::stoi`：`--broker_addr host:` 这类输入以前会 `std::invalid_argument` abort。
+- 测试：新增 `tests/smoke_broker_addr.py`（12 项）；`mqtt_e2e.py` 加两项（answer 带 `broker_addr`、
+  侧载用了 broker 声明的地址）共 13 项；`smoke_tunnel.py` 23/23。四平台编译干净。
+  ⚠️ 测 broker 时记得给 `--max-peer-pair`（否则中继端口池太小直接退出），并**等
+  `signalling on tcp/N (TLS` 日志**再起侧载——用裸 TCP 探活会让 broker 的 TLS 握手失败。

@@ -325,6 +325,7 @@ a2_tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c
 | `--room <名>` | 无 | 房间名（一般不用管，用 --session 就够） |
 | `--token <密>` | 无 | 房间令牌（同上） |
 | `--broker <host:port>` | 见配置文件 | broker 的地址 |
+| `--broker_addr <host:port>` | 同 `--broker` | broker 的地址（`--broker` 的新写法，两者等价）。可以写域名：静态版会把 NSS 钉在 glibc 内置的 `files dns` 上，域名才解析得动 |
 | `--listen <host:port>` | 127.0.0.1:9931 | client 侧本地代理听在哪 |
 | `--host <addr>` | 无 | 同上，分开写（跟 a2 的 --host 一个意思） |
 | `--port <n>` | 9931 | 同上，分开写 |
