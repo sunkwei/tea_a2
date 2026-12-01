@@ -93,8 +93,8 @@ __nss_configure_lookup("hosts", "files dns");   // 仅静态构建
 这类机器的 `/etc/resolv.conf` 指向 `127.0.0.53` 这个 stub，域名照样由 systemd-resolved 解析，
 只是不经过它的 NSS 模块。musl 工具链没有 NSS 模块，无需这层处理。
 
-`tests/smoke_single_file.py` 把这条钉住了：它确认证书嵌在 ELF 里、`ldd` 无共享库依赖、
-把二进制单独拷到一个空目录也能启动并使用内嵌根证书，最后**用真实域名走一遍解析**——
+`tests/smoke_single_file.py` 把这条钉住了：它确认网页资源嵌在 ELF 里、`ldd` 无共享库依赖、
+把二进制单独拷到一个空目录也能启动（旁边不需要任何证书文件），最后**用真实域名走一遍解析**——
 回归时的表现是进程被 SIGSEGV 杀掉，而不是一个难查的线上问题。
 
 #### 单文件部署里没有什么
@@ -117,10 +117,10 @@ __nss_configure_lookup("hosts", "files dns");   // 仅静态构建
 
 ### TLS 与证书
 
-- Windows 默认走 WinHTTP，使用**系统证书库**，无需额外文件；拿不到状态行时自动回退内置 mbedTLS。
-  **内嵌的 `cacert.pem` 与 WinHTTP 无关**：它只被 mbedTLS 后端读取（见下面的覆盖顺序），
-  WinHTTP/schannel 永远用 Windows 的证书库。所以「Windows 上编译时要不要内嵌 CA」不影响
-  WinHTTP 的行为——两者是两套独立的信任链。
+- Windows 默认走 WinHTTP；拿不到状态行时自动回退内置 mbedTLS。
+  **两个后端都不验对端证书**：WinHTTP 原本用 Windows 的证书库，mbedTLS 原本用编译进
+  二进制的根证书包，现在两边都显式关掉了校验。所以 Windows 上不需要任何证书文件，
+  别的平台也不需要——二进制里不再有根证书包。
 
   少数 Windows 环境下 WinHTTP 会连不上（常见于 `WinHttpSendRequest failed (WinHTTP error
   12029)`：schannel 被策略禁用、系统代理只配在 Internet 选项里、或者域名只解析到 IPv6 而
@@ -133,14 +133,11 @@ __nss_configure_lookup("hosts", "files dns");   // 仅静态构建
     之后降为 DEBUG；
   - 两个后端都失败时，错误信息同时带上两边的原因，而不是只留 WinHTTP 那句；
   - `GET /api/health` 的 `http_socket_fallback` 会列出已经改用内置 TLS 的主机（没有则为空）。
-- 其它平台走内置 mbedTLS，根证书**编译进二进制**（`3rd/ca-bundle/cacert.pem` 由
-  `tools/embed_ca_bundle.cpp` 生成 `ca_bundle.cpp`），所以单文件部署不需要随附 PEM。
-  启动日志会写 `tls: CA bundle embedded in the binary (N bytes)`。
-- 覆盖顺序：内嵌证书 → 磁盘查找（**没有 `--ca-bundle` 这个开关了**：MQTT 不验证书，
-  https:// 用编译进二进制的那份根证书）
-  （同级 `ca-bundle/cacert.pem`、同级 `cacert.pem`、`../3rd/ca-bundle/cacert.pem`、
-  工作目录 `3rd/ca-bundle/cacert.pem`、`$TEA_AGENT_HOME/ca-bundle/cacert.pem`）。
-  最后这层只对「构建时没有 vendored 证书」的构建有意义。
+- 其它平台走内置 mbedTLS。**对端证书一律不验**：broker 的证书是自签的，provider
+  是公网 API，中间没有根证书库能说出什么有用的东西，所以 TLS 只保证「链路是加密的」，
+  不保证「对面是谁」。启动日志会写 `tls: peer certificates are not verified`。
+- 单文件部署因此**不需要随附任何 PEM**：没有 `--ca-bundle` 这个开关，磁盘上也没有
+  证书库要放。
 
 ---
 

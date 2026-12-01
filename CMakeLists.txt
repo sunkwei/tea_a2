@@ -232,14 +232,14 @@ if(TEA_HAVE_MBEDTLS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Build-time embedders: turn web/* and 3rd/ca-bundle/cacert.pem into C++
-# translation units so that the produced binary is fully self-contained.
+# Build-time embedder: turn web/* into a C++ translation unit so that the
+# produced binary is fully self-contained.
 # ---------------------------------------------------------------------------
-# Both embedders are *build-time* helpers: they must run on the build host, not
-# on the target. When cross-compiling (ARM embedded boards and the like),
-# building them with the target toolchain would produce binaries the host
-# cannot execute, so they are built as a nested project with the host toolchain
-# instead (tools/host_embed builds BOTH tea_embed_assets and tea_embed_ca_bundle).
+# The embedder is a *build-time* helper: it must run on the build host, not on
+# the target. When cross-compiling (ARM embedded boards and the like), building
+# it with the target toolchain would produce a binary the host cannot execute,
+# so it is built as a nested project with the host toolchain instead
+# (tools/host_embed builds tea_embed_assets).
 #
 # TEA_AGENT_USE_HOST_ASSET_TOOL defaults to CMAKE_CROSSCOMPILING; set it to ON
 # for a native build as well if you want to exercise that path.
@@ -288,68 +288,28 @@ if(TEA_AGENT_USE_HOST_ASSET_TOOL)
   endif()
   set(TEA_EMBED_EXE
       ${TEA_HOST_TOOLS_DIR}/bin/tea_embed_assets${TEA_HOST_EXE_SUFFIX})
-  set(TEA_CA_BUNDLE_EXE
-      ${TEA_HOST_TOOLS_DIR}/bin/tea_embed_ca_bundle${TEA_HOST_EXE_SUFFIX})
-  # One nested configure+build produces both helpers; listing both as outputs
-  # keeps the dependency on the generated ca_bundle.cpp honest.
   add_custom_command(
-    OUTPUT ${TEA_EMBED_EXE} ${TEA_CA_BUNDLE_EXE}
+    OUTPUT ${TEA_EMBED_EXE}
     COMMAND ${CMAKE_COMMAND}
             -S ${CMAKE_CURRENT_SOURCE_DIR}/tools/host_embed
             -B ${TEA_HOST_TOOLS_DIR}
             -DCMAKE_BUILD_TYPE=Release
     COMMAND ${CMAKE_COMMAND} --build ${TEA_HOST_TOOLS_DIR} --config Release
     DEPENDS tools/host_embed/CMakeLists.txt
-            tools/embed_assets.cpp tools/embed_ca_bundle.cpp
+            tools/embed_assets.cpp
     COMMENT "Building host embed tools"
     VERBATIM
   )
   add_custom_target(tea_embed_assets_host
-                    DEPENDS ${TEA_EMBED_EXE} ${TEA_CA_BUNDLE_EXE})
+                    DEPENDS ${TEA_EMBED_EXE})
   set(TEA_EMBED_DEP tea_embed_assets_host)
-  set(TEA_CA_BUNDLE_DEP tea_embed_assets_host)
 else()
   add_executable(tea_embed_assets tools/embed_assets.cpp)
   set_target_properties(tea_embed_assets PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
   set(TEA_EMBED_EXE $<TARGET_FILE:tea_embed_assets>)
   set(TEA_EMBED_DEP tea_embed_assets)
-  set(TEA_CA_BUNDLE_EXE $<TARGET_FILE:tea_embed_ca_bundle>)
-  set(TEA_CA_BUNDLE_DEP tea_embed_ca_bundle)
 endif()
-
-# ---------------------------------------------------------------------------
-# CA bundle embedder: compiles 3rd/ca-bundle/cacert.pem into the binary so a
-# single-file deployment has working https:// without a sidecar PEM.
-# ---------------------------------------------------------------------------
-# In the host-toolchain case (cross-compiling) tea_embed_ca_bundle already
-# exists as a host executable built above; only the native case defines it here.
-if(NOT TEA_AGENT_USE_HOST_ASSET_TOOL)
-  add_executable(tea_embed_ca_bundle tools/embed_ca_bundle.cpp)
-  set_target_properties(tea_embed_ca_bundle PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-endif()
-
-set(TEA_CA_BUNDLE_PEM ${TEA_3RD}/ca-bundle/cacert.pem)
-set(TEA_CA_BUNDLE_CPP ${TEA_GEN_DIR}/ca_bundle.cpp)
-# A missing PEM is not fatal: the generator emits an empty bundle and the
-# runtime falls back to a file. Keep the dependency list honest either way.
-if(EXISTS ${TEA_CA_BUNDLE_PEM})
-  set(TEA_CA_BUNDLE_DEPS ${TEA_CA_BUNDLE_PEM})
-else()
-  set(TEA_CA_BUNDLE_DEPS "")
-  message(STATUS "tea_agent: no ${TEA_CA_BUNDLE_PEM}; the binary will look for a PEM at runtime")
-endif()
-# The generator must be named by path, not by target: in the cross-compile case
-# it is a host executable that only exists as a file, and `COMMAND <target>`
-# would resolve to the (unrunnable) target-architecture binary.
-add_custom_command(
-  OUTPUT ${TEA_CA_BUNDLE_CPP}
-  COMMAND ${TEA_CA_BUNDLE_EXE} ${TEA_GEN_DIR} ${TEA_CA_BUNDLE_PEM}
-  DEPENDS ${TEA_CA_BUNDLE_DEP} ${TEA_CA_BUNDLE_DEPS}
-  COMMENT "Embedding the CA bundle into ca_bundle.cpp"
-  VERBATIM
-)
 
 set(TEA_WEB_ASSETS_CPP ${TEA_GEN_DIR}/web_assets.cpp)
 add_custom_command(
@@ -506,7 +466,6 @@ set(TEA_SOURCES
   src/shell.cpp
   src/version.cpp
   ${TEA_WEB_ASSETS_CPP}
-  ${TEA_CA_BUNDLE_CPP}
 )
 
 if(WIN32)
@@ -545,8 +504,8 @@ endif()
 # compiler resolve system headers such as <process.h> (pulled in by <thread>)
 # to our own src/process.h. All intra-project includes are quoted and resolve
 # relative to the including file, which is exactly what we want.
-# src/ is needed by the generated translation units (ca_bundle.cpp includes
-# ca_bundle.h); the hand-written sources find their headers next to themselves.
+# src/ is needed by the generated translation units (web_assets.cpp includes
+# web_assets.h); the hand-written sources find their headers next to themselves.
 target_include_directories(tea_agent PRIVATE ${TEA_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tea_agent PRIVATE tea_3rd)
 
@@ -734,7 +693,7 @@ endif()
 # rename anything. On POSIX the whole step is a no-op: a running image can be
 # overwritten there.
 if(WIN32)
-  foreach(_tea_exe_target tea_agent tea_embed_assets tea_embed_ca_bundle)
+  foreach(_tea_exe_target tea_agent tea_embed_assets)
     if(TARGET ${_tea_exe_target})
       add_custom_command(TARGET ${_tea_exe_target} PRE_LINK
         COMMAND ${CMAKE_COMMAND}
@@ -772,15 +731,5 @@ add_custom_target(tea_build_info ALL
   COMMENT "build info next to the binary"
   VERBATIM
 )
-
-# Ship the CA bundle next to the binary so the mbedTLS backend works without
-# any further configuration.
-if(EXISTS ${TEA_3RD}/ca-bundle/cacert.pem)
-  add_custom_command(TARGET tea_agent POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/bin/ca-bundle
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${TEA_3RD}/ca-bundle/cacert.pem ${CMAKE_BINARY_DIR}/bin/ca-bundle/cacert.pem
-  )
-endif()
 
 message(STATUS "tea_agent ${PROJECT_VERSION} (from src/version.cpp): compiler=${CMAKE_CXX_COMPILER_ID} std=${CMAKE_CXX_STANDARD}")

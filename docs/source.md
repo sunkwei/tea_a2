@@ -48,7 +48,7 @@ provider.example.yaml        provider.yaml 的模板（模型提供方、search/
 tea_agent.example.yaml         tea_agent.yaml 的模板（设置：输出上限、超时、压缩、peers…）
 mcp.yaml.example            mcp.yaml 的模板（MCP 服务器：程序、参数、环境变量）
 docs/                       文档：构建、部署、接口、工具、配置、队列、源码、测试
-tools/                      embed_assets.cpp、embed_ca_bundle.cpp、host_embed/（宿主工具子项目）、mock_*.mjs、
+tools/                      embed_assets.cpp、host_embed/（宿主工具子项目）、mock_*.mjs、
                             merge_work_area.py（把一份 .tea_agent_run 合并进另一份）、
                             workspace_bundle.py（把工作区打成 zip / 从 zip 还原；与服务端同一个格式）
 tests/mock_mcp_server.py    一个假的 MCP 服务器（stdio 上的 JSON-RPC），用来测 MCP 客户端
@@ -127,7 +127,6 @@ commit=678cd2c1f014        # 工作区有未提交改动时是 <hash>-dirty
 | `3rd/yaml-cpp/` | 0.8.0 | YAML 解析 | MIT |
 | `3rd/mbedtls/` | 2.28.9 LTS | TLS 客户端（跨平台） | Apache-2.0 / GPL-2.0（见 `3rd/mbedtls/LICENSE`） |
 | `3rd/miniz/` | 3.1.2 | deflate + ZIP 打包（工作区归档下载） | MIT |
-| `3rd/ca-bundle/` | curl CA | 根证书 | MPL-2.0 |
 
 各目录下的 `UPSTREAM_VERSION.txt` 记录上游版本（不叫 `VERSION`：Windows 文件名不区分大小写，
 会遮蔽标准头 `<version>`），并记下上游 URL 与 sha256。yaml-cpp 0.8.0 依赖 `<string>` 间接引入

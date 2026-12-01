@@ -114,6 +114,20 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
     return res;
   }
 
+  // The peer's certificate is not checked: the connection is encrypted, but
+  // the other end is not authenticated. WinHTTP checks the certificate against
+  // the Windows certificate store by default, so the checks have to be turned
+  // off explicitly - otherwise this path would still verify while the bundled
+  // TLS backend does not.
+  {
+    DWORD security_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+                           SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                           SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+                           SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+    WinHttpSetOption(request.get(), WINHTTP_OPTION_SECURITY_FLAGS, &security_flags,
+                     sizeof(security_flags));
+  }
+
   // Do not let WinHTTP negotiate gzip/deflate: we do not decompress. WinHTTP
   // leaves compression off by default, so this is a belt-and-braces extra that
   // is only available with the newer SDK headers.

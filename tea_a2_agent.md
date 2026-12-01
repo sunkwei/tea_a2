@@ -3800,3 +3800,85 @@ SSE 的空注释行都不算。（a2 自己的 SSE 不发 keepalive，所以「�
 broker 说得出原因、**8 个握手同时来都成功**（DRBG 那条）、结束 broker 仍健康。
 写完先在旧代码上跑一遍确认它**真的红**（`git checkout 9248754^ -- src/tunnel_conn.h
 src/tunnel_broker.cpp` + 重编 → 2 项红），再把新代码放回去。
+
+## 不再校验对端证书（2026-12-01）
+
+用户拍板：「不需要验证 provider 的证书」，随后要求「删除 a2 / a2_tunnel / a2_broker 的 `--ca` 相关参数」。
+这一版把整件事做完了。
+
+### 为什么之前 a2 还在验
+
+我上一轮评估时的结论是「broker/MQTT/tunnel 三条路都不验证书，只有 a2→provider 的 HTTPS 仍验，
+所以 ca-bundle 机制在 a2 上不能删」。那个结论本身没错（当时确实在验），
+但**前提被推翻了** —— 用户要的是不验。于是机制没有「保留」的价值，
+整套为校验而存在的东西都得跟着走：内嵌的根证书包（188900 字节）、构建期的打包器、
+磁盘上找 PEM 的回退逻辑、两个开关。
+
+### 两条 TLS 路径，最容易漏的是第二条
+
+| 路径 | 平台 | 原来 |
+| --- | --- | --- |
+| mbedTLS | Linux / macOS / Android / Windows 回退 | 加载内嵌根证书，`VERIFY_REQUIRED` |
+| **WinHTTP** | **Windows 默认走它** | **拿系统证书库验签** |
+
+只改 mbedTLS 的话，Windows 上 provider 请求**仍然在校验**（而且校验的是系统证书库，
+不是内嵌那份）—— 平台之间行为不一致，且用户要的「不验」在 Windows 上根本没生效。
+必须显式告诉 WinHTTP 别查：
+
+```cpp
+DWORD security_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+                       SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                       SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+                       SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+WinHttpSetOption(request.get(), WINHTTP_OPTION_SECURITY_FLAGS, &security_flags,
+                 sizeof(security_flags));
+```
+
+MinGW 的 `winhttp.h` 有这四个常量，**没有** `SECURITY_FLAG_IGNORE_REVOCATION`（别写）。
+mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostname()` 仍然调用 ——
+它是发 SNI 的，很多服务器按 SNI 挑证书。
+
+### 一个容易犯的错：删掉 flag 之前先看参数解析器
+
+`a2` 的 `kBooleanFlags` 名单决定某个 flag **吃不吃下一个参数**：
+名单里的当布尔开关（不吃），名单外的当「`--flag value`」（吃）。
+`--insecure` 虽然已经没有任何作用，但把它从名单里删掉，
+老命令行 `--insecure --port 8383` 就会**把 `--port` 吞掉**。
+
+所以：`--insecure` 从 usage 和逻辑里删掉，**但留在 `kBooleanFlags` 名单里**（加注释说明为什么）。
+这跟「删掉 `--ca-bundle`」是矛盾的，但两个二进制的处境本来就不一样：
+`a2` 对未知的 `--flag` 静默忽略，`a2_tunnel` 遇未知参数直接 usage() 退出码 2。
+
+### 删掉的东西
+
+`3rd/ca-bundle/`（根证书 + UPSTREAM_VERSION.txt）、`src/ca_bundle.h`、`tools/embed_ca_bundle.cpp`
+（连带 CMake 里那套 embedder 与 `tools/host_embed/` 子项目里的第二个工具）、
+`TlsOptions`（`ca_bundle`/`ca_pem`/`verify_peer` 三个字段）、`http_set_tls_config`/`http_tls_config`、
+`main.cpp` 的 `find_ca_bundle()`、三个二进制上的 `--ca-bundle`/`--insecure`。
+
+顺带：**每个二进制瘦了约 190KB**（内嵌的根证书没有了）。
+
+### 验证：行为要翻转，不只是「编译过」
+
+光编译过不算数 —— 要看到行为真的反过来了。自签证书的 provider：
+改动前报 `X509 - Certificate verification failed`，改动后正常接受，
+日志一行 `tls: peer certificates are not verified`。
+
+⚠️ 那个自签 HTTPS 服务器**必须 `setsid` 起**，否则随 shell 退出 →
+报的是 Connection refused，会被误判成「没校验」（这个坑我上一轮就踩过一次）。
+
+### 顺带修好的 e2e 脚本
+
+`.tea_agent_run/scripts/mqtt_e2e.py` 稳定红 2 项。**用 `git stash` 回到基线跑同一个脚本对比**，
+证明红的是同样两项 —— 与本次改动无关，是脚本落后于 broker 的 zone 分组（`aa70e0f`）
+与多隧道的 session 要求（1.9.2）：设备要带 `--mqtt_oper_name`，
+`tunnel.stop` 必须带 `args.session`。补上后 11 项全绿。
+
+**教训**：判断回归红项是不是自己的锅，**要在旧代码上跑一遍对比**，别只推理。
+（又一次印证 2026-10-28 立的那条规矩。）
+
+### 一句要说清的话
+
+现在 **TLS 只保证「链路是加密的」，不保证「对面是谁」**。provider 的 API key
+从此不再有证书这一层保护 —— 在不可信的网络上跑 provider 时要自己掂量。
+真正的门在别处：provider 那边是 API key，隧道那条路是**房间令牌**（session 码）。

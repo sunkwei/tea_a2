@@ -9,7 +9,6 @@ development packages. That is what makes "one file, drop it on a device" real.
 | `cpp-httplib` | HTTP server/client | single header | MIT |
 | `yaml-cpp` | YAML config | 0.8.0 | MIT |
 | `miniz` | zlib replacement (Web UI assets) | 3.0.2 | MIT |
-| `ca-bundle` | root certificates | Mozilla CA list | MPL-2.0 |
 | `mbedtls` | TLS/DTLS, for the agent **and** the tunnel | 3.5.2 | Apache-2.0 OR GPL-2.0 |
 | `libdatachannel` | WebRTC data channel (the tunnel) | 0.22.0 | MPL-2.0 |
 

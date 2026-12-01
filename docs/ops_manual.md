@@ -568,7 +568,6 @@ tea_a2 --mqtt 203.0.113.10:8382 --mqtt_user u --mqtt_pass p \
 | `--provider <name>` | 配置里的第一个 | 这一轮用哪个 provider |
 | `--model <name>` | 该 provider 的第一个 | 用哪个模型 |
 | `--http-engine <name>` | `auto` | `auto` / `socket` / `winhttp` |
-| `--insecure` | 关 | 不校验 TLS（**只用于测试**） |
 
 #### 3.2.4 MQTT 控制通道参数
 
@@ -1169,8 +1168,9 @@ pin=<broker 启动时打印的 sha256 指纹，可选>
 #### 4.5.2 证书与指纹
 
 - broker 的证书是**自签**的，客户端**不验证书链**；
-- MQTT 通道**没有** `--ca-bundle` 了：broker 的证书本来就不验，命令行里也没这个开关；
-  sidecar（`a2_tunnel`）那边还留着，同样没用；
+- **哪条通道都不验证书**：broker 的证书是自签的，provider 是公网 API，
+  两个后端都不验对端证书，命令行里没有 `--ca-bundle`、也没有 `--insecure`
+  （TLS 只保证链路是加密的，不保证对面是谁）；
 - `--tls-pin <sha256>` 只**看**不拦：对不上会提示，但继续用；
 - **真正的门是房间令牌**（session 码），不是证书。
 
@@ -1224,7 +1224,6 @@ broker 侧也要 `--no-tls`。**公网 broker 绝不能这样跑**：房间令�
 | `--turn-db <file>` | 当前目录 `a2_broker.db` | 账号簿 |
 | `--ice-relay-only` | 关 | 只走中继 |
 | `--tls` / `--no-tls` | 开 | 信令是否 TLS |
-| `--ca-bundle <pem>` | 无 | 对 broker 无效（兼容旧命令行） |
 | `--tls-pin <sha256>` | 无 | broker 证书指纹，只看不拦 |
 | `--wait-timeout <秒>` | 300 | agent 等对端的时限，0=永远 |
 | `--viewer-port <n>` | 9932 | control 侧浏览器端口 |

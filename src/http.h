@@ -16,8 +16,6 @@
 #include <string>
 #include <vector>
 
-#include "tls.h"
-
 namespace tea {
 
 struct HttpHeader {
@@ -80,10 +78,6 @@ std::string http_available_engines();
 /// backend took over after WinHTTP failed at the connection level. Empty on
 /// non-Windows builds and when WinHTTP works.
 std::vector<std::string> http_socket_fallback_hosts();
-
-/// TLS settings used by the socket backend for https:// URLs.
-void http_set_tls_config(const TlsOptions& config);
-TlsOptions http_tls_config();
 
 HttpResponse http_perform(const HttpRequest& req, const HttpChunkCallback& on_chunk = nullptr);
 

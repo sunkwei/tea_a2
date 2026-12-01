@@ -384,7 +384,7 @@ HttpResponse perform_once(const HttpRequest& req, const HttpChunkCallback& on_ch
       return res;
     }
     std::string tls_err;
-    conn.tls = tls_wrap_socket(static_cast<std::intptr_t>(conn.fd), http_tls_config(), &tls_err);
+    conn.tls = tls_wrap_socket(static_cast<std::intptr_t>(conn.fd), &tls_err);
     if (!conn.tls) {
       res.error = tls_err;
       return res;

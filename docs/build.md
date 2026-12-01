@@ -51,7 +51,7 @@ Freeing tea_agent.exe for relinking
 - 链接失败也不会丢东西：旧二进制以 `.prev-*` 留在原目录，可以直接改名回去；
 - 只在**真的要链接**时才动作（`PRE_LINK`），空构建不会产生任何改名；
 - POSIX 上整个步骤直接 return（Linux/macOS 允许覆盖运行中的镜像）；
-- 三个产物都覆盖到了：`tea_agent`、`tea_embed_assets`、`tea_embed_ca_bundle`。
+- 两个产物都覆盖到了：`tea_agent`、`tea_embed_assets`。
 
 回归测试：`pwsh -File tests/relink-while-running.ps1 -Exe build-gcc\bin\tea_agent.exe`
 （会真的起一个隐藏实例、构建一次、验证新二进制就位且旧实例仍在服务，再验证 leftovers 清理；
@@ -222,9 +222,8 @@ CMakeLists.txt 在 configure 阶段就会拦下两种「看起来像交叉、其
 
 #### 构建期工具必须用宿主编译器
 
-`tools/embed_assets.cpp`（`web/` → C++ 源）与 `tools/embed_ca_bundle.cpp`
-（`cacert.pem` → C++ 源）是在**构建机**上运行的：用目标编译器编出来的程序，宿主机根本跑不了。
-交叉编译时它们由 `tools/host_embed/` 子项目用宿主编译器单独构建，
+`tools/embed_assets.cpp`（`web/` → C++ 源）是在**构建机**上运行的：用目标编译器编出来的
+程序，宿主机根本跑不了。交叉编译时它由 `tools/host_embed/` 子项目用宿主编译器单独构建，
 `TEA_AGENT_USE_HOST_ASSET_TOOL` 默认为 `CMAKE_CROSSCOMPILING`（本机构建也可以
 `-DTEA_AGENT_USE_HOST_ASSET_TOOL=ON` 来验证这条路径）。相关的两个细节：
 
@@ -244,8 +243,6 @@ file build-arm64/bin/tea_agent       # ELF 64-bit LSB executable, ARM aarch64, v
                                      #   statically linked, for GNU/Linux 3.7.0
 readelf -d build-arm64/bin/tea_agent | head -1
                                      # There is no dynamic section in this file.   ← 默认全静态
-grep -c "BEGIN CERTIFICATE" build-arm64/generated/ca_bundle.cpp
-                                     # 121  ← CA 真的内嵌进构建产物了
 ```
 
 `file` 说明架构对了，`readelf -d` 说明不依赖目标机的 glibc（用 `-DTEA_AGENT_STATIC_LIBC=OFF`

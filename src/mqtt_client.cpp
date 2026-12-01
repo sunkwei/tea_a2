@@ -373,13 +373,11 @@ struct MqttClient::Impl {
     }
     set_send_timeout(fd, 3000);
 
-    TlsOptions options;
     // The broker's certificate is self-signed (its address is in the CN), so
     // there is no chain to walk: the connection is encrypted, not verified. The
     // password is the gate - the same rule the operator CLI follows.
-    options.verify_peer = false;
     std::unique_ptr<TlsStream> stream =
-        tls_wrap_socket(static_cast<std::intptr_t>(fd), options, &err);
+        tls_wrap_socket(static_cast<std::intptr_t>(fd), &err);
     if (!stream) {
       close_mqtt_socket(fd);
       set_error(err);

@@ -103,15 +103,6 @@ std::string token_file_path() {
   return tea_tunnel::tunnel_dir() + "/token";
 }
 
-/// The conventional CA bundle: the same file the a2 trusts (it holds the
-/// public roots plus the self-signed certificate of the broker).
-std::string default_ca_bundle() {
-  std::string path = tea_tunnel::agent_home();
-  if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
-  path += ".tea_agent/ca-bundle/cacert.pem";
-  return path;
-}
-
 /// The file that says where the broker is.
 ///
 /// The address of the broker can change (a machine is replaced, an IP moves).
@@ -309,12 +300,11 @@ class Link {
   /// The CA bundle is not used for the broker either - a public root store
   /// cannot contain a certificate that the broker signed itself. It is only
   /// kept so that an old command line does not fail.
-  bool connect_tls(tea_socket_t fd, const std::string& host, const std::string& ca_file,
-                    const std::string& pin, std::string* err) {
+  bool connect_tls(tea_socket_t fd, const std::string& host, const std::string& pin,
+                    std::string* err) {
     mbedtls_ssl_init(&ssl_);
     mbedtls_ssl_config_init(&conf_);
     mbedtls_x509_crt_init(&ca_);
-    (void)ca_file;
     mbedtls_ssl_config_defaults(&conf_, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                 MBEDTLS_SSL_PRESET_DEFAULT);
     // mbedTLS 3.x has no implicit RNG: the entropy source and the DRBG have
@@ -423,7 +413,7 @@ class Signal {
  public:
   bool connect_to(const std::string& host, uint16_t port, const std::string& room,
                    const std::string& token, const std::string& role, bool use_tls,
-                   const std::string& ca_file, const std::string& pin, bool registering) {
+                   const std::string& pin, bool registering) {
     tea_net_init();
     tea_socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd == kTeaInvalidSocket) return false;
@@ -453,7 +443,7 @@ class Signal {
     }
     if (use_tls) {
       std::string err;
-      if (!link_.connect_tls(fd, host, ca_file, pin, &err)) {
+      if (!link_.connect_tls(fd, host, pin, &err)) {
         log_line("sidecar: %s\n", err.c_str());
         tea_net_close(fd);
         return false;
@@ -633,7 +623,6 @@ int main(int argc, char** argv) {
   std::string turn_db = tea_tunnel::turn_db_path();
   bool turn_user_given = false;
   bool turn_pass_given = false;
-  std::string ca_file;
   // The fingerprint of the broker's certificate. When it is set, the
   // certificate is checked against it - the address of the broker may
   // change, the certificate stays the same.
@@ -684,7 +673,7 @@ int main(int argc, char** argv) {
           "          [--listen <host:port>] [--host <addr>] [--port <n>] [--target <host:port>]\n"
           "          [--stun <host:port>] [--turn <host:port> --turn-user u --turn-pass p]\n"
           "          [--turn-db <file>] [--ice-relay-only]\n"
-          "          [--tls|--no-tls] [--ca-bundle <pem>] [--tls-pin <sha256>]\n"
+          "          [--tls|--no-tls] [--tls-pin <sha256>]\n"
           "\n"
           "  --session <code>  the one string that travels between the two sides\n"
           "                   (the room name and the token are derived from it)\n"
@@ -700,9 +689,6 @@ int main(int argc, char** argv) {
           "                   only watched: if the broker presents another one,\n"
           "                   the sidecar says so and carries on (the room token\n"
           "                   is what gates the room).\n"
-          "  --ca-bundle <pem> not used for the broker: its certificate is\n"
-          "                   self-signed, so no root store can check it. The\n"
-          "                   option is kept so old command lines still work.\n"
           "  --wait-timeout    how long the agent side waits for the peer before giving\n"
           "                   up (default 300 seconds; 0 = wait forever)\n"
           "  --idle-timeout    how long the tunnel may carry no data before this side\n"
@@ -808,7 +794,6 @@ int main(int argc, char** argv) {
     } else if (a == "--turn-user") { turn_user = next(); turn_user_given = true; }
     else if (a == "--turn-pass") { turn_pass = next(); turn_pass_given = true; }
     else if (a == "--turn-db") turn_db = next();
-    else if (a == "--ca-bundle") ca_file = next();
     else if (a == "--tls-pin") tls_pin = next();
     else if (a == "--ice-relay-only") relay_only = true;
     else if (a == "--wait-timeout") wait_timeout = std::atoi(next().c_str());
@@ -1597,7 +1582,7 @@ int main(int argc, char** argv) {
         continue;
       }
       log_line("sidecar: the signalling link is down, reconnecting...\n");
-      if (signal.connect_to(broker_host, broker_port, room, token, role, use_tls, ca_file,
+      if (signal.connect_to(broker_host, broker_port, room, token, role, use_tls,
                             tls_pin, is_agent)) {
         backoff = 2;
         log_line("sidecar: reconnected to the broker\n");
@@ -1699,7 +1684,7 @@ int main(int argc, char** argv) {
   // The peer connection is built **after** the signalling link is up: the
   // offer is produced the moment the channel is created, and an offer
   // produced before the link exists is a message nobody receives.
-  if (!signal.connect_to(broker_host, broker_port, room, token, role, use_tls, ca_file, tls_pin,
+  if (!signal.connect_to(broker_host, broker_port, room, token, role, use_tls, tls_pin,
                          is_agent))
     return 1;
   setup_pc();

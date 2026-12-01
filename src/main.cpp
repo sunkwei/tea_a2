@@ -12,13 +12,11 @@
 #include <vector>
 
 #include "agent.h"
-#include "ca_bundle.h"
 #include "config.h"
 #include "http.h"
 #include "log.h"
 #include "output_filter.h"
 #include "server.h"
-#include "tls.h"
 #include "mcp.h"
 #include "mqtt_client.h"
 #include "tools.h"
@@ -231,6 +229,10 @@ struct Args {
   }
 };
 
+// "insecure" is not read anywhere any more (the peer certificate is never
+// verified), but it stays on this list: a flag that is not listed here makes
+// the parser swallow the next argument as its value, and an old command line
+// that still passes --insecure would lose that argument.
 const char* kBooleanFlags[] = {"help", "version", "selftest", "open", "no-console", "quiet",
                                "allow-outside-workspace", "no-color", "insecure",
                                "gc", "gc-dry-run", "takeover", "no-reload-on-rebuild"};
@@ -271,7 +273,6 @@ void print_usage() {
                   "  --provider <name>          provider to use\n"
                   "  --model <name>             model to use\n"
                   "  --http-engine <name>       auto | socket | winhttp\n"
-                  "  --insecure                 do not verify TLS certificates (testing only)\n"
                   "\n"
                   "MQTT control channel (opt-in; docs/mqtt_control.md)\n"
                   "  --mqtt <host:port>         register with an a2_broker and accept\n"
@@ -357,25 +358,6 @@ int drain_seconds_from_env() {
     return 600;
   }
   return static_cast<int>(parsed);
-}
-
-/// Look for a CA bundle file next to the binary, in the repository, or in the
-/// agent home directory. Only consulted when the build embedded no bundle (or
-/// when an operator wants to override the embedded one with --ca-bundle).
-std::string find_ca_bundle(const std::string& tea_home) {
-  std::vector<std::string> candidates;
-  const std::string exe_dir = executable_dir();
-  if (!exe_dir.empty()) {
-    candidates.push_back(path_join(path_join(exe_dir, "ca-bundle"), "cacert.pem"));
-    candidates.push_back(path_join(exe_dir, "cacert.pem"));
-    candidates.push_back(path_join(path_join(exe_dir, ".."), "3rd/ca-bundle/cacert.pem"));
-  }
-  candidates.push_back("3rd/ca-bundle/cacert.pem");
-  candidates.push_back(path_join(path_join(tea_home, "ca-bundle"), "cacert.pem"));
-  for (std::size_t i = 0; i < candidates.size(); ++i) {
-    if (path_is_file(candidates[i])) return path_absolute(candidates[i]);
-  }
-  return std::string();
 }
 
 }  // namespace
@@ -492,32 +474,11 @@ int tea_agent_main(int argc, char** argv) {
   LOG_INFO("http engines available: ", http_available_engines());
 
   // ---- TLS ---------------------------------------------------------------
-  TlsOptions tls;
-  tls.verify_peer = !args.has("insecure");
-  // Root resolution: the bundle embedded at build time first, a PEM found on
-  // disk as the fallback. The embedded one is the default so that copying a
-  // single binary to a device is enough for https:// to work; the file search
-  // remains for builds without a vendored bundle. There is no flag for it any
-  // more: --insecure is the only knob (no verification at all).
-  const char* pem = embedded_ca_bundle_pem();
-  if (pem != nullptr && embedded_ca_bundle_size() > 0) {
-    tls.ca_pem.assign(pem, embedded_ca_bundle_size());
-  } else {
-    tls.ca_bundle = find_ca_bundle(tea_home);
-  }
-  if (!tls.ca_bundle.empty()) tls.ca_bundle = path_absolute(tls.ca_bundle);
-  http_set_tls_config(tls);
-  if (!tls.verify_peer) {
-    LOG_WARN("tls: certificate verification is DISABLED (--insecure)");
-  } else if (!tls.ca_bundle.empty()) {
-    LOG_INFO("tls: CA bundle ", tls.ca_bundle);
-  } else if (!tls.ca_pem.empty()) {
-    LOG_INFO("tls: CA bundle embedded in the binary (", tls.ca_pem.size(), " bytes)");
-  } else {
-    LOG_WARN(
-        "tls: no CA bundle found; https:// through the bundled TLS backend will fail "
-        "(use --insecure to skip the check)");
-  }
+  // The peer's certificate is not verified on any connection: the broker's
+  // certificate is self-signed and the providers are reached over whatever
+  // network the machine sits on. The sessions are encrypted; the other end is
+  // not authenticated.
+  LOG_INFO("tls: peer certificates are not verified");
 
   // ---- configuration -----------------------------------------------------
   AppConfig config;

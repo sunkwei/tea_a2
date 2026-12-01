@@ -24,7 +24,6 @@ Copyright (c) 2026 sunkwei
 | libdatachannel | MPL-2.0 | 是（MPL-2.0 与 GPLv3 兼容；MPL 那几个文件本身仍是 MPL） |
 | miniz | MIT / zlib | 是 |
 | sqlite3 | 公有领域 | 是 |
-| CA 证书包（`3rd/ca-bundle/cacert.pem`） | MPL-2.0 | 是（数据，附带即可） |
 
 分发二进制时注意：
 

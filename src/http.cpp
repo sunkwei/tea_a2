@@ -18,9 +18,6 @@ namespace {
 
 std::atomic<int> g_engine{0};  // 0 = auto, 1 = socket/tls, 2 = winhttp
 
-std::mutex g_tls_mu;
-TlsOptions g_tls_config;
-
 /// Hosts for which WinHTTP already failed at the connection level while the
 /// bundled TLS stack worked. Remembering that turns a permanently broken
 /// schannel setup (or an IPv6-only resolution WinHTTP cannot handle) into one
@@ -166,16 +163,6 @@ std::string http_available_engines() {
   out += ",winhttp";
 #endif
   return out;
-}
-
-void http_set_tls_config(const TlsOptions& config) {
-  std::lock_guard<std::mutex> lock(g_tls_mu);
-  g_tls_config = config;
-}
-
-TlsOptions http_tls_config() {
-  std::lock_guard<std::mutex> lock(g_tls_mu);
-  return g_tls_config;
 }
 
 HttpResponse http_perform(const HttpRequest& req, const HttpChunkCallback& on_chunk) {

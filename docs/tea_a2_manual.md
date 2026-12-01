@@ -68,7 +68,6 @@ HTTP 引擎、可用工具、工作区列表。地址那行就是要打开的。
 | `--provider <name>` | 这一轮用哪个 provider | 配置文件里的第一个 |
 | `--model <name>` | 用哪个模型 | 该 provider 的第一个模型 |
 | `--http-engine <name>` | `auto` / `socket` / `winhttp` | `auto` |
-| `--insecure` | 不校验 TLS 证书（**只用于测试**） | 校验 |
 
 **MQTT 控制通道**（可选；详见 [mqtt_control.md](mqtt_control.md)）
 

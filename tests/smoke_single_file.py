@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Checks the single-file deployment story: embedded CA roots and a static binary.
+"""Checks the single-file deployment story: a static binary and no sidecar files.
 
-Two things make "copy one file to the device" work, and both are easy to break:
-
-  1. the trusted roots are compiled into the ELF, so https:// works with no
-     sidecar PEM next to the binary;
-  2. the binary does not depend on the build host's glibc version.
+One thing makes "copy one file to the device" work, and it is easy to break:
+the binary does not depend on the build host's glibc version. It also must not
+need anything next to it: the web UI is compiled into the ELF, and there is no
+certificate store to put there any more (the peer's certificate is not
+verified).
 
 Point 2 has a trap that is not obvious from `file`: a statically linked glibc
 cannot dlopen NSS modules, and on hosts whose /etc/nsswitch.conf lists
@@ -18,7 +18,7 @@ Usage: python3 tests/smoke_single_file.py [path-to-tea_agent-binary]
 
 Set TEA_EXPECT_STATIC=0 when checking a deliberately dynamic build
 (-DTEA_AGENT_STATIC_LIBC=OFF): the static assertions and the NSS crash check
-are then skipped, and only the embedded-CA-bundle part is verified.
+are then skipped, and only the self-contained part is verified.
 """
 
 import http.client
@@ -34,7 +34,9 @@ import tempfile
 import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PEM_MARKER = b"-----BEGIN CERTIFICATE-----"
+# A marker from the embedded web UI: it proves the assets are compiled into
+# the binary, which is what makes the single-file deployment work.
+WEB_MARKER = b"<!DOCTYPE html>"
 
 
 def free_port():
@@ -88,14 +90,11 @@ providers:
         )
 
     try:
-        # ---- 1) the CA bundle is inside the binary ------------------------
+        # ---- 1) the web UI is inside the binary ----------------------------
         with open(binary, "rb") as f:
             blob = f.read()
-        pem_count = blob.count(PEM_MARKER)
-        if pem_count < 50:
-            failures.append(
-                "1: expected the CA bundle inside the ELF, found %d certificate markers" % pem_count
-            )
+        if WEB_MARKER not in blob:
+            failures.append("1: expected the web UI inside the binary")
 
         # ---- 2) the binary is static (ELF) --------------------------------
         expect_static = os.environ.get("TEA_EXPECT_STATIC", "1") != "0"
@@ -125,7 +124,7 @@ providers:
             if listed:
                 failures.append("2: ldd still resolves shared libraries: %s" % listed[:3])
 
-        # ---- 3) it runs without a PEM next to it --------------------------
+        # ---- 3) it runs with nothing next to it --------------------------
         # The binary directory is copied alone into an empty directory: no
         # ca-bundle/, no cacert.pem, nothing to fall back to.
         solo = os.path.join(tmp, "solo")
@@ -144,8 +143,8 @@ providers:
                 failures.append("3: the binary copied on its own did not start")
             else:
                 log = open(os.path.join(tmp, "log.txt"), encoding="utf-8").read()
-                if "CA bundle embedded in the binary" not in log:
-                    failures.append("3: expected the embedded bundle to be used, log says: %s"
+                if "peer certificates are not verified" not in log:
+                    failures.append("3: expected the TLS line in the log, log says: %s"
                                     % [l for l in log.splitlines() if "tls:" in l])
                 # No ca-bundle directory was created next to it either.
                 if os.path.exists(os.path.join(solo, "ca-bundle")):
@@ -226,7 +225,7 @@ providers:
         for f in failures:
             print(" -", f)
         return 1
-    print("PASS: CA bundle embedded, binary static, and name resolution survives static linking")
+    print("PASS: self-contained binary, static link, and name resolution survives static linking")
     return 0
 
 
