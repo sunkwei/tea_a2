@@ -3906,3 +3906,23 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
   侧载用了 broker 声明的地址）共 13 项；`smoke_tunnel.py` 23/23。四平台编译干净。
   ⚠️ 测 broker 时记得给 `--max-peer-pair`（否则中继端口池太小直接退出），并**等
   `signalling on tcp/N (TLS` 日志**再起侧载——用裸 TCP 探活会让 broker 的 TLS 握手失败。
+
+## 1.10.2 部署到新的 broker：bj_a2（内网机 + 公网映射）（2026-12-01）
+
+- 版本 1.10.2（八处版本号），提交 `f238a17 release: 1.10.2`，已推 origin/main；四平台重配重编
+  （buildinfo 全是 `1.10.2/f238a17d03d5`）。**未发版、未打包**（用户明确说不要发版）。
+- 目标机 `ssh bj_a2` = 用户 `a2`（uid 1002）、x86_64、Ubuntu 24.04.5、内网 `192.168.12.139/24`。
+  公网入口 `bjzk.zonekey.com.cn` → `36.112.70.164:58382` → 内网 `:8382`（**端口映射是别人做好的**，
+  我们只是把 broker 声明成这个地址）。
+- 只部署了 `a2_broker`（用户只要它）：`~/bin/a2_broker` 1.10.1 → 1.10.2（posix-static 全静态、strip 过，
+  sha256 `d1a04fbc5023cb2c7b5302c11cb7b75f3e69472c708bd272163ef2983896b93c`），
+  备份 `~/bin/a2_broker.bak-20261201-044002`；unit `~/.config/systemd/user/a2_broker.service`
+  备份 `.bak-20261201-044002`，ExecStart 末尾加 `--broker_addr bjzk.zonekey.com.cn:58382`。
+  替换用 mv（rename）不用 cp（静态 ELF 覆盖写 ETXTBSY）。
+- 验收：横幅 `peers reach this broker at bjzk.zonekey.com.cn:58382`；unit active；外网 TLS 握手
+  0.12s 成功、证书指纹 `2bfaa208…` 与 broker 自报一致（**证书没换**，broker.crt/key 还是 02:28 的，
+  钉指纹的客户端不受影响）；MQTT 设备 `ai_server_cloud@172.27.85.142-00163e05f11b`（1.8.4）重连后，
+  status answer 里带 `broker_addr: bjzk.zonekey.com.cn:58382`；wake → session `c82ac10b…` → stop
+  收尾，broker 日志 `signalling 0`，无残留。
+- ⚠️ **broker 一旦声明域名，收命令的设备侧载必须是 1.10.2+**：静态侧载没有 NSS pin 时解析域名直接
+  SIGABRT（rc=134）。这台机上的 `a2_tunnel`/`tea_a2` 仍是 1.10.1（Dec 1 01:23 装的，没动，用户只要 broker）。
