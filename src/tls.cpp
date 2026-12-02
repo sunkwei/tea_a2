@@ -277,7 +277,12 @@ class MbedTlsStream : public TlsStream {
     if (n >= 0) return n;
     const int e = socket_last_error();
     if (socket_would_block(e)) return MBEDTLS_ERR_SSL_WANT_READ;
-    if (socket_timed_out(e)) return MBEDTLS_ERR_SSL_TIMEOUT;
+    // A socket timeout is one expired slice, not the end of the read. The
+    // caller sets a short SO_RCVTIMEO so the turn's stop flag is looked at
+    // often, and the real deadline lives in set_wait_policy. Reporting TIMEOUT
+    // here ended every read whose answer took longer than one slice - a
+    // thinking provider then looked like "TLS read timed out" after 200 ms.
+    if (socket_timed_out(e)) return MBEDTLS_ERR_SSL_WANT_READ;
     return MBEDTLS_ERR_NET_RECV_FAILED;
   }
 
@@ -289,6 +294,8 @@ class MbedTlsStream : public TlsStream {
     if (n >= 0) return n;
     const int e = socket_last_error();
     if (socket_would_block(e)) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    // Same reasoning as bio_recv: an expired send slice is not a broken pipe.
+    if (socket_timed_out(e)) return MBEDTLS_ERR_SSL_WANT_WRITE;
     return MBEDTLS_ERR_NET_SEND_FAILED;
   }
 

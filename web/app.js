@@ -2491,7 +2491,9 @@
       var status = num(ev.http_status);
       var head = overloaded
         ? ('服务端繁忙（HTTP ' + (status || 529) + '），稍后自动重试')
-        : ('请求失败（HTTP ' + status + '），稍后重试');
+        : (status > 0
+            ? ('请求失败（HTTP ' + status + '），稍后重试')
+            : ('服务端没有应答（连接中断或超时），稍后重试'));
       var info = {
         deadline: Date.now() + num(ev.delay_ms),
         head: head,
