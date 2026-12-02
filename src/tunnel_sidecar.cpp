@@ -226,6 +226,14 @@ constexpr unsigned char kOpen = 1;
 constexpr unsigned char kData = 2;
 constexpr unsigned char kClose = 3;
 
+/// How much unsent data the data channel may hold before the socket pump
+/// stops reading. A relayed tunnel is often far slower than the local socket
+/// it carries: without this cap, a big upload (the terminal takes 100 MB)
+/// would be read from the browser as fast as the disk allows and pile up in
+/// this process's memory. 8 MB is enough to keep the link busy and small
+/// enough for a device.
+constexpr std::size_t kMaxTunnelBuffered = 8u * 1024u * 1024u;
+
 // ---- framing ---------------------------------------------------------------
 void put_u32(std::string& out, unsigned int v) {
   out.push_back(static_cast<char>((v >> 24) & 0xFF));
@@ -1039,9 +1047,17 @@ int main(int argc, char** argv) {
   };
 
   // The pump that copies bytes out of a local socket into the tunnel.
+  //
+  // It stops reading while the channel already holds kMaxTunnelBuffered: the
+  // socket's own buffer (and the sender's, on the far side: the browser) is the
+  // right place for a slow link's backlog, not this process's heap.
   auto pump = [&](unsigned int id, int fd) {
-    char buf[16384];
+    char buf[65536];
     while (true) {
+      if (dc && dc->isOpen() && dc->bufferedAmount() > kMaxTunnelBuffered) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        continue;
+      }
       ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
       if (n <= 0) break;
       std::string payload;

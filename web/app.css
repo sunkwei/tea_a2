@@ -541,6 +541,9 @@ button{font-family:inherit}
 /* 侧栏里标出「你已经离开、但服务端还在跑」的会话 */
 .sess-running{color:var(--dsw-alias-state-business-primary)}
 .send.stop:hover{background:var(--dsw-static-red-400)}
+/* 正在停止：按钮先别按第二次，但要让用户看到「在处理」而不是「没反应」。 */
+.send.stopping{opacity:.75;cursor:progress}
+.send.stopping:disabled{opacity:.75;cursor:progress}
 .send:disabled{opacity:.4;cursor:not-allowed}
 
 /* 插话时机：会话进行中时，新消息是「等这轮结束」还是「立即插入」。
@@ -1206,6 +1209,17 @@ button{font-family:inherit}
 /* 文件进出的一行：路径框 + 上传 / 下载 */
 .shell-bar{display:flex;align-items:center;gap:8px}
 .shell-path{flex:1 1 auto;min-width:0;width:auto;padding:6px 10px;font:12px/18px var(--ds-font-family-code)}
+/* 上传进度条：>1 MB 的文件才出现，传完隐藏（见 app.js 的 shellUpload） */
+.shell-progress{
+  height:4px;border-radius:2px;overflow:hidden;
+  background:var(--dsw-alias-interactive-bg-hover);
+}
+.shell-progress.hidden{display:none}
+.shell-progress-fill{
+  height:100%;width:0;border-radius:2px;
+  background:var(--dsw-alias-brand-primary);
+  transition:width .12s linear;
+}
 .term-row{white-space:pre;min-height:1.5em}
 .term-row span{white-space:pre}
 /* 光标：盖在画面上的一个方块，1 秒眨一次（跟真终端一样） */

@@ -41,10 +41,28 @@ std::string last_error_text(const char* what) {
 
 }  // namespace
 
+namespace {
+
+/// True when the turn was stopped (see HttpRequest::cancel).
+bool winhttp_cancelled(const HttpRequest& req) {
+  return req.cancel != nullptr && req.cancel->load();
+}
+
+}  // namespace
+
 HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallback& on_chunk) {
   HttpResponse res;
   res.effective_url = req.url;
   const int64_t started = now_ms();
+  // With a stop flag, every WinHTTP wait is cut into slices so the flag is
+  // looked at often. Without one the old, single long wait is exactly what a
+  // caller wants.
+  const int64_t read_deadline =
+      req.cancel != nullptr && req.read_timeout_ms > 0 ? started + req.read_timeout_ms : 0;
+  const int receive_timeout =
+      req.cancel != nullptr
+          ? (req.read_timeout_ms > 0 && req.read_timeout_ms < 1000 ? req.read_timeout_ms : 1000)
+          : (req.read_timeout_ms > 0 ? req.read_timeout_ms : 600000);
 
   const ParsedUrl url = parse_url(req.url);
   if (!url.valid) {
@@ -93,7 +111,6 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
   }
   {
     const int connect_timeout = req.connect_timeout_ms > 0 ? req.connect_timeout_ms : 30000;
-    const int receive_timeout = req.read_timeout_ms > 0 ? req.read_timeout_ms : 600000;
     WinHttpSetTimeouts(session.get(), connect_timeout, connect_timeout, connect_timeout,
                        receive_timeout);
   }
@@ -172,9 +189,23 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
     res.error = last_error_text("WinHttpSendRequest");
     return res;
   }
-  if (!WinHttpReceiveResponse(request.get(), nullptr)) {
-    res.error = last_error_text("WinHttpReceiveResponse");
-    return res;
+  for (;;) {
+    if (winhttp_cancelled(req)) {
+      res.aborted = true;
+      res.error = "cancelled by user";
+      return res;
+    }
+    if (WinHttpReceiveResponse(request.get(), nullptr)) break;
+    const DWORD code = GetLastError();
+    const bool slice_timeout = code == ERROR_WINHTTP_TIMEOUT && req.cancel != nullptr;
+    if (!slice_timeout) {
+      res.error = last_error_text("WinHttpReceiveResponse");
+      return res;
+    }
+    if (read_deadline > 0 && now_ms() >= read_deadline) {
+      res.error = "read timed out after " + std::to_string(req.read_timeout_ms) + "ms";
+      return res;
+    }
   }
 
   {
@@ -211,8 +242,23 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
 
   bool aborted = false;
   for (;;) {
+    if (winhttp_cancelled(req)) {
+      aborted = true;
+      res.aborted = true;
+      res.error = "cancelled by user";
+      break;
+    }
     DWORD available = 0;
     if (!WinHttpQueryDataAvailable(request.get(), &available)) {
+      const DWORD code = GetLastError();
+      const bool slice_timeout = code == ERROR_WINHTTP_TIMEOUT && req.cancel != nullptr;
+      if (slice_timeout) {
+        if (read_deadline > 0 && now_ms() >= read_deadline) {
+          res.error = "read timed out after " + std::to_string(req.read_timeout_ms) + "ms";
+          break;
+        }
+        continue;  // a slice passed; the flag is checked at the top
+      }
       res.error = last_error_text("WinHttpQueryDataAvailable");
       break;
     }

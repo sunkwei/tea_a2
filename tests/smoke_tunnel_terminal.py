@@ -20,6 +20,8 @@
 """
 
 import base64
+import hashlib
+import http.client as http_client
 import json
 import os
 import re
@@ -30,6 +32,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -111,6 +114,34 @@ def post_json(url, payload, timeout=15):
     data = json.dumps(payload).encode("utf-8")
     status, raw, _ = http(url, "POST", data, "application/json", timeout)
     return status, json.loads(raw.decode("utf-8"))
+
+
+def upload_stream(port, path, total, timeout=600):
+    """POST `total` bytes through the tunnel without buffering them here."""
+    conn = http_client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    chunk = bytes(range(256)) * 4096          # 1 MB
+    try:
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.putheader("Content-Length", str(total))
+        conn.endheaders()
+        digest = hashlib.sha256()
+        sent = 0
+        while sent < total:
+            n = min(len(chunk), total - sent)
+            piece = chunk[:n]
+            conn.send(piece)
+            digest.update(piece)
+            sent += n
+        response = conn.getresponse()
+        raw = response.read()
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            body = {"raw": raw.decode("utf-8", "replace")}
+        return response.status, body, digest.hexdigest()
+    finally:
+        conn.close()
 
 
 def main():
@@ -213,6 +244,9 @@ def main():
         cap = json.loads(raw.decode("utf-8"))
         check("the far end says what it can do",
               cap.get("available") and cap.get("platform"), raw.decode("utf-8", "replace"))
+        check("the far end reports the 100 MB upload limit",
+              cap.get("upload_max_bytes") == 100 * 1024 * 1024 and
+              cap.get("upload_max_text") == "100 MB", cap)
 
         # ---- 开一个会话 ----------------------------------------------------
         status, answer = post_json(base + "/api/term/session", {"cols": 80, "rows": 24})
@@ -270,6 +304,41 @@ def main():
             base + "/api/term/session/%s/file?path=tunnel-check.txt" % session_id,
             timeout=20)
         check("the file comes back", raw == payload, repr(raw[:80]))
+
+        # ---- 100 MB through the tunnel --------------------------------------
+        # The limit only means something if the whole path carries it: browser
+        # -> local proxy -> data channel -> far-end terminal service -> disk.
+        # The body is streamed in 1 MB pieces on the sender side too (neither
+        # end may hold the file in memory).
+        big_dir = os.path.join(work, "big")
+        os.makedirs(big_dir, exist_ok=True)
+        big_total = 100 * 1024 * 1024
+        started_at = time.time()
+        status, answer, digest = upload_stream(
+            client_port,
+            "/api/term/session/%s/upload?name=tunnel-big.bin&dir=%s" %
+            (session_id, urllib.parse.quote(big_dir, safe="")),
+            big_total)
+        elapsed = time.time() - started_at
+        check("100 MB can be uploaded through the tunnel",
+              status == 200 and answer.get("bytes") == big_total,
+              (status, answer, "%.1fs" % elapsed))
+        big_path = os.path.join(big_dir, "tunnel-big.bin")
+        check("the 100 MB file lands whole on the far end",
+              os.path.getsize(big_path) == big_total,
+              (big_path, os.path.getsize(big_path) if os.path.exists(big_path) else -1))
+        if os.path.exists(big_path):
+            far = hashlib.sha256()
+            with open(big_path, "rb") as handle:
+                while True:
+                    block = handle.read(4 * 1024 * 1024)
+                    if not block:
+                        break
+                    far.update(block)
+            check("the bytes that crossed the tunnel are unchanged",
+                  far.hexdigest() == digest, (far.hexdigest(), digest))
+        else:
+            check("the bytes that crossed the tunnel are unchanged", False, big_path)
 
         # ---- 结束会话 --------------------------------------------------------
         status, raw, _ = http(base + "/api/term/session/%s" % session_id, "DELETE",

@@ -331,6 +331,11 @@
                   title="把本机上的文件传到这个机器上">上传</button>
           <input type="file" id="shell-file" class="hidden">
         </div>
+        <!-- 上传进度：只在文件超过 1 MB 时出现，传完自动隐藏。 -->
+        <div class="shell-progress hidden" id="shell-progress" role="progressbar"
+             aria-label="上传进度" aria-valuemin="0" aria-valuemax="100">
+          <div class="shell-progress-fill" id="shell-progress-fill"></div>
+        </div>
         <!-- 画面：每一行由 app.js 按终端规则渲染。下面的输入框不显示，只负责
              收键盘（和粘贴），键盘事件变成字节送回服务端。 -->
         <div class="shell-screen" id="shell-screen">

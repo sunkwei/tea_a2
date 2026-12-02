@@ -33,7 +33,7 @@
     model: null, models: [], modelMenu: false,
     live: null, liveNode: null, liveView: null, liveFrame: 0, liveRenderFallback: 0,
     liveMdAt: 0,        // 上一次重渲染「正在增长的段落」的时间（节流用）
-    streaming: false, abort: null, stopTimer: null,
+    streaming: false, stopping: false, abort: null, stopTimer: null,
     attachments: [],
     queue: [], queueRestore: [], queueDone: {},
     /// 插话时机：一轮还在跑时，新消息什么时候生效。
@@ -2700,6 +2700,7 @@
     cancelLiveRender();
     state.live = null; state.liveNode = null; state.liveView = null; state.ended = false;
     if (state.stopTimer) { clearTimeout(state.stopTimer); state.stopTimer = null; }
+    state.stopping = false;
     state.abort = null;
     setStreaming(false);
     // 本轮结束时还没被采纳的消息：服务端已经把它们从队列里摘掉，这里放回输入框，
@@ -3472,18 +3473,44 @@
     toast('已停止跟随；这一轮仍在服务端继续，点会话可再接回');
   }
 
+  /// 点了「停止」：请服务端结束这一轮，并**继续跟着**它，直到真的停下。
+  ///
+  /// 以前这里 3 秒后就把本地流断掉，然后提示「这一轮仍在服务端继续」——
+  /// 用户看到的是「按了停止，它还在跑」。现在服务端会结束正在执行的工具
+  /// （命令整组杀掉、MCP 调用直接结束、卡住的模型请求也能被打断），所以
+  /// 正常情况下 `stopped` 事件几秒内就到；只有服务端真的失联才走兜底。
   function stopStream() {
     var sid = state.session ? state.session.id : null;
-    if (sid) api('api/chat/stop', { method: 'POST', body: { session_id: sid } }).catch(function () {});
-    state.stopTimer = setTimeout(function () { if (state.streaming && state.abort) state.abort.abort(); }, 3000);
+    if (!sid) return;
+    state.stopping = true;
+    updateComposer();
+    toast('正在停止这一轮…');
+    api('api/chat/stop', { method: 'POST', body: { session_id: sid } }).catch(function () {
+      // 请求都没送到：服务端可能已经重启，断开本地流，让重连/对账接管。
+      if (state.streaming && state.abort) state.abort.abort();
+    });
+    // 兜底：不可中断的外部调用（比如一个不肯死的第三方进程）也可能拖住。
+    // 这时不再假装「已经停了」——断开本地流并如实说明，会话本身可以继续用。
+    if (state.stopTimer) clearTimeout(state.stopTimer);
+    state.stopTimer = setTimeout(function () {
+      state.stopTimer = null;
+      if (!state.streaming) return;
+      toast('服务端还没停下（可能有不可中断的外部调用）；已停止跟随，稍后可重新接回');
+      if (state.abort) state.abort.abort();
+    }, 20000);
   }
   function updateComposer() {
     var b = $('send');
     b.classList.toggle('stop', state.streaming);
+    b.classList.toggle('stopping', state.streaming && state.stopping);
+    b.disabled = !!(state.streaming && state.stopping);
     // 「离开」只在跟随一轮时出现：停止跟随但不打断它。
     var d = $('detach');
     if (d) d.classList.toggle('hidden', !state.streaming);
-    b.title = state.streaming ? '停止生成（Enter 排队，采纳前可取消）' : '发送';
+    b.title = state.streaming
+      ? (state.stopping ? '正在停止…（正在执行的工具会被结束）'
+                        : '停止生成（Enter 排队，采纳前可取消）')
+      : '发送';
     b.innerHTML = state.streaming
       ? '<svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.2" fill="currentColor" stroke="none"/></svg>'
       : '<svg viewBox="0 0 16 16"><path d="M8 12.6V3.6M4.2 7.4L8 3.6l3.8 3.8"/></svg>';
@@ -7816,6 +7843,11 @@
     if (!ok) {
       if (state.view === 'shell') showView('chat');
       shellNote(cap && cap.reason ? cap.reason : '这台机器上没有可用的终端', true);
+    } else if (cap && cap.upload_max_text) {
+      // Say the limit where the upload happens, not only in the error after a
+      // 100 MB attempt.
+      var up = $('shell-upload');
+      if (up) up.title = '把本机上的文件传到这个机器上（上限 ' + cap.upload_max_text + '）';
     }
     return ok;
   }
@@ -8036,38 +8068,76 @@
     return node ? node.value.trim() : '';
   }
 
+  // 上传进度条：文件超过 1 MB 才显示。小文件一闪而过，画进度条反而像卡住了。
+  function shellProgress(show, ratio) {
+    var bar = $('shell-progress');
+    var fill = $('shell-progress-fill');
+    if (!bar || !fill) return;
+    bar.classList.toggle('hidden', !show);
+    if (show) {
+      var pct = Math.max(0, Math.min(100, Math.round((ratio || 0) * 100)));
+      fill.style.width = pct + '%';
+      bar.setAttribute('aria-valuenow', String(pct));
+    } else {
+      fill.style.width = '0%';
+      bar.removeAttribute('aria-valuenow');
+    }
+  }
+
   function shellUpload(file) {
     if (!file || !shell.id) {
       toast('先开一个 shell 会话');
+      return;
+    }
+    var cap = shell.cap || {};
+    var max = cap.upload_max_bytes || 0;
+    var maxText = cap.upload_max_text || '100 MB';
+    if (max && file.size > max) {
+      toast('上传失败：文件超过 ' + maxText + ' 的上限');
       return;
     }
     var dir = shellPathValue();
     var url = apiUrl('api/shell/session/' + encodeURIComponent(shell.id) + '/upload?name=' +
                      encodeURIComponent(file.name) +
                      (dir ? '&dir=' + encodeURIComponent(dir) : ''));
-    file.arrayBuffer().then(function (buf) {
-      return fetch(url, {
-        method: 'POST',
-        body: buf,
-        headers: { 'Content-Type': 'application/octet-stream' }
-      });
-    }).then(function (r) {
-      return r.text().then(function (t) {
-        var data = null;
-        try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-        if (!r.ok) {
-          var msg = (data && data.error && (data.error.message || data.error.code)) ||
-                    ('HTTP ' + r.status);
-          toast('上传失败：' + msg);
-          return;
-        }
-        toast('已上传 ' + fmtBytes(data.bytes) + ' → ' + data.path);
-        shellNote('已上传：' + data.path + '（' + fmtBytes(data.bytes) + '）');
-      });
-    }).catch(function (e) {
-      toast('上传失败：' + (e && e.message ? e.message : e));
-    });
+    // 直传 File 而不是 file.arrayBuffer()：100 MB 的文件不该先整个复制进浏览器
+    // 内存再发；XHR 还能给出上传进度（fetch 没有上传进度事件）。
+    var big = file.size > 1024 * 1024;
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (big) shellProgress(true, 0);
+    if (xhr.upload) {
+      xhr.upload.onprogress = function (ev) {
+        if (!big || !ev.lengthComputable) return;
+        shellProgress(true, ev.loaded / ev.total);
+      };
+    }
+    xhr.onload = function () {
+      if (big) shellProgress(false, 0);
+      var data = null;
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { data = null; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        var msg = (data && data.error && (data.error.message || data.error.code)) ||
+                  ('HTTP ' + xhr.status);
+        toast('上传失败：' + msg);
+        shellNote('上传失败：' + msg, true);
+        return;
+      }
+      toast('已上传 ' + fmtBytes(data.bytes) + ' → ' + data.path);
+      shellNote('已上传：' + data.path + '（' + fmtBytes(data.bytes) + '）');
+    };
+    xhr.onerror = function () {
+      if (big) shellProgress(false, 0);
+      toast('上传失败：连接中断');
+      shellNote('上传失败：连接中断', true);
+    };
+    xhr.onabort = function () {
+      if (big) shellProgress(false, 0);
+    };
+    xhr.send(file);
   }
+
 
   function shellDownload() {
     if (!shell.id) {

@@ -90,8 +90,14 @@ class McpClient {
   std::string stderr_tail() const;
 
   /// Call one tool of this server.
+  ///
+  /// `cancel` (optional) is the turn's stop flag. The wait for the answer is
+  /// done in short slices, so a tool that hangs does not keep the turn alive
+  /// after the user pressed 中断; when it fires the server process is killed
+  /// (the call cannot be undone otherwise) and started again on the next use.
   bool call_tool(const std::string& tool, const nlohmann::json& arguments,
-                 McpCallResult* out, std::string* err);
+                 McpCallResult* out, std::string* err,
+                 const std::atomic<bool>* cancel = nullptr);
 
   /// Ask the server what it can do **again**, without restarting it.
   ///
@@ -117,9 +123,12 @@ class McpClient {
   bool spawn(std::string* err);
   void reader_loop();
   void stderr_loop();
-  /// Send a request and wait for its answer.
+  /// Send a request and wait for its answer. `cancel` stops the wait early
+  /// (the pending answer is forgotten; the caller decides what to do with the
+  /// server process).
   bool request(const std::string& method, const nlohmann::json& params, int timeout_ms,
-               nlohmann::json* result, nlohmann::json* error, std::string* err);
+               nlohmann::json* result, nlohmann::json* error, std::string* err,
+               const std::atomic<bool>* cancel = nullptr);
   /// Send a notification (no answer expected).
   bool notify(const std::string& method, const nlohmann::json& params);
   /// Write one JSON message (newline-delimited).
@@ -181,9 +190,11 @@ class McpRegistry {
   /// The same tools as the model sees them (OpenAI function definitions).
   nlohmann::json openai_tools();
 
-  /// Call a tool by its full name (`mcp__<server>__<tool>`).
+  /// Call a tool by its full name (`mcp__<server>__<tool>`). `cancel` is the
+  /// turn's stop flag (see McpClient::call_tool).
   bool call(const std::string& full_name, const nlohmann::json& arguments,
-            McpCallResult* out, std::string* err);
+            McpCallResult* out, std::string* err,
+            const std::atomic<bool>* cancel = nullptr);
 
   /// The deadline of the server that owns this tool, in milliseconds
   /// (the value from mcp.yaml). 0 when the tool belongs to no known server.

@@ -381,6 +381,17 @@ providers:
 """
 
 
+def write_workspace_settings(ws_dir, read_ms, connect_ms):
+    """The web-tool budget where it is actually read: the workspace's settings."""
+    run_dir = os.path.join(ws_dir, ".tea_agent_run")
+    if not os.path.isdir(run_dir):
+        os.makedirs(run_dir)
+    with open(os.path.join(run_dir, "settings.yaml"), "w", encoding="utf-8") as f:
+        f.write("settings:\n"
+                "  web_tool_timeout_ms: %d\n"
+                "  web_tool_connect_timeout_ms: %d\n" % (read_ms, connect_ms))
+
+
 def start_agent(binary, tmp, config_path, ws_dir, port, log_path):
     return subprocess.Popen(
         [
@@ -710,6 +721,14 @@ settings:
 """
             % (mock_port, mock_port, mock_port, mock_port, mock_port)
         )
+
+    # The web-tool budget lives in the workspace's settings.yaml. The
+    # `settings:` block of provider.yaml is not read any more (only the turn
+    # budget keys are), so a budget written there is ignored - and this test
+    # used to pass only because the socket layer capped a read at the *connect*
+    # timeout, which happened to be 2 s here. That cap is gone (it is what made
+    # a slow provider look dead), so the budget has to be where it is read.
+    write_workspace_settings(ws_dir, 3000, 2000)
 
     proc = subprocess.Popen(
         [

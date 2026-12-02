@@ -360,6 +360,51 @@ providers:
               "not used" in str(payload.get("skipped", "")), str(payload)[:200])
         check("the unused day did not reach the model", not records, len(records))
 
+        # ---- 6. tonight does not inherit last night's transcript -----------
+        # The round keeps one session per workspace, and it used to carry the
+        # whole transcript over: the second night opened with the first night's
+        # tool calls in the prompt (a 187k-token first frame in this workspace),
+        # and the model spent the round reading itself instead of the day.
+        first_round = payload if isinstance(payload, dict) else {}
+        round_session = ""
+        status, j = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
+        if isinstance(j, dict):
+            round_session = (j.get("nightly") or {}).get("session_id") or ""
+        check("the first round left its session behind", bool(round_session), round_session)
+
+        if round_session:
+            # Pretend the last round was yesterday: the day is the only thing
+            # that keeps a round to one a day, so moving it back re-opens today.
+            write_file(os.path.join(run_dir, "journal_nightly.json"),
+                       json.dumps({"date": yesterday(), "session_id": round_session,
+                                   "turn_id": "t_old", "at": "2020-01-01T00:00:00Z"},
+                                  ensure_ascii=False))
+            del records[:]
+            status, payload = call(agent_port, "POST",
+                                   "/api/workspaces/%s/journal/nightly" % wid, {})
+            check("the second night's round started",
+                  status == 200 and payload.get("ok"), str(payload)[:300])
+            check("the second night reuses the session",
+                  payload.get("session_id") == round_session,
+                  "%r vs %r" % (payload.get("session_id"), round_session))
+            got_round = wait_for(
+                lambda: any("Nightly journal round" in user_text(r.get("messages") or [])
+                            for r in records), 60)
+            check("the second night reached the model", got_round, len(records))
+            if got_round:
+                req = [r for r in records
+                       if "Nightly journal round" in user_text(r.get("messages") or [])][0]
+                msgs = [m for m in (req.get("messages") or [])
+                        if isinstance(m, dict) and m.get("role") in ("user", "assistant", "tool")]
+                check("the second night starts from an empty transcript", len(msgs) == 1,
+                      str([m.get("role") for m in msgs])[:200])
+                check("the second night did not carry last night's tool results",
+                      not any(m.get("role") == "tool" for m in msgs),
+                      str(msgs)[:300])
+            page = os.path.join(run_dir, "journal", today() + ".md")
+            check("the second night still writes the day",
+                  wait_for(lambda: os.path.isfile(page), 60), page)
+
     finally:
         proc.terminate()
         try:

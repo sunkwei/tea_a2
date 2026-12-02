@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "log.h"
 #include "shell.h"
 #include "util.h"
 #include "web_assets.h"
@@ -35,8 +36,11 @@ namespace {
 
 using json = nlohmann::json;
 
-/// How big a file the terminal may upload. The same limit the agent uses.
-constexpr std::size_t kUploadLimit = 32u * 1024u * 1024u;
+/// The server-wide body limit for the ordinary (buffered) routes: the JSON
+/// requests of the terminal API. The upload route has its own, much larger
+/// limit and streams its body to disk, so it does not go through this number.
+/// See tea::upload_max_bytes().
+constexpr std::size_t kJsonPayloadLimit = 8u * 1024u * 1024u;
 
 /// A shell nobody touched for an hour is closed: a forgotten browser tab must
 /// not keep a process (and its memory) alive forever.
@@ -202,6 +206,10 @@ void TerminalService::Impl::install_routes() {
     body["shell"] = cap.shell;
     body["reason"] = cap.reason;
     body["base_dir"] = base_dir;
+    // The page refuses a too-big file before sending it; the number comes from
+    // the same place the upload route enforces it (and from the same build).
+    body["upload_max_bytes"] = static_cast<long long>(tea::upload_max_bytes());
+    body["upload_max_text"] = tea::upload_max_text();
     send_json(res, body);
   });
 
@@ -395,51 +403,87 @@ void TerminalService::Impl::install_routes() {
   // The upload lands in the session's directory, or in "dir" when the caller
   // names one. The name is reduced to its last component, so "../../etc/passwd"
   // cannot walk out.
-  svr.Post(R"(/api/term/session/([^/]+)/upload)",
-           [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<tea::ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such session: " + id);
-      return;
-    }
-    std::string name = req.has_param("name") ? req.get_param_value("name") : "";
-    name = tea::path_filename(name);
-    if (name.empty() || name == "." || name == "..") {
-      send_error(res, 400, "bad_request", "'name' is required");
-      return;
-    }
-    if (req.body.size() > kUploadLimit) {
-      send_error(res, 413, "too_large",
-                 "the file is larger than " + std::to_string(kUploadLimit / (1024u * 1024u)) +
-                     " MB");
-      return;
-    }
-    std::string dir = session->cwd();
-    if (dir.empty()) dir = base_dir;
-    const std::string want = req.has_param("dir") ? tea::trim(req.get_param_value("dir")) : "";
-    if (!want.empty()) {
-      dir = tea::path_is_absolute(want) ? tea::path_absolute(want)
-                                        : tea::path_absolute(tea::path_join(dir, want));
-    }
-    if (!tea::make_dirs(dir)) {
-      send_error(res, 500, "io_error", "cannot create " + dir);
-      return;
-    }
-    const std::string target = tea::path_join(dir, name);
-    std::string err;
-    if (!tea::write_file_atomic(target, req.body, &err)) {
-      send_error(res, 500, "io_error", "cannot write " + target + ": " + err);
-      return;
-    }
-    json out = json::object();
-    out["ok"] = true;
-    out["path"] = target;
-    out["name"] = name;
-    out["dir"] = dir;
-    out["bytes"] = static_cast<long long>(req.body.size());
-    send_json(res, out);
-  });
+  //
+  // The body is streamed to disk (httplib's content-reader path), so a 100 MB
+  // file crosses the tunnel without ever being held in this process's memory.
+  // The route gets its own body limit; every other route keeps kJsonPayloadLimit.
+  svr.Post(
+      R"(/api/term/session/([^/]+)/upload)",
+      [this](const httplib::Request& req, httplib::Response& res,
+             const httplib::ContentReader& reader) {
+        const std::string id = req.matches[1].str();
+        std::shared_ptr<tea::ShellSession> session = shells.find(id);
+        if (!session) {
+          send_error(res, 404, "not_found", "no such session: " + id);
+          return;
+        }
+        const std::size_t limit = tea::upload_max_bytes();
+        // Too big is decided from the declared length, before the body
+        // travels: telling the browser now is what makes 413 cheap. The error
+        // status also makes httplib close the connection, so the unread body
+        // cannot be taken for the next request.
+        if (req.get_header_value_u64("Content-Length") > limit) {
+          send_error(res, 413, "too_large",
+                     "the file is larger than " + tea::upload_max_text() +
+                         " (raise TEA_AGENT_UPLOAD_MB to allow more)");
+          return;
+        }
+        std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+        name = tea::path_filename(name);
+        if (name.empty() || name == "." || name == "..") {
+          send_error(res, 400, "bad_request", "'name' is required");
+          return;
+        }
+        std::string dir = session->cwd();
+        if (dir.empty()) dir = base_dir;
+        const std::string want = req.has_param("dir") ? tea::trim(req.get_param_value("dir")) : "";
+        if (!want.empty()) {
+          dir = tea::path_is_absolute(want) ? tea::path_absolute(want)
+                                            : tea::path_absolute(tea::path_join(dir, want));
+        }
+        if (!tea::make_dirs(dir)) {
+          send_error(res, 500, "io_error", "cannot create " + dir);
+          return;
+        }
+        const std::string target = tea::path_join(dir, name);
+        // The file appears under its final name only when the last byte is in:
+        // what the terminal sees is always either the old file or a whole one.
+        tea::AtomicFileWriter writer(target);
+        std::string err;
+        if (!writer.open(&err)) {
+          send_error(res, 500, "io_error", "cannot write " + target + ": " + err);
+          return;
+        }
+        const bool read_ok = reader([&writer](const char* data, std::size_t len) {
+          return writer.write(data, len);
+        });
+        if (!read_ok) {
+          writer.abort();
+          // A plain disconnect (the tunnel dropped, the browser closed) still
+          // deserves an answer; a limit hit is answered by httplib itself (it
+          // clears the response body, so a JSON error here would be lost).
+          if (res.status != 413) {
+            send_error(res, 500, "io_error",
+                       "the upload stopped before the whole file arrived");
+          }
+          return;
+        }
+        if (!writer.commit(&err)) {
+          send_error(res, 500, "io_error", "cannot finish " + target + ": " + err);
+          return;
+        }
+        const uint64_t bytes = writer.bytes();
+        LOG_INFO("term: uploaded ", name, " (", tea::human_size(static_cast<long long>(bytes)),
+                 ") to ", target);
+        json out = json::object();
+        out["ok"] = true;
+        out["path"] = target;
+        out["name"] = name;
+        out["dir"] = dir;
+        out["bytes"] = static_cast<long long>(bytes);
+        send_json(res, out);
+      },
+      tea::upload_max_bytes());
 
   // The download: the file the path names, sent as an attachment. A relative
   // path is resolved against the session's directory.
@@ -533,7 +577,7 @@ bool TerminalService::start(std::string* err) {
   }
 
   impl_->install_routes();
-  impl_->svr.set_payload_max_length(kUploadLimit);
+  impl_->svr.set_payload_max_length(kJsonPayloadLimit);
   // A browser may wait half a minute for new output, so the write timeout
   // has to be longer than that.
   impl_->svr.set_read_timeout(60, 0);

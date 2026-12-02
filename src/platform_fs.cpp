@@ -740,15 +740,27 @@ unsigned long atomic_write_pid() {
 #endif
 }
 
+namespace {
+
+// One counter for every temporary name in the process: two instances sharing
+// one tea home must not pick the same `<file>.tmp-...`. write_file_atomic and
+// AtomicFileWriter share it, so writing the same target from two places can
+// never pick the same temporary name.
+std::string atomic_temp_path(const std::string& path) {
+  static std::atomic<unsigned> counter{0};
+  const unsigned long pid = atomic_write_pid();
+  return path + ".tmp-" + std::to_string(pid) + "-" +
+         std::to_string(counter.fetch_add(1));
+}
+
+}  // namespace
+
 bool write_file_atomic(const std::string& path, const std::string& data, std::string* err) {
   if (path.empty()) {
     if (err) *err = "empty path";
     return false;
   }
-  static std::atomic<unsigned> counter{0};
-  const unsigned long pid = atomic_write_pid();
-  const std::string tmp =
-      path + ".tmp-" + std::to_string(pid) + "-" + std::to_string(counter.fetch_add(1));
+  const std::string tmp = atomic_temp_path(path);
 
   // The temporary file lives next to the target on purpose: rename is only
   // atomic within one filesystem, and %TEMP% frequently is a different one.
@@ -1027,15 +1039,21 @@ bool AppendFile::open(const std::string& path, bool truncate) {
 }
 
 bool AppendFile::write(const std::string& data) {
+  return write(data.data(), data.size());
+}
+
+// The bytes go out as they are: the upload path hands us the socket's own
+// buffer, and copying every chunk would double what a 300 MB upload needs.
+bool AppendFile::write(const char* data, size_t len) {
   if (!open_) return false;
-  if (data.empty()) return true;
+  if (len == 0) return true;
 #ifdef _WIN32
   HANDLE h = reinterpret_cast<HANDLE>(handle_);
   size_t written = 0;
-  while (written < data.size()) {
+  while (written < len) {
     DWORD chunk = 0;
-    const DWORD request = static_cast<DWORD>(std::min<size_t>(data.size() - written, 1u << 20));
-    if (!WriteFile(h, data.data() + written, request, &chunk, nullptr) || chunk == 0) return false;
+    const DWORD request = static_cast<DWORD>(std::min<size_t>(len - written, 1u << 20));
+    if (!WriteFile(h, data + written, request, &chunk, nullptr) || chunk == 0) return false;
     written += chunk;
   }
   written_ += written;
@@ -1043,8 +1061,8 @@ bool AppendFile::write(const std::string& data) {
 #else
   const int fd = static_cast<int>(handle_);
   size_t written = 0;
-  while (written < data.size()) {
-    const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+  while (written < len) {
+    const ssize_t n = ::write(fd, data + written, len - written);
     if (n > 0) {
       written += static_cast<size_t>(n);
       continue;
@@ -1069,5 +1087,61 @@ void AppendFile::close() {
 }
 
 uint64_t AppendFile::size() const { return base_size_ + written_; }
+
+// ---------------------------------------------------------------------------
+// AtomicFileWriter
+// ---------------------------------------------------------------------------
+AtomicFileWriter::AtomicFileWriter(const std::string& path) : target_(path) {}
+
+AtomicFileWriter::~AtomicFileWriter() {
+  // Not committed: the file is half-written, so it goes away with the writer.
+  // A reader must never see it.
+  if (!committed_) abort();
+}
+
+bool AtomicFileWriter::open(std::string* err) {
+  // The temporary file lives next to the target on purpose: rename is only
+  // atomic within one filesystem, and %TEMP% frequently is a different one.
+  temp_ = atomic_temp_path(target_);
+  if (!file_.open(temp_, /*truncate=*/true)) {
+    if (err) *err = "cannot create " + temp_;
+    temp_.clear();
+    return false;
+  }
+  written_ = 0;
+  return true;
+}
+
+bool AtomicFileWriter::write(const char* data, size_t len) {
+  if (!file_.is_open()) return false;
+  if (!file_.write(data, len)) return false;
+  written_ += len;
+  return true;
+}
+
+bool AtomicFileWriter::commit(std::string* err) {
+  if (!file_.is_open()) {
+    if (err) *err = "the file was never opened";
+    return false;
+  }
+  file_.close();
+  // Replace-on-rename: a reader sees either the previous complete file or the
+  // new complete one, never a truncated half.
+  if (!move_path(temp_, target_, err)) {
+    remove_path(temp_, false, nullptr);
+    return false;
+  }
+  committed_ = true;
+  temp_.clear();
+  return true;
+}
+
+void AtomicFileWriter::abort() {
+  file_.close();
+  if (!committed_ && !temp_.empty()) {
+    remove_path(temp_, false, nullptr);
+    temp_.clear();
+  }
+}
 
 }  // namespace tea

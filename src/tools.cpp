@@ -1669,6 +1669,9 @@ WebToolResponse web_tool_post(const std::string& url, const std::string& api_key
       st.web_tool_connect_timeout_ms > 0 ? st.web_tool_connect_timeout_ms : 10000;
   req.read_timeout_ms = st.web_tool_timeout_ms > 0 ? st.web_tool_timeout_ms : 60000;
   out.timeout_ms = req.read_timeout_ms;
+  // The stop flag also has to reach the wait itself: a web endpoint that never
+  // answers must not keep the turn alive until web_tool_timeout_ms.
+  req.cancel = cancel;
 
   // Abort mid-transfer when the user stops the turn. Returning false makes the
   // HTTP layer close the connection instead of draining the body.
@@ -1881,7 +1884,11 @@ ToolResult tool_search(const nlohmann::json& args, const ToolContext& ctx) {
   }
   LOG_INFO("toolkit_search: ", sanitize_for_terminal(query), " (count=", count, ")",
            via_search ? (" via " + wp.name) : "");
-  const Settings st = ctx.config ? ctx.config->settings : Settings();
+  // The workspace's settings first: `web_tool_timeout_ms` is documented as a
+  // per-workspace budget (settings.yaml), and reading only the machine's copy
+  // silently ignored it - the tool then ran on the ten-minute LLM timeout.
+  const Settings st = ctx.workspace ? ctx.workspace->settings()
+                                    : (ctx.config ? ctx.config->settings : Settings());
   const WebToolResponse resp = web_tool_post(url, wp.api_key, payload, st, ctx.cancel);
   // Which provider actually served the call: the turn's own one, or the
   // independent search provider from the `search:` section.
@@ -2006,7 +2013,8 @@ ToolResult tool_fetch(const nlohmann::json& args, const ToolContext& ctx) {
   }
   LOG_INFO("toolkit_fetch: ", sanitize_for_terminal(url),
            via_search ? (" via " + wp.name) : "");
-  const Settings st = ctx.config ? ctx.config->settings : Settings();
+  const Settings st = ctx.workspace ? ctx.workspace->settings()
+                                    : (ctx.config ? ctx.config->settings : Settings());
   const WebToolResponse resp = web_tool_post(endpoint, wp.api_key, payload, st, ctx.cancel);
   result.meta["timeout_ms"] = resp.timeout_ms;
   result.meta["provider"] = wp.name;
@@ -2167,10 +2175,20 @@ ToolResult tool_fleet(const nlohmann::json& args, const ToolContext& ctx) {
   // the seconds an LLM call gets.
   req.connect_timeout_ms = 10000;
   req.read_timeout_ms = 900000;
+  // A fleet job can run for minutes; the turn's stop flag has to reach the
+  // wait, or 中断 would leave the turn hanging on the fleet service.
+  req.cancel = ctx.cancel;
   result.meta["timeout_ms"] = req.read_timeout_ms;
 
   LOG_INFO("toolkit_fleet: ", method, " ", path);
   const HttpResponse resp = http_perform(req);
+  if (resp.aborted || (req.cancel != nullptr && req.cancel->load())) {
+    result.cancelled = true;
+    result.meta["cancelled"] = true;
+    result.output =
+        "cancelled by user: the turn was interrupted while the fleet request was in flight";
+    return result;
+  }
   result.meta["url"] = req.url;
   result.meta["status"] = resp.status;
   result.meta["elapsed_ms"] = resp.elapsed_ms;
@@ -2228,8 +2246,18 @@ ToolResult tool_mcp(const std::string& name, const nlohmann::json& args, const T
   }
   McpCallResult call;
   std::string err;
-  if (!ctx.mcp->call(name, args, &call, &err)) {
+  if (!ctx.mcp->call(name, args, &call, &err, ctx.cancel)) {
     result.ok = false;
+    // A cancelled MCP call is not a broken tool: say the same thing the
+    // built-in tools say, so the model (and the transcript) reads it the
+    // same way.
+    if (err == "cancelled by user") {
+      result.cancelled = true;
+      result.meta["cancelled"] = true;
+      result.output =
+          "cancelled by user: the turn was interrupted while this MCP tool was running";
+      return result;
+    }
     result.output = "error: " + err;
     return result;
   }
@@ -3030,7 +3058,11 @@ bool ToolRegistry::has(const std::string& name) const {
 
 int ToolRegistry::timeout_ms(const std::string& name, const nlohmann::json& arguments,
                             const ToolContext& ctx) const {
-  const Settings& st = ctx.config ? ctx.config->settings : Settings();
+  // The workspace's settings are the layered ones (machine settings with the
+  // workspace's settings.yaml on top), so that is what a tool runs under.
+  const Settings fallback;
+  const Settings& st = ctx.workspace ? ctx.workspace->settings()
+                                     : (ctx.config ? ctx.config->settings : fallback);
   if (name == "toolkit_exec") {
     // The command's own deadline: what the caller asked for, else the
     // configured default, with the same floor the exec tool applies.

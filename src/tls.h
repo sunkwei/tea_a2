@@ -12,6 +12,7 @@
 // be on, so there is no root store to check the peer against.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -39,6 +40,23 @@ class TlsStream {
   /// touching the socket). A caller that polls with wait_readable() has to ask
   /// this first, or it can sleep while a whole record is sitting in memory.
   virtual bool has_pending() const { return false; }
+
+  /// How the stream waits for the peer while it reads.
+  ///
+  /// `cancel` is the turn's stop flag (null when nothing can stop this
+  /// transfer) and `timeout_ms` bounds one read or handshake (0 = no bound).
+  ///
+  /// This has to live in the TLS layer, not only in its caller: when the peer
+  /// has sent half a record, the bytes already read are inside mbedTLS, and
+  /// the rest is fetched by a `recv` this layer makes itself. Without a bound
+  /// and a flag to look at, that loop never came back - `read()` spin-waited
+  /// on `MBEDTLS_ERR_SSL_WANT_READ` forever, so the stop button did nothing
+  /// and the read timeout was never reached.
+  virtual void set_wait_policy(const std::atomic<bool>* cancel, int timeout_ms) {
+    (void)cancel;
+    (void)timeout_ms;
+  }
+
   virtual std::string description() const = 0;
 };
 

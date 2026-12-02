@@ -3653,6 +3653,9 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
   const int64_t from_ms = query.from.empty() ? 0 : memory_iso_ms(query.from);
   const int64_t to_ms = query.to.empty() ? 0 : memory_iso_ms(query.to);
   const bool oldest = query.order == "oldest";
+  // The round's own session is not a conversation the person had (see the
+  // "conversation" loop below).
+  const NightlyJournalState nightly = journal_nightly_state();
 
   std::vector<MemoryLayerItem> hits;
 
@@ -3671,6 +3674,13 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
       }
       const SessionInfo& info = sessions[s];
       if (!query.source_id.empty() && query.source_id != info.id) continue;
+      // The nightly round runs in a session of its own. Its "question" is the
+      // round's instruction and its "answer" is the page it is writing, so
+      // letting it find itself means reading last night's thinking as if it
+      // were the day's work - and every read becomes material for the next
+      // search. A machine talking to itself is not a conversation the person
+      // had.
+      if (!nightly.session_id.empty() && info.id == nightly.session_id) continue;
       ++scanned;
       const std::string file = session_file_for(sessions_dir(), info.id);
       if (file_size(file) > kLayerMaxSessionBytes) {
@@ -4720,7 +4730,13 @@ NightlyJournalState Workspace::journal_nightly_state() const {
 
 bool Workspace::active_on(const std::string& date) const {
   const std::vector<SessionInfo> sessions = list_sessions();
+  // The nightly round writes into a session of its own. Counting that session
+  // as "somebody worked that day" made the round its own reason to run: it
+  // touched the session at 23:00, so the next check saw a used day and asked
+  // for another round. The machine talking to itself is not a day of work.
+  const NightlyJournalState nightly = journal_nightly_state();
   for (std::size_t i = 0; i < sessions.size(); ++i) {
+    if (!nightly.session_id.empty() && sessions[i].id == nightly.session_id) continue;
     int64_t ms = 0;
     if (!iso8601_to_unix_ms(sessions[i].updated_at, &ms)) continue;
     if (local_date_string(ms) == date) return true;

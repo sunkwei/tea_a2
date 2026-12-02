@@ -36,7 +36,7 @@
 | `GET` | `/api/turns` | **最近的回合句柄**，最新在前（跑着的与刚跑完的都在里面，finished 的最多留 64 个）。另外还带上**没正常结束的那几轮**（从磁盘记录里恢复出来的，带 `recovered:true`） |
 | `GET` | `/api/recovery` | **没正常结束的那几轮**：被中断的（进程重启/崩溃/断电）与失败的（provider 报错）。回答 `{"turns":[…],"count":N}`；`?refresh=1` 强制重扫一遍记录 |
 | `GET` | `/api/turns/{turn_id}` | **一个回合现在怎么样**：`state`（`running` / `done` / `failed` / `stopped` / `budget` / `interrupted`）、`result`（模型的回答）、`usage`、`metrics`、`iterations`、`stop_reason`、`trajectory_id`、`files_changed`（这一轮动过的文件）、`elapsed_ms`、`last_seq`。**没正常结束的那一轮**（被中断/失败）在进程重启后句柄仍然答得上：句柄找不到就回落到磁盘上的记录（轨迹文件），回答里带 `recovered:true` |
-| `POST` | `/api/turns/{turn_id}/stop` | **精确停这一轮**（不用知道 session_id）。回答 `{"ok":true,"cancelled":true,"state":"stopping"}`；停是**请求**，不是保证：模型或工具要到下一个边界才会真的停下来 |
+| `POST` | `/api/turns/{turn_id}/stop` | **精确停这一轮**（不用知道 session_id）。回答 `{"ok":true,"cancelled":true,"state":"stopping"}`。停会**结束正在执行的工具**：`toolkit_exec` 杀掉整个进程组、MCP 工具结束服务器进程（下次用时重开）、模型请求 / 网页工具 / 机群请求的等待也会被打断——正常情况下几秒内就结束，只有不可中断的外部调用才会拖到客户端兜底 |
 | `GET` | `/api/turns/{turn_id}/events?since=` | **这一轮的事件流**：回放 `since` 之后的事件（`since` 省略 = 全部），然后继续直播；轮次已经跑完也能读（回放缓冲区还在）。每一帧带 `seq`，断线以后拿最后一个 `seq` 接回来就行 |
 | `GET` | `/api/turns/{turn_id}/trajectory` | 单轮完整轨迹（`turn_id` 即 `done` 事件的 `trajectory_id`，也即这一轮的**句柄**） |
 | `GET` / `POST` | `/api/workspaces/{id}/memory` | 工作区长期记忆。`GET` 的每条带 `tier`（`manual`/`strong`/`medium`/`weak`）、`source`、`weight_base`、`weight_effective`（14 天半衰）、`age_days`、`last_write`、`merge_count`；顶层带 `limits`（`manual_cap` 20 / `agent_cap` 100 / 注入预算 24+14+2）与 `evicted`（最近 20 条被挤出的）。`POST {"text":"…"}` 是**人写的记忆**（永久、不衰减），返回 `note` / `merged_into`（相似条目被合并时的 id）/ `evicted`。`DELETE …/memory/{id}` 删一条 |
@@ -70,7 +70,7 @@
 | `GET` | `/api/providers/{name}/models` | 问这个 provider 现在提供哪些模型：服务端用 provider 自己的 key 去问 `GET {api_url}/v1/models`（key 不下发）。返回每个模型的默认配置、来源、新增了哪些、哪些已经不再提供。上游失败返回 502 与原因 |
 | `POST` | `/api/providers/{name}/models` | 把确认后的模型列表写进 `provider.yaml`：`{"models":[{"id":…,"max_context_tokens":…,"max_output_tokens":…,"supports_tools":…,"supports_reasoning":…,"supports_vision":…}]}`。**只改这个 provider 的 `models:` 块**（别的 provider、注释、settings 块原样保留），先校验再替换 |
 | **`POST`** | **`/api/chat`** | **SSE 流式对话（主入口）**。该会话已有轮次在跑时**默认排队**：返回 `200` + `{"queued":{…},"turn_running":true}`（JSON，不是 SSE）。排队消息**默认等这一轮跑完**，然后自己开**新一轮**；带 `{"insert":"now"}` 则由正在跑的这一轮在下一次模型请求之前采纳它（见下「插话：两种时机」）。要替换正在跑的那一轮，带 `{"interrupt": true}`。可带 `limits`（这一轮的预算，见下）、`tools`（这一轮允许用的工具）、`allow_paths`（这一轮额外可碰的目录）、`policy`（这一轮的**策略**，见下「策略与围栏」）、`task_id` / `task_context`（这一轮在做哪个排队任务）、`async`（**提交完就撒手**：见下「回合句柄」） |
-| `POST` | `/api/chat/stop` | 中断当前轮次（对所有人）。**必须带 `{"session_id":"…"}`**，否则 `cancelled` 一直是 false |
+| `POST` | `/api/chat/stop` | 中断当前轮次（对所有人）。**必须带 `{"session_id":"…"}`**，否则 `cancelled` 一直是 false。会结束正在执行的工具（见 `/api/turns/{turn_id}/stop`），并丢弃这一轮里还没被采纳的排队消息（以 `queue_unconsumed` 退回给调用方） |
 | `POST` | `/api/chat/queue` | 把消息排进这个会话的队列。**默认等正在跑的那一轮结束**（然后开新一轮）；带 `{"insert":"now"}` 由那一轮在下一次模型请求之前采纳。没有轮次在跑时，这条消息**自己开一轮**（不再报 409） |
 | `POST` | `/api/chat/queue/cancel` | 取消一条（带 `id`）或全部排队消息 |
 | `GET` | `/api/chat/queue?session_id=` | 查看这个会话的排队消息（每条带 `insert`：`after` / `now`） |
@@ -636,7 +636,7 @@ bash / `$SHELL`，Windows 上是 PowerShell），它跑在一个真正的终端�
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| `GET` | `/api/shell` | 这台机器能不能给终端：`available` / `platform` / `backend`（`pty` / `conpty`）/ `shell` / `reason`（不能的时候为什么） |
+| `GET` | `/api/shell` | 这台机器能不能给终端：`available` / `platform` / `backend`（`pty` / `conpty`）/ `shell` / `reason`（不能的时候为什么），以及上传上限 `upload_max_bytes` / `upload_max_text`（默认 100 MB，见下） |
 | `GET` | `/api/shell/sessions` | 当前所有会话 |
 | `POST` | `/api/shell/session` | 开一个会话：`{"workspace_id":"…","cols":100,"rows":30}`；工作区给了就以它为当前目录。返回 `id` |
 | `GET` | `/api/shell/session/{id}` | 会话状态：shell、当前目录、行列、pid、是否还在跑、退出码 |
@@ -644,7 +644,7 @@ bash / `$SHELL`，Windows 上是 PowerShell），它跑在一个真正的终端�
 | `GET` | `/api/shell/session/{id}/output?cursor=&wait=` | 读输出：`data_b64` 是从 `cursor` 之后的字节，`cursor` 是新的游标；`wait=20000` 表示没有输出就等到超时（长轮询，空闲时零流量）；`ended` / `exit_code` 说明 shell 有没有自己退出；`resync` 表示缓冲区丢过字节，客户端要重画 |
 | `POST` | `/api/shell/session/{id}/resize` | 改终端大小：`{"cols":120,"rows":40}` |
 | `DELETE` | `/api/shell/session/{id}` | 结束这个会话（shell 会被关掉） |
-| `POST` | `/api/shell/session/{id}/upload?name=&dir=` | **上传**：请求体就是文件本身（原始字节，不 base64）。落在会话的目录（shell 启动时所在的工作区，没工作区就是服务端的当前目录），`dir` 指定别的目录（绝对路径，或相对会话目录）。文件名只取最后一段，`../..` 走不出去。上限 32 MB |
+| `POST` | `/api/shell/session/{id}/upload?name=&dir=` | **上传**：请求体就是文件本身（原始字节，不 base64）。落在会话的目录（shell 启动时所在的工作区，没工作区就是服务端的当前目录），`dir` 指定别的目录（绝对路径，或相对会话目录）。文件名只取最后一段，`../..` 走不出去。**上限 100 MB**，可用 `TEA_AGENT_UPLOAD_MB` 按机器改。请求体**边收边写盘**（内存占用与文件大小无关），先写临时文件、最后一个字节到了才改名到目标名；超过上限时按 `Content-Length` 在 body 发出之前就回 `413 too_large` 并关连接（不会白传一遍），临时文件也不会留下 |
 | `GET` | `/api/shell/session/{id}/file?path=` | **下载**：把文件作为附件发回去（流式，大的文件也不占内存）。相对路径按会话的目录算，绝对路径直接用。shell 能看整个机器，下载也一样 |
 
 环境变量 `TEA_AGENT_SHELL=off` 可以把整个功能关掉（`GET /api/shell` 会说为什么）；
@@ -724,7 +724,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `turn_handover` | 这一轮自己结束了，队列里的下一条消息**接手**（`next_turn_id` / `queue_id` / `remaining` / `session_id`）。客户端据此跟到新一轮 |
 | `budget` | 这一轮的预算到点了（`limit` 是撞到的那条：iterations / wall_ms / tool_calls / total_tokens；带 `budget` 与 `budget_used`）。**不是失败**：这一轮是正常结束的 |
 | `done` | 全部结束，带整轮的 `usage` / `metrics` / `content` / `trajectory_id`。`stop_reason` 说明它为什么停（`""` = 模型自己收尾，`budget` = 预算到点，`repeated_output` = 模型在原地打转）；`budget` / `budget_used` 是这一轮的预算和用量 |
-| `stopped` | 被 `/api/chat/stop` 中断 |
+| `stopped` | 被 `/api/chat/stop` 中断。正在执行的工具已经被结束（命令进程组被杀、MCP 服务器进程被杀、卡住的模型/网页请求被断开），这一轮不会自己接着跑 |
 | `error` | `message` / `detail`，外加 `request`（被拒请求的规模：`messages` / `tool_calls` / `bytes`，修过结构时还有 `repaired`） |
 | `ping` | 空闲心跳（15s），用于判断链路存活 |
 | `resync` | 回放缓冲溢出：重新拉一次 `/api/sessions/{sid}`，再从 `oldest_seq` 接着收 |
@@ -732,7 +732,8 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 每帧都带一个从 1 递增的 `seq`（`ping` 除外），断线重连靠它对齐。
 
 上层 agent 只需要：发一条 `POST /api/chat`，读 SSE，看 `tool_result` 有没成功，`done` 结束。
-需要打断就调 `/api/chat/stop`——它会在下一个模型/工具边界停住，已产生的会话照样落盘。
+需要打断就调 `/api/chat/stop`——它会结束这一轮和正在执行的工具（命令进程组、MCP 调用的服务器进程、
+卡住的 HTTP 等待），已产生的会话照样落盘；只有不可中断的外部调用才会拖到客户端超时。
 
 ### 一轮的预算：`limits`（到点是正常结束，不是失败）
 

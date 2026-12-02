@@ -12,6 +12,8 @@
 #include <random>
 #include <sstream>
 
+#include "log.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -952,6 +954,42 @@ std::string sanitize_for_terminal(const std::string& s) {
     }
   }
   return out;
+}
+
+std::size_t upload_max_bytes() {
+  // 100 MB: a build artifact, a log bundle or a model file fits, and it is
+  // still small enough to be a sane thing to send through a relayed tunnel.
+  static const std::size_t kDefault = 100u * 1024u * 1024u;
+  static const std::size_t kCeiling = 10u * 1024u * 1024u * 1024u;  // 10 GB
+  static const std::size_t kFloor = 1024u * 1024u;                  // 1 MB
+
+  static const std::size_t resolved = []() -> std::size_t {
+    const char* raw = std::getenv("TEA_AGENT_UPLOAD_MB");
+    if (!raw || !*raw) return kDefault;
+    char* end = nullptr;
+    const long long mb = std::strtoll(raw, &end, 10);
+    if (end == raw || *end != '\0' || mb <= 0) {
+      LOG_WARN("upload: ignoring TEA_AGENT_UPLOAD_MB=", raw, " (needs a positive integer)");
+      return kDefault;
+    }
+    const std::size_t bytes = static_cast<std::size_t>(mb) * 1024u * 1024u;
+    if (bytes < kFloor || bytes > kCeiling) {
+      LOG_WARN("upload: ignoring TEA_AGENT_UPLOAD_MB=", raw, " (allowed: 1-10240)");
+      return kDefault;
+    }
+    return bytes;
+  }();
+  return resolved;
+}
+
+std::string upload_max_text() {
+  const std::size_t bytes = upload_max_bytes();
+  const std::size_t mb = bytes / (1024u * 1024u);
+  if (mb * 1024u * 1024u == bytes) return std::to_string(mb) + " MB";
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.1f MB",
+                static_cast<double>(bytes) / (1024.0 * 1024.0));
+  return buf;
 }
 
 }  // namespace tea

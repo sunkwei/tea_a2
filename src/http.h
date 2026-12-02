@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include <atomic>
+
 namespace tea {
 
 struct HttpHeader {
@@ -48,6 +50,17 @@ struct HttpRequest {
   /// Streaming callers use this so a long SSE response does not grow unbounded.
   size_t body_limit = 0;
   bool follow_redirects = true;
+  /// Stop waiting when this flag is set (the user pressed 中断).
+  ///
+  /// The transfer is not just abandoned between chunks: a backend that is
+  /// waiting for bytes that never come (a provider that thought for five
+  /// minutes before its first token, a half-open connection) wakes up at least
+  /// every 200 ms and gives up. Without this, "stop" waited for the read
+  /// timeout, which is ten minutes for a chat request - the turn looked like
+  /// it had ignored the button.
+  ///
+  /// Null => the transfer runs to completion (or the read timeout).
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 struct HttpResponse {

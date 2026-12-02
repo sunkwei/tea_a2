@@ -74,6 +74,15 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .note.warn { color: var(--warn); }
+  /* 上传进度条：只在文件超过 1 MB 时出现，传完隐藏（见 tunnel_terminal.js）。 */
+  .progress {
+    height: 4px; border-radius: 2px; overflow: hidden; background: #1d222a;
+  }
+  .progress.hidden { display: none; }
+  .progress-fill {
+    height: 100%; width: 0; border-radius: 2px; background: var(--accent);
+    transition: width .12s linear;
+  }
   /* The input is invisible: it only exists to receive the keyboard (and the
      IME needs a real input to compose into). */
   .hidden-input {
@@ -100,6 +109,10 @@
   <div class="screen" id="screen">
     <div class="rows" id="rows"></div>
     <div class="cursor hidden" id="cursor"></div>
+  </div>
+  <div class="progress hidden" id="progress" role="progressbar"
+       aria-label="上传进度" aria-valuemin="0" aria-valuemax="100">
+    <div class="progress-fill" id="progress-fill"></div>
   </div>
   <div class="foot">
     <input class="path" id="path" placeholder="文件名（上传/下载用，留空＝当前目录）">

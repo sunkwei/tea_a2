@@ -297,6 +297,10 @@ ChatResult attempt_once(const ChatRequest& req, const std::string& url, const st
   http.connect_timeout_ms = req.connect_timeout_ms;
   http.read_timeout_ms = req.read_timeout_ms;
   http.body_limit = req.stream ? 65536u : 0u;
+  // The HTTP layer watches this flag too: without it a "thinking" provider
+  // that sends nothing, and a half-open connection, were only noticed on the
+  // next chunk - i.e. after the read timeout (ten minutes by default).
+  http.cancel = cancel;
   http.headers.push_back(HttpHeader{"Authorization", "Bearer " + req.api_key});
   http.headers.push_back(HttpHeader{"Accept", req.stream ? "text/event-stream" : "application/json"});
   http.headers.push_back(HttpHeader{"Accept-Encoding", "identity"});
@@ -387,6 +391,12 @@ ChatResult attempt_once(const ChatRequest& req, const std::string& url, const st
   result.elapsed_ms = now_ms() - started;
   // The provider may say when to come back; honour it instead of guessing.
   result.retry_after_ms = parse_retry_after(res.header("Retry-After"));
+
+  // The flag may have been set while the request was waiting for bytes that
+  // never came; the chunk callback never ran, so the transfer layer's verdict
+  // ("cancelled by user") is what tells the difference between "stopped" and
+  // "the network broke".
+  if (cancel != nullptr && cancel->load()) result.cancelled = true;
 
   if (result.cancelled) {
     result.error = "cancelled";

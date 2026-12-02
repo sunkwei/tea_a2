@@ -47,6 +47,14 @@ bool socket_would_block(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == 
 bool socket_timed_out(int e) { return e == ETIMEDOUT; }
 #endif
 
+/// How long one wait inside the TLS layer may take before it looks at the
+/// stop flag again. Short enough for the 中断 button, long enough that a
+/// silent provider costs nothing.
+constexpr int kWaitSliceMs = 200;
+
+/// The handshake gets this long when the caller did not name a timeout.
+constexpr int kDefaultHandshakeTimeoutMs = 30000;
+
 std::string mbedtls_error_text(int code) {
   char buffer[256];
   std::memset(buffer, 0, sizeof(buffer));
@@ -75,6 +83,11 @@ class MbedTlsStream : public TlsStream {
     mbedtls_ssl_config_free(&conf_);
     mbedtls_ctr_drbg_free(&drbg_);
     mbedtls_entropy_free(&entropy_);
+  }
+
+  void set_wait_policy(const std::atomic<bool>* cancel, int timeout_ms) override {
+    cancel_ = cancel;
+    timeout_ms_ = timeout_ms;
   }
 
   bool handshake(const std::string& host, std::string* err) {
@@ -111,10 +124,23 @@ class MbedTlsStream : public TlsStream {
     mbedtls_ssl_set_hostname(&ssl_, host.c_str());
     mbedtls_ssl_set_bio(&ssl_, this, &MbedTlsStream::bio_send, &MbedTlsStream::bio_recv, nullptr);
 
+    const int budget = timeout_ms_ > 0 ? timeout_ms_ : kDefaultHandshakeTimeoutMs;
+    const int64_t deadline = now_ms() + budget;
     for (;;) {
       rc = mbedtls_ssl_handshake(&ssl_);
       if (rc == 0) break;
-      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        if (cancelled()) {
+          *err = "cancelled by user";
+          return false;
+        }
+        if (now_ms() >= deadline) {
+          *err = "TLS handshake timed out";
+          return false;
+        }
+        wait_socket(rc == MBEDTLS_ERR_SSL_WANT_WRITE, slice_left(deadline));
+        continue;
+      }
       if (rc == MBEDTLS_ERR_SSL_TIMEOUT) {
         *err = "TLS handshake timed out";
         return false;
@@ -129,11 +155,31 @@ class MbedTlsStream : public TlsStream {
 
   int read(char* buffer, std::size_t capacity, std::string* err) {
     if (capacity == 0) return 0;
+    const int64_t deadline = timeout_ms_ > 0 ? now_ms() + timeout_ms_ : 0;
     for (;;) {
       const int rc = mbedtls_ssl_read(&ssl_, reinterpret_cast<unsigned char*>(buffer), capacity);
       if (rc > 0) return rc;
       if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
-      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        // mbedTLS asks for more bytes: the record is half here, or the socket
+        // timed out on its own. Either way this is *not* a reason to call
+        // mbedtls_ssl_read again straight away - doing that spin-waited
+        // forever and swallowed both the read timeout and the stop flag.
+        if (cancelled()) {
+          *err = "cancelled by user";
+          return -1;
+        }
+        if (deadline > 0 && now_ms() >= deadline) {
+          *err = "TLS read timed out";
+          return -1;
+        }
+        const int ready = wait_socket(rc == MBEDTLS_ERR_SSL_WANT_WRITE, slice_left(deadline));
+        if (ready < 0) {
+          *err = std::string("TLS read failed: ") + std::strerror(socket_last_error());
+          return -1;
+        }
+        continue;
+      }
       if (rc == MBEDTLS_ERR_SSL_TIMEOUT) {
         *err = "TLS read timed out";
         return -1;
@@ -145,6 +191,7 @@ class MbedTlsStream : public TlsStream {
 
   bool write(const char* data, std::size_t length, std::string* err) {
     std::size_t written = 0;
+    const int64_t deadline = timeout_ms_ > 0 ? now_ms() + timeout_ms_ : 0;
     while (written < length) {
       const int rc = mbedtls_ssl_write(&ssl_,
                                        reinterpret_cast<const unsigned char*>(data + written),
@@ -153,7 +200,22 @@ class MbedTlsStream : public TlsStream {
         written += static_cast<std::size_t>(rc);
         continue;
       }
-      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+      if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        if (cancelled()) {
+          *err = "cancelled by user";
+          return false;
+        }
+        if (deadline > 0 && now_ms() >= deadline) {
+          *err = "TLS write timed out";
+          return false;
+        }
+        const int ready = wait_socket(rc == MBEDTLS_ERR_SSL_WANT_WRITE, slice_left(deadline));
+        if (ready < 0) {
+          *err = std::string("TLS write failed: ") + std::strerror(socket_last_error());
+          return false;
+        }
+        continue;
+      }
       *err = std::string("TLS write failed: ") + mbedtls_error_text(rc);
       return false;
     }
@@ -162,18 +224,7 @@ class MbedTlsStream : public TlsStream {
 
   int wait_readable(int timeout_ms) {
     if (mbedtls_ssl_get_bytes_avail(&ssl_) > 0) return 1;
-    fd_set read_set;
-    FD_ZERO(&read_set);
-    FD_SET(fd_, &read_set);
-    timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-#ifdef _WIN32
-    const int rc = ::select(0, &read_set, nullptr, nullptr, &tv);
-#else
-    const int rc = ::select(static_cast<int>(fd_) + 1, &read_set, nullptr, nullptr, &tv);
-#endif
-    return rc;
+    return wait_socket(false, timeout_ms);
   }
 
   bool has_pending() const { return mbedtls_ssl_get_bytes_avail(&ssl_) > 0; }
@@ -190,6 +241,35 @@ class MbedTlsStream : public TlsStream {
   }
 
  private:
+  bool cancelled() const { return cancel_ != nullptr && cancel_->load(); }
+
+  /// How long the next wait may take: the slice, or what is left of the
+  /// caller's deadline when that is shorter.
+  static int slice_left(int64_t deadline) {
+    if (deadline <= 0) return kWaitSliceMs;
+    const int64_t left = deadline - now_ms();
+    if (left <= 0) return 0;
+    return left < kWaitSliceMs ? static_cast<int>(left) : kWaitSliceMs;
+  }
+
+  /// Wait for the socket to become readable/writable.
+  /// > 0 ready, 0 timed out, -1 error.
+  int wait_socket(bool want_write, int timeout_ms) {
+    if (timeout_ms < 0) timeout_ms = 0;
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(fd_, &fds);
+    timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+#ifdef _WIN32
+    return ::select(0, want_write ? nullptr : &fds, want_write ? &fds : nullptr, nullptr, &tv);
+#else
+    return ::select(static_cast<int>(fd_) + 1, want_write ? nullptr : &fds,
+                    want_write ? &fds : nullptr, nullptr, &tv);
+#endif
+  }
+
   static int bio_recv(void* ctx, unsigned char* buffer, std::size_t length) {
     MbedTlsStream* self = static_cast<MbedTlsStream*>(ctx);
     const int want = length > 0x7fffffff ? 0x7fffffff : static_cast<int>(length);
@@ -218,6 +298,10 @@ class MbedTlsStream : public TlsStream {
   mbedtls_ssl_config conf_;
   mbedtls_ctr_drbg_context drbg_;
   mbedtls_entropy_context entropy_;
+  /// The turn's stop flag and how long one read may take (see
+  /// TlsStream::set_wait_policy).
+  const std::atomic<bool>* cancel_ = nullptr;
+  int timeout_ms_ = 0;
 };
 
 }  // namespace

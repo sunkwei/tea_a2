@@ -235,6 +235,10 @@ class AppendFile {
   bool open(const std::string& path, bool truncate = false);
   bool is_open() const { return open_; }
   bool write(const std::string& data);
+  /// Write raw bytes. The same as write(const std::string&) but without
+  /// making a copy of the chunk first: the upload path writes the socket's
+  /// own buffer, several hundred megabytes of it.
+  bool write(const char* data, size_t len);
   void close();
   uint64_t size() const;
   const std::string& path() const { return path_; }
@@ -245,6 +249,39 @@ class AppendFile {
   std::string path_;
   uint64_t base_size_ = 0;  // size when the file was opened
   uint64_t written_ = 0;    // bytes appended by this handle
+};
+
+/// A file that is written in pieces and only appears under its final name
+/// once the last piece is in.
+///
+/// The bytes go to `<path>.tmp-<pid>-<n>` next to the target and are renamed
+/// over it when the writer is committed, so a reader never sees a half-written
+/// file and an interrupted write leaves nothing behind. This is what the web
+/// terminal's upload uses: the body can be 300 MB and must not sit in memory.
+class AtomicFileWriter {
+ public:
+  explicit AtomicFileWriter(const std::string& path);
+  ~AtomicFileWriter();
+  AtomicFileWriter(const AtomicFileWriter&) = delete;
+  AtomicFileWriter& operator=(const AtomicFileWriter&) = delete;
+
+  /// Open the temporary file next to the target.
+  bool open(std::string* err = nullptr);
+  /// Write one piece. False when the write failed.
+  bool write(const char* data, size_t len);
+  /// Rename the temporary file over the target. False on failure.
+  bool commit(std::string* err = nullptr);
+  /// Throw the temporary file away; the target keeps its old content.
+  void abort();
+  /// How many bytes have been written so far.
+  uint64_t bytes() const { return written_; }
+
+ private:
+  std::string target_;
+  std::string temp_;
+  AppendFile file_;
+  uint64_t written_ = 0;
+  bool committed_ = false;
 };
 
 // --------------------------------------------------------------------------
@@ -272,5 +309,24 @@ std::string sanitize_for_terminal(const std::string& s);
 /// Windows, strerror(errno) elsewhere. Call it immediately after the failing
 /// API call.
 std::string last_os_error();
+
+// --------------------------------------------------------------------------
+// uploads
+// --------------------------------------------------------------------------
+/// The largest file the web terminals accept, in bytes.
+///
+/// 100 MB by default. The number lives here, not in the two HTTP layers that
+/// enforce it (the agent's `/api/shell/.../upload` and the tunnel terminal's
+/// `/api/term/.../upload`), because they are built from separate binaries and
+/// two limits that drifted apart would be a bug nobody could see.
+///
+/// `TEA_AGENT_UPLOAD_MB` lowers (or raises) it per machine: a device with a
+/// small disk can say 20, a desktop can say 500. A malformed or out-of-range
+/// value is ignored and the default kept - a typo must not make the terminal
+/// refuse every file.
+std::size_t upload_max_bytes();
+
+/// The same number the way the UI shows it: "100 MB".
+std::string upload_max_text();
 
 }  // namespace tea

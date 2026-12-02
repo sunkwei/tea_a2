@@ -523,7 +523,8 @@ bool McpClient::notify(const std::string& method, const nlohmann::json& params) 
 }
 
 bool McpClient::request(const std::string& method, const nlohmann::json& params, int timeout_ms,
-                        nlohmann::json* result, nlohmann::json* error, std::string* err) {
+                        nlohmann::json* result, nlohmann::json* error, std::string* err,
+                        const std::atomic<bool>* cancel) {
   std::shared_ptr<Pending> pending(new Pending());
   int64_t id = 0;
   {
@@ -547,9 +548,35 @@ bool McpClient::request(const std::string& method, const nlohmann::json& params,
   }
 
   std::unique_lock<std::mutex> lock(mu_);
-  const bool answered = cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                                     [&pending]() { return pending->done; });
+  // Wait in slices, not in one long call: a tool that hangs must not keep the
+  // turn alive after the user pressed 中断 (see McpClient::call_tool).
+  const int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
+  bool answered = false;
+  bool cancelled = false;
+  for (;;) {
+    if (pending->done) {
+      answered = true;
+      break;
+    }
+    if (cancel != nullptr && cancel->load()) {
+      cancelled = true;
+      break;
+    }
+    int slice = 100;
+    if (deadline > 0) {
+      const int64_t left = deadline - now_ms();
+      if (left <= 0) break;
+      if (left < slice) slice = static_cast<int>(left);
+    }
+    cv_.wait_for(lock, std::chrono::milliseconds(slice),
+                 [&pending]() { return pending->done; });
+  }
   pending_.erase(id);
+  lock.unlock();
+  if (cancelled) {
+    if (err) *err = "cancelled by user";
+    return false;
+  }
   if (!answered) {
     if (err) {
       *err = "the MCP server did not answer '" + method + "' within " +
@@ -839,7 +866,8 @@ void McpClient::disconnect() {
 // ---------------------------------------------------------------------------
 
 bool McpClient::call_tool(const std::string& tool, const nlohmann::json& arguments,
-                           McpCallResult* out, std::string* err) {
+                           McpCallResult* out, std::string* err,
+                           const std::atomic<bool>* cancel) {
   if (!connected()) {
     if (err) *err = "the MCP server '" + cfg_.name + "' is not connected";
     return false;
@@ -851,8 +879,16 @@ bool McpClient::call_tool(const std::string& tool, const nlohmann::json& argumen
   nlohmann::json result;
   nlohmann::json error;
   std::string request_error;
-  if (!request("tools/call", params, cfg_.timeout_ms, &result, &error, &request_error)) {
+  if (!request("tools/call", params, cfg_.timeout_ms, &result, &error, &request_error, cancel)) {
     if (err) *err = request_error;
+    // The user stopped the turn while the tool was running. The call is not
+    // cancellable over the protocol, so the only way to stop the *work* (and
+    // not just stop waiting for it) is to end the server process; the
+    // registry starts a fresh one the next time a tool is needed.
+    if (cancel != nullptr && *err == "cancelled by user") {
+      LOG_INFO("mcp: server '", cfg_.name, "' killed: the tool call was cancelled by the user");
+      disconnect();
+    }
     return false;
   }
 
@@ -1075,7 +1111,8 @@ nlohmann::json McpRegistry::openai_tools() {
 }
 
 bool McpRegistry::call(const std::string& full_name, const nlohmann::json& arguments,
-                        McpCallResult* out, std::string* err) {
+                        McpCallResult* out, std::string* err,
+                        const std::atomic<bool>* cancel) {
   if (!enabled()) {
     if (err) *err = "no MCP server is configured";
     return false;
@@ -1089,7 +1126,7 @@ bool McpRegistry::call(const std::string& full_name, const nlohmann::json& argum
     const std::vector<McpTool>& tools = client->tools();
     for (std::size_t k = 0; k < tools.size(); ++k) {
       if (tools[k].full_name != full_name) continue;
-      return client->call_tool(tools[k].name, arguments, out, err);
+      return client->call_tool(tools[k].name, arguments, out, err, cancel);
     }
   }
   if (err) *err = "there is no MCP tool called '" + full_name + "'";

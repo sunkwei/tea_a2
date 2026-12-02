@@ -610,7 +610,7 @@ a2_tunnel --role agent --target terminal
 | 敲命令 | 键盘直接进那个 pty / ConPTY（真 shell，不是假回显） |
 | 往回翻 | 滚轮翻回滚缓冲（1000 行） |
 | 选字复制 | 自己画的选区（画面每次输出都会重建，浏览器原生选区当场就没了） |
-| 上传 / 下载 | 文件从远端进出，落在这个 shell 的工作目录里 |
+| 上传 / 下载 | 文件从远端进出，落在这个 shell 的工作目录里（上传上限 **100 MB**，同一个 `TEA_AGENT_UPLOAD_MB` 控制；>1 MB 有进度条，body 边过隧道边写盘） |
 
 接口和 a2 的 `/api/shell/*` 一个形状（`/api/term/session/...`），
 所以浏览器那一半是同一个 VT 引擎（`web/term.js`），两边屏幕长得一模一样。

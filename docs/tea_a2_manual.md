@@ -131,6 +131,7 @@ WARNING 顶出屏幕。排查时 `--console-level debug` 就能在终端跟着�
 | `TEA_AGENT_HTTP_THREADS_MAX` | HTTP 线程池上限（每条 SSE 占一个线程） | `128`（下限 16） |
 | `TEA_AGENT_MAX_SUBSCRIBERS` | 一轮能被几个浏览器同时跟着看 | `8` |
 | `TEA_AGENT_MAX_ACTIVE_TURNS` | 同时能跑几轮 | `24` |
+| `TEA_AGENT_UPLOAD_MB` | 网页终端 / 隧道终端的上传上限（MB，1–10240） | `100` |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 代理（WinHTTP 后端会看） | |
 
 `TEA_AGENT_HOME` 与 `--tea-home` 同时给，以**命令行**为准。

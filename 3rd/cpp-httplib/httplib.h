@@ -2308,6 +2308,22 @@ public:
 
   Server &set_payload_max_length(size_t length);
 
+  // PATCH (tea_a2): a POST route that reads its body through a
+  // ContentReader, with this route's own body limit.
+  //
+  // The server-wide payload_max_length_ protects the process: a body that
+  // arrives through a normal handler is buffered in RAM, so the cap has to
+  // stay small. But one route -- the web terminal's upload -- must take a
+  // 300 MB file. Raising the server-wide cap for that would let *every*
+  // route buffer 300 MB.
+  //
+  // So the cap is per route: the route that streams its body to disk may
+  // take more, but only as much as it declares here. A route without an
+  // entry keeps the server-wide cap. The limit travels with the
+  // registration, so the pattern is written down once.
+  Server &Post(const std::string &pattern, HandlerWithContentReader handler,
+               size_t payload_limit);
+
   Server &set_static_file_compression(bool on);
   Server &set_static_file_compression_min_length(size_t length);
   Server &set_static_file_compression_max_length(size_t length);
@@ -2382,6 +2398,8 @@ protected:
   time_t idle_interval_sec_ = CPPHTTPLIB_IDLE_INTERVAL_SECOND;
   time_t idle_interval_usec_ = CPPHTTPLIB_IDLE_INTERVAL_USECOND;
   size_t payload_max_length_ = CPPHTTPLIB_PAYLOAD_MAX_LENGTH;
+  // PATCH (tea_a2): per-route body limits (see the Post() overload).
+  std::unordered_map<std::string, size_t> route_payload_max_length_;
   bool static_file_compression_ = false;
   size_t static_file_compression_min_length_ =
       CPPHTTPLIB_STATIC_FILE_COMPRESSION_MIN_LENGTH;
@@ -2466,10 +2484,18 @@ private:
                                           ContentReceiver receiver,
                                           FormDataHeader multipart_header,
                                           ContentReceiver multipart_receiver);
+  // PATCH (tea_a2): the body limit that applies to this request: the
+  // route's own limit when it has one, the server-wide cap otherwise.
+  size_t payload_limit_for(const Request &req) const;
+  // PATCH (tea_a2): payload_limit is the cap for this request's body: the
+  // route's own limit when it has one, the server-wide cap otherwise. It is
+  // a parameter because only the streaming path may use the bigger number:
+  // a route that buffers the body in memory must stay under the global cap.
   bool read_content_core(Stream &strm, Request &req, Response &res,
                          ContentReceiver receiver,
                          FormDataHeader multipart_header,
-                         ContentReceiver multipart_receiver) const;
+                         ContentReceiver multipart_receiver,
+                         size_t payload_limit) const;
 
   virtual bool process_and_close_socket(socket_t sock);
 
@@ -13406,6 +13432,22 @@ inline Server &Server::set_payload_max_length(size_t length) {
   return *this;
 }
 
+// PATCH (tea_a2): see the declaration for what this is for.
+inline Server &Server::Post(const std::string &pattern,
+                            HandlerWithContentReader handler,
+                            size_t payload_limit) {
+  route_payload_max_length_[pattern] = payload_limit;
+  return add_handler(post_handlers_for_content_reader_, pattern,
+                     std::move(handler));
+}
+
+// PATCH (tea_a2): see the declaration for what this is for.
+inline size_t Server::payload_limit_for(const Request &req) const {
+  auto it = route_payload_max_length_.find(req.matched_route);
+  return (it == route_payload_max_length_.end()) ? payload_max_length_
+                                                 : it->second;
+}
+
 inline Server &Server::set_static_file_compression(bool on) {
   static_file_compression_ = on;
   return *this;
@@ -13764,7 +13806,10 @@ inline bool Server::read_content(Stream &strm, Request &req, Response &res) {
               content.append(buf, n);
             }
             return true;
-          })) {
+          },
+          // The body of this request goes into memory, so it stays under the
+          // server-wide cap whatever the route's own limit says.
+          payload_max_length_)) {
     const auto &content_type = req.get_header_value("Content-Type");
     if (detail::extract_media_type(content_type) ==
         "application/x-www-form-urlencoded") {
@@ -13783,14 +13828,20 @@ inline bool Server::read_content(Stream &strm, Request &req, Response &res) {
 inline bool Server::read_content_with_content_receiver(
     Stream &strm, Request &req, Response &res, ContentReceiver receiver,
     FormDataHeader multipart_header, ContentReceiver multipart_receiver) {
+  // The body is handed to the caller as it arrives (the web terminal's upload
+  // writes it straight to disk), so this path may use the route's own limit.
+  // The route is known by now: dispatch_request_for_content_reader sets
+  // req.matched_route before it calls the handler.
   return read_content_core(strm, req, res, std::move(receiver),
                            std::move(multipart_header),
-                           std::move(multipart_receiver));
+                           std::move(multipart_receiver),
+                           payload_limit_for(req));
 }
 
 inline bool Server::read_content_core(
     Stream &strm, Request &req, Response &res, ContentReceiver receiver,
-    FormDataHeader multipart_header, ContentReceiver multipart_receiver) const {
+    FormDataHeader multipart_header, ContentReceiver multipart_receiver,
+    size_t payload_limit) const {
   detail::FormDataParser multipart_form_data_parser;
   ContentReceiverWithProgress out;
 
@@ -13820,8 +13871,8 @@ inline bool Server::read_content_core(
 #if !defined(CPPHTTPLIB_SSL_ENABLED)
   if (!req.has_header("Content-Length") &&
       !detail::is_chunked_transfer_encoding(req.headers)) {
-    if (!detail::is_connection_persistent(req) && payload_max_length_ > 0 &&
-        payload_max_length_ < (std::numeric_limits<size_t>::max)()) {
+    if (!detail::is_connection_persistent(req) && payload_limit > 0 &&
+        payload_limit < (std::numeric_limits<size_t>::max)()) {
       auto has_data = strm.is_readable();
       if (!has_data) {
         auto s = strm.socket();
@@ -13834,7 +13885,7 @@ inline bool Server::read_content_core(
         // length-framed and chunked paths below, so payload_max_length_ is
         // enforced on the decompressed size here too instead of only on the
         // compressed wire bytes.
-        return detail::read_content(strm, req, payload_max_length_, res.status,
+        return detail::read_content(strm, req, payload_limit, res.status,
                                     nullptr, out, true);
       }
     }
@@ -13854,8 +13905,8 @@ inline bool Server::read_content_core(
     strm.write("\r\n");
   }
 
-  if (!detail::read_content(strm, req, payload_max_length_, res.status, nullptr,
-                            out, true)) {
+  if (!detail::read_content(strm, req, payload_limit, res.status, nullptr, out,
+                            true)) {
     return false;
   }
 

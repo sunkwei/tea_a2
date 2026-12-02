@@ -130,7 +130,8 @@ void configure_nss_for_static_build() {
 #endif
 }
 
-tea_socket_t tcp_connect(const std::string& host, int port, int timeout_ms, std::string* err) {
+tea_socket_t tcp_connect(const std::string& host, int port, int timeout_ms,
+                         const std::atomic<bool>* cancel, std::string* err) {
   ensure_winsock();
   configure_nss_for_static_build();
   addrinfo hints{};
@@ -158,21 +159,52 @@ tea_socket_t tcp_connect(const std::string& host, int port, int timeout_ms, std:
     if (!connected) {
       const int e = last_socket_error();
       if (error_is_timeout(e)) {
-        if (wait_ready(s, true, timeout_ms) > 0) {
-          int so_error = 0;
-#ifdef _WIN32
-          int len = sizeof(so_error);
-#else
-          socklen_t len = sizeof(so_error);
-#endif
-          if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len) == 0 &&
-              so_error == 0) {
-            connected = true;
-          } else {
-            last_error = socket_error_text(so_error);
+        // Wait in slices when a stop flag exists, so pressing 中断 while the
+        // provider's host is unreachable does not sit in connect() for the
+        // whole connect timeout.
+        const int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
+        for (;;) {
+          if (cancel != nullptr && cancel->load()) {
+            last_error = "cancelled by user";
+            break;
           }
-        } else {
-          last_error = "connection timed out";
+          int slice = timeout_ms;
+          if (cancel != nullptr) {
+            slice = 200;
+            if (deadline > 0) {
+              const int64_t left = deadline - now_ms();
+              if (left <= 0) {
+                last_error = "connection timed out";
+                break;
+              }
+              if (left < slice) slice = static_cast<int>(left);
+            }
+          }
+          const int ready = wait_ready(s, true, slice);
+          if (ready > 0) {
+            int so_error = 0;
+#ifdef _WIN32
+            int len = sizeof(so_error);
+#else
+            socklen_t len = sizeof(so_error);
+#endif
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len) ==
+                    0 &&
+                so_error == 0) {
+              connected = true;
+            } else {
+              last_error = socket_error_text(so_error);
+            }
+            break;
+          }
+          if (ready < 0) {
+            last_error = socket_error_text(last_socket_error());
+            break;
+          }
+          if (cancel == nullptr) {
+            last_error = "connection timed out";
+            break;
+          }
         }
       } else {
         last_error = socket_error_text(e);
@@ -206,9 +238,14 @@ tea_socket_t tcp_connect(const std::string& host, int port, int timeout_ms, std:
   return fd;
 }
 
-bool send_all_fd(tea_socket_t fd, const std::string& data, int timeout_ms, std::string* err) {
+bool send_all_fd(tea_socket_t fd, const std::string& data, int timeout_ms,
+                 const std::atomic<bool>* cancel, std::string* err) {
   size_t sent = 0;
   while (sent < data.size()) {
+    if (cancel != nullptr && cancel->load()) {
+      *err = "cancelled by user";
+      return false;
+    }
     const int n = ::send(fd, data.data() + sent, static_cast<int>(data.size() - sent),
                          TEA_SEND_FLAGS);
     if (n > 0) {
@@ -217,14 +254,56 @@ bool send_all_fd(tea_socket_t fd, const std::string& data, int timeout_ms, std::
     }
     const int e = last_socket_error();
     if (error_is_timeout(e)) {
-      if (wait_ready(fd, true, timeout_ms) > 0) continue;
-      *err = "send timed out";
-      return false;
+      if (cancel == nullptr) {
+        if (wait_ready(fd, true, timeout_ms) > 0) continue;
+        *err = "send timed out";
+        return false;
+      }
+      // With a stop flag, wait in slices (a provider that stops reading the
+      // request must not make "stop" wait for the whole send timeout).
+      const int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
+      for (;;) {
+        if (cancel->load()) {
+          *err = "cancelled by user";
+          return false;
+        }
+        int slice = 200;
+        if (deadline > 0) {
+          const int64_t left = deadline - now_ms();
+          if (left <= 0) {
+            *err = "send timed out";
+            return false;
+          }
+          if (left < slice) slice = static_cast<int>(left);
+        }
+        const int ready = wait_ready(fd, true, slice);
+        if (ready > 0) break;
+        if (ready < 0) {
+          *err = "send failed: " + socket_error_text(last_socket_error());
+          return false;
+        }
+      }
+      continue;
     }
     *err = "send failed: " + socket_error_text(e);
     return false;
   }
   return true;
+}
+
+/// How long a single socket read may block. Short values are used when the
+/// caller wants to look at a stop flag between reads (see Conn::fill);
+/// otherwise the value chosen at connect time stands.
+void set_recv_timeout_ms(tea_socket_t s, int ms) {
+#ifdef _WIN32
+  DWORD value = static_cast<DWORD>(ms > 0 ? ms : 1);
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&value), sizeof(value));
+#else
+  timeval tv;
+  tv.tv_sec = ms / 1000;
+  tv.tv_usec = (ms % 1000) * 1000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
 }
 
 /// A connection that transparently adds TLS when the URL is https://.
@@ -234,19 +313,49 @@ struct Conn {
   std::string buf;
   bool eof = false;
   std::string err;
+  /// The turn's stop flag, when there is one (see HttpRequest::cancel).
+  const std::atomic<bool>* cancel = nullptr;
+  /// What the socket layer blocks on at most before the loop looks at
+  /// `cancel` again. Only used when `cancel` is set: with no stop button in
+  /// play the caller's read timeout is the deadline, as it always was.
+  int poll_slice_ms = 200;
 
   ~Conn() { close_socket(fd); }
 
+  bool cancelled() const { return cancel != nullptr && cancel->load(); }
+
+  /// How long the next wait may block: the slice, or what is left of the
+  /// caller's deadline when that is shorter.
+  int next_slice(int64_t deadline) const {
+    if (deadline <= 0) return poll_slice_ms;
+    const int64_t left = deadline - now_ms();
+    if (left <= 0) return 0;
+    return left < poll_slice_ms ? static_cast<int>(left) : poll_slice_ms;
+  }
+
   bool send_all(const std::string& data, int timeout_ms, std::string* out_err) {
     if (tls) return tls->write(data.data(), data.size(), out_err);
-    return send_all_fd(fd, data, timeout_ms, out_err);
+    return send_all_fd(fd, data, timeout_ms, cancel, out_err);
   }
 
   /// Pull more bytes into `buf`. Returns false on fatal error (err set).
+  ///
+  /// With a cancel flag the wait happens in small slices: a turn that was
+  /// stopped while the provider was "thinking" must end in a moment, not
+  /// after `read_timeout_ms` (ten minutes).
   bool fill(int timeout_ms) {
     if (eof) return true;
+    const int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
     char tmp[16384];
     if (tls) {
+      // The TLS layer waits for the peer itself: it watches the stop flag and
+      // its own deadline (TlsStream::set_wait_policy), including while a
+      // half-received record sits inside mbedTLS. Slicing the wait out here
+      // would only hide the flag from the one place that can see it.
+      if (cancelled()) {
+        err = "cancelled by user";
+        return false;
+      }
       std::string tls_err;
       const int n = tls->read(tmp, sizeof(tmp), &tls_err);
       if (n > 0) {
@@ -260,22 +369,46 @@ struct Conn {
       err = tls_err.empty() ? "TLS read failed" : tls_err;
       return false;
     }
-    const int n = ::recv(fd, tmp, sizeof(tmp), 0);
-    if (n > 0) {
-      buf.append(tmp, static_cast<size_t>(n));
-      return true;
-    }
-    if (n == 0) {
-      eof = true;
-      return true;
-    }
-    const int e = last_socket_error();
-    if (error_is_timeout(e)) {
-      err = "read timed out after " + std::to_string(timeout_ms) + "ms";
+    for (;;) {
+      if (cancelled()) {
+        err = "cancelled by user";
+        return false;
+      }
+      const int slice = cancel != nullptr ? next_slice(deadline) : (timeout_ms > 0 ? timeout_ms : 0);
+      if (cancel != nullptr && slice == 0) {
+        err = "read timed out after " + std::to_string(timeout_ms) + "ms";
+        return false;
+      }
+      const int ready = wait_ready(fd, false, slice);
+      if (ready < 0) {
+        err = "recv failed: " + socket_error_text(last_socket_error());
+        return false;
+      }
+      if (ready == 0) {
+        if (cancel != nullptr) {
+          if (deadline > 0 && now_ms() >= deadline) {
+            err = "read timed out after " + std::to_string(timeout_ms) + "ms";
+            return false;
+          }
+          continue;  // a slice passed; the cancel check happens at the top
+        }
+        err = "read timed out after " + std::to_string(timeout_ms) + "ms";
+        return false;
+      }
+      const int n = ::recv(fd, tmp, sizeof(tmp), 0);
+      if (n > 0) {
+        buf.append(tmp, static_cast<size_t>(n));
+        return true;
+      }
+      if (n == 0) {
+        eof = true;
+        return true;
+      }
+      const int e = last_socket_error();
+      if (error_is_timeout(e) && cancel != nullptr) continue;  // a slice passed
+      err = "recv failed: " + socket_error_text(e);
       return false;
     }
-    err = "recv failed: " + socket_error_text(e);
-    return false;
   }
 
   bool ensure(size_t need, int timeout_ms) {
@@ -366,10 +499,19 @@ HttpResponse perform_once(const HttpRequest& req, const HttpChunkCallback& on_ch
 
   std::string err;
   Conn conn;
-  conn.fd = tcp_connect(url.host, url.port, req.connect_timeout_ms, &err);
+  conn.cancel = req.cancel;
+  conn.fd = tcp_connect(url.host, url.port, req.connect_timeout_ms, req.cancel, &err);
   if (conn.fd == kInvalidSocket) {
     res.error = err;
     return res;
+  }
+  // tcp_connect used the connect timeout for both socket directions (it is the
+  // only number it has). A read is governed by the read timeout instead: the
+  // connect timeout as the cap on recv() was an accident, and it is what made
+  // a slow provider look like a dead one after 30 seconds.
+  {
+    const int read_ms = req.read_timeout_ms > 0 ? req.read_timeout_ms : 600000;
+    set_recv_timeout_ms(conn.fd, read_ms);
   }
 
   if (url.is_https()) {
@@ -385,10 +527,16 @@ HttpResponse perform_once(const HttpRequest& req, const HttpChunkCallback& on_ch
       res.error = tls_err;
       return res;
     }
+    // The handshake is bounded by the connect timeout, the reads that follow
+    // by the read timeout; both watch the turn's stop flag, so 中断 is seen
+    // even while the provider says nothing at all.
+    if (req.cancel != nullptr) set_recv_timeout_ms(conn.fd, conn.poll_slice_ms);
+    conn.tls->set_wait_policy(req.cancel, req.connect_timeout_ms);
     if (!conn.tls->handshake(url.host, &tls_err)) {
       res.error = tls_err;
       return res;
     }
+    conn.tls->set_wait_policy(req.cancel, req.read_timeout_ms);
     LOG_DEBUG("http: TLS established with ", url.host, " (", conn.tls->description(), ")");
   }
 

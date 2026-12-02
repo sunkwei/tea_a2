@@ -3959,3 +3959,96 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
   这个加载器限制。自己写要重写 resolv.conf/hosts/CNAME 链/压缩指针/截断回退 TCP/超时重试/
   IPv6，而且动态构建仍走 getaddrinfo → 两套行为不一致。`__nss_configure_lookup("hosts",
   "files dns")` 一行就把查找钉回 libc.a 里**自己编进去的** files+dns，绕开所有 dlopen。
+
+## 网页终端上传 100 MB：按路由限额 + 流式落盘（2026-12-02）
+
+- 需求：终端的上传要能传 **100 MB**（原来 32 MB），而且不能把整个文件读进内存——设备内存小。
+- **httplib 的补丁**（`3rd/cpp-httplib/httplib.h`，带 `PATCH (tea_a2)` 注释）：新增
+  `Server::Post(pattern, HandlerWithContentReader, size_t payload_limit)`。**只有走 content-reader 的
+  路由**能用这个大限额（body 逐块交给 handler，不驻留内存）；普通 handler 的 `req.body` 仍受
+  server-wide `payload_max_length_`（64 MB）保护。实现上 `payload_limit_for(req)` 在
+  `read_content_with_content_receiver` 里按 `req.matched_route` 查表——**`matched_route` 在
+  handler 之前写入**，所以时序没问题。
+- **写盘是原子的**：`tea::AtomicFileWriter`（`util.h` / `platform_fs.cpp`）写 `<目标>.tmp-<pid>-<n>`，
+  最后一个字节到了才 `rename`；中途失败/取消 `abort()` 删临时文件。`AppendFile` 新增
+  `write(const char*, size_t)`，不复制 socket 的缓冲。
+- **超限要在 body 发出之前拒**：先看 `Content-Length`，超过 `upload_max_bytes()` 直接
+  `413 too_large` 并返回（不调用 reader）。4xx 响应会让 httplib 加 `Connection: close`，所以
+  没读的 body 不会被当成下一个请求。
+  ⚠️ **chunked 请求超限时 httplib 会清掉我们写的响应体**（`content_reader_payload_too_large`），
+  只能得到裸 413——浏览器 XHR 一定带 `Content-Length`，所以正常路径不受影响。
+- **上限只有一个真相**：`tea::upload_max_bytes()`（`src/util.cpp`，默认 100 MB，
+  `TEA_AGENT_UPLOAD_MB` 覆盖，1–10240，非法值忽略并 WARN）。agent 的 `/api/shell` 与侧载终端的
+  `/api/term` 都在响应里报 `upload_max_bytes` / `upload_max_text`，前端据此**选完文件就拒**并显示上限。
+  两个二进制（tea_agent / a2_tunnel）编译同一份 util.cpp，不会各说各话。
+- **隧道数据面也改了**（`tunnel_sidecar.cpp`）：pump 的 socket 缓冲 16 KB → 64 KB（帧头带长度，
+  新旧侧载互通），并加了**背压**：`dc->bufferedAmount() > 8 MB` 时暂停读本地 socket，否则一条慢
+  隧道会把整个上传堆进侧载进程的内存。终端服务的全局 JSON body 限额降到 8 MB，上传路由单独用
+  `upload_max_bytes()`。
+- **前端**：两个终端页都改成 `XMLHttpRequest` 直传 `File`（不再 `file.arrayBuffer()`），
+  `upload.onprogress` 画进度条；**>1 MB 才显示**进度条。隧道终端页的上传按钮 title 里写上上限。
+- 测试：`tests/smoke_shell_upload.py`（100 MB 真传 + sha256 + 峰值 RSS 增长 < 64 MB + 413 不传 body +
+  `TEA_AGENT_UPLOAD_MB=5` 生效）；`tests/smoke_tunnel_terminal.py` 里加了「100 MB 穿过整条隧道」。
+  ⚠️ 写这类测试的两个坑：①启动的二进制**必须绝对路径**（测试会 chdir 到临时目录）；
+  ② `tests/smoke_tunnel_terminal.py` 里有个本地函数叫 `http`，`import http.client` 会被它遮蔽 →
+  用 `import http.client as http_client`。
+  ⚠️ **shell 会话 id 是 `sh_…`，聊天会话是 `s_…`**：上传/下载用的是 `POST /api/shell/session` 返回的 id，
+  拿 `/api/workspaces/{id}/sessions` 的 id 去上传只会得到 404。
+
+## 「中断」必须真的结束这一轮和正在执行的工具（2026-12-02）
+
+- 现象：点了停止（中断）后，卡在「模型请求」或「MCP 工具」上的轮次不结束，界面像是没反应。
+- 根因有两个：
+  1. **HTTP 客户端只在收到 chunk 时看 cancel 标志**（`llm.cpp` 的 chunk 回调）。provider 在
+     「深度思考」/半开连接上一个字节都不发时，读循环会阻塞到 `read_timeout_ms`（默认 **10 分钟**）。
+  2. **MCP 工具调用没有取消**：`McpClient::request` 用一次 `cv_.wait_for(timeout_ms)` 等答案，
+     工具不返回就等满 `timeout_ms`（mcp.yaml 里常配几分钟）。
+- 修法：
+  - `HttpRequest` 新增 `cancel` 指针（`http.h`）。socket 后端（`http_socket.cpp`）的等待改成
+    **200 ms 一片**的 `select`，每片看一次标志；connect 也按片等。WinHTTP 后端把 receive timeout
+    切成 1 s 片并在 `WinHttpReceiveResponse` / `WinHttpQueryDataAvailable` 的超时错误上重试，
+    直到 cancel 或 `read_timeout_ms` 到点。
+  - **TLS 层的等待在 TLS 层自己身上**（`TlsStream::set_wait_policy(cancel, timeout_ms)`，
+    `tls.h` / `tls.cpp`）。⚠️ 这是第一版踩的坑：原来只在 `Conn::fill` 外层切片、TLS 后端靠
+    `SO_RCVTIMEO`，结果 `bio_recv` 把 `EAGAIN`/`WANT_READ` 交回 `MbedTlsStream::read()` 之后
+    那里是 `for(;;) continue` 空转 —— 一条半截 record 就能让线程永远回不来：**读超时到不了、
+    停止标志也看不到**（HTTPS provider 上「中断」完全失效，且吃满一个核）。
+    现在 read/write/handshake 都在自己的循环里 `select` 等 socket（200 ms 一片），每片查
+    cancel 与截止时间；`WANT_READ` 只代表「这片刻没数据」，不再立即重试。回归：
+    `tests/smoke_tls_timeout.py`（7 项，真 TLS mock：正常往返 / 静默超时 / **stop 打断静默读**）。
+  - 所有会等网络的地方都传了 `cancel`：LLM（`llm.cpp`）、网页搜索/抓取（`tools.cpp`
+    `web_tool_post`）、机群（`toolkit_fleet`）、MCP（`McpRegistry::call` / `McpClient::request`）。
+    MCP 的取消语义是**杀掉服务器进程**（协议层没法取消一个 tools/call），下一次用工具时
+    `ensure_connected` 会重开一个——`tests/smoke_interrupt.py` 里用「中断后再调同一个 MCP 服务器
+    的另一个工具必须成功」钉住这件事。
+  - **前端停止按钮**（`web/app.js` 的 `stopStream`）：不再 3 秒后自己断开并提示「这一轮仍在服务端继续」
+    ——那正是「按了停止它还在跑」的观感来源。现在发完 stop 继续跟着，`stopped` 事件到了才收尾；
+    按钮在停止过程中禁用并显示「正在停止…」；20 秒兜底（真有不可中断的外部调用时）才断流并如实说明。
+- 测试：`tests/smoke_interrupt.py` 从 13 项扩到 20 项——新增「provider 收了请求但一个字节都不发」
+  与「MCP 工具永不返回」两种场景，都要求中断后 **15 秒内**收到 `stopped`，且 MCP 的服务器能被重开。
+
+## 夜间日记轮次：一个会话、越写越长，最后自己读自己（2026-12-02）
+
+- 现象：`夜间日记` 会话攒到 340 条消息，第二轮**首帧 187k prompt**，跑 116 步还没收尾。
+- 根因四条，都在 `src/server.cpp::journal_nightly_fire` 一带：
+  1. 轮次复用**同一个会话**且从不清理 → 上一轮的 tool 调用全进了下一轮的 prompt；
+  2. 没有墙钟/迭代预算（`max_wall_ms` 默认 0 = 无限）→ 一轮能跑到天亮；
+  3. 轮次自己的会话出现在 `memory_find(kinds=["conversation"])` 里 → 它读到的是自己昨晚的思考，
+     每一读又变成下一轮的材料（自指）；
+  4. `Workspace::active_on()` 把夜间会话自己算成「那天用过」→ 轮次成为自己再跑一次的理由。
+- 修法：每轮开跑前**清空该会话的 transcript**（页面才是记录，思考不是）；给轮次
+  `max_wall_ms=15min / max_iterations=40 / max_tool_calls=80`；`memory_find_layers` 与
+  `active_on` 都跳过 `journal_nightly.json` 里记的那个 session；上一轮还在跑时不抢（否则
+  `launch_turn` 会把正在跑的那轮换掉）；`journal_nightly.json` 写不进去时用**进程内 map** 兜住
+  一天一轮（否则只读盘会让它每分钟发一轮）。
+- 测试：`tests/smoke_memory_journal_nightly.py` 21 → 28 项（新增「第二轮不继承上一轮 transcript」
+  三条，靠把状态文件的日期改回昨天来模拟第二晚）。
+
+## 网页工具的预算要读**工作区**设置（2026-12-02）
+
+- `toolkit_search` / `toolkit_fetch` 原来只读 `ctx.config->settings`（机器级），而
+  `web_tool_timeout_ms` 是文档里写的**按工作区**可覆盖项（`settings.yaml`）→ 写了也不生效，
+  工具退回默认 60 s。改成 `ctx.workspace->settings()`（机器设置 + 工作区 settings.yaml 的叠加）。
+  `ToolRegistry::timeout_ms` 同样改，否则工具的看门狗与传输层的超时对不上。
+- 回归暴露方式：`tests/smoke_web_tools.py` 的 turn 3 原本靠「socket 读被 connect 超时(2 s)兜住」
+  才过的；去掉那个误用之后露出真问题（60 s）。测试现在把预算写进工作区 `settings.yaml`。

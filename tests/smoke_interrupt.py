@@ -97,6 +97,54 @@ class MockProvider(BaseHTTPRequestHandler):
 
         users = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
         prompt = users[-1] if users else ""
+        last_is_tool = bool(messages) and isinstance(messages[-1], dict) and \
+            messages[-1].get("role") == "tool"
+
+        # A provider that starts the answer (headers go out at once) and then
+        # goes quiet for ever: the client sits in a request that produced no
+        # bytes. Only a transfer that watches the stop flag can get out of it
+        # before the read timeout (ten minutes).
+        if prompt.startswith("silent"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                self.wfile.flush()
+            except OSError:
+                return
+            time.sleep(120)
+            return
+
+        # The MCP tool that never returns. After the interrupt the same session
+        # asks for the MCP `echo` tool: that only works if the stuck server was
+        # killed and a fresh one was started.
+        if prompt.startswith("mcp") and not last_is_tool:
+            # "mcp-echo" is asked once the interrupt is over: answer after its
+            # own tool result (looking at the whole history, because a tail
+            # block may be the last message rather than the tool result).
+            echo_answered = any(
+                isinstance(m, dict) and m.get("role") == "tool" and
+                m.get("tool_call_id") == "call_mcp_echo" for m in messages)
+            if prompt.startswith("mcp-echo") and echo_answered:
+                pass  # fall through to the normal answer below
+            else:
+                if prompt.startswith("mcp-echo"):
+                    call = {"id": "call_mcp_echo", "type": "function",
+                            "function": {"name": "mcp__slow__echo",
+                                         "arguments": json.dumps({"text": "again"})}}
+                else:
+                    call = {"id": "call_mcp_wait", "type": "function",
+                            "function": {"name": "mcp__slow__wait", "arguments": "{}"}}
+                self._sse([
+                    {"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"tool_calls": [call]},
+                                  "finish_reason": None}]},
+                    {"id": "c1", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                ])
+                return
+
         # The first turn of a conversation asks for the tools; the follow-up
         # (the history now has the tool results) answers.
         already_ran = any(m.get("role") == "assistant" and m.get("tool_calls")
@@ -235,6 +283,15 @@ providers:
         max_output_tokens: 4096
         supports_tools: true
 """ % mock_port)
+    # The MCP server with the tool that never returns (see mock_mcp_hang.py).
+    hang_server = os.path.join(REPO_ROOT, "tests", "mock_mcp_hang.py")
+    with open(os.path.join(tmp, "mcp.yaml"), "w", encoding="utf-8") as f:
+        f.write("""servers:
+  slow:
+    command: '%s'
+    args: ['%s']
+    timeout_ms: 600000
+""" % (sys.executable.replace("\\", "/"), hang_server.replace("\\", "/")))
 
     port = free_port()
     proc = subprocess.Popen([
@@ -329,6 +386,66 @@ providers:
         with lock:
             last_structure = structure_ok[-1] if structure_ok else None
         check("the provider saw a complete history", last_structure is True, last_structure)
+
+        # ---- 4. a silent provider does not hold the turn hostage ----------
+        # The request is in flight, headers arrived, then nothing. The old
+        # behaviour was to notice the stop only on the next chunk, i.e. after
+        # the read timeout (ten minutes).
+        with lock:
+            requests_before = len(requests_seen)
+        sid4 = call(port, "POST", "/api/workspaces/%s/sessions" % wid,
+                    {"title": "silent"})[1]["id"]
+        events4 = []
+        turn(port, wid, sid4, "silent", events4)
+        saw_request = wait_until(lambda: len(requests_seen) > requests_before, 30)
+        check("the provider received the request that will hang", saw_request)
+        time.sleep(0.5)
+        stopped_at = time.time()
+        call(port, "POST", "/api/chat/stop", {"session_id": sid4})
+        ended4 = wait_until(lambda: any(e.get("type") == "stopped" for e in events4), 20)
+        elapsed4 = time.time() - stopped_at
+        check("a silent provider does not keep the turn alive",
+              ended4 and elapsed4 < 15, [e.get("type") for e in events4][-5:])
+        check("the turn ended as cancelled, not as a timeout error",
+              bool(ended4) and not any(e.get("type") == "error" for e in events4),
+              [e.get("type") for e in events4][-5:])
+
+        # ---- 5. an MCP tool that never returns is stopped too -------------
+        # The call cannot be cancelled over the MCP protocol: the agent has to
+        # end the server process and start a new one for the next call.
+        sid5 = call(port, "POST", "/api/workspaces/%s/sessions" % wid,
+                    {"title": "mcp"})[1]["id"]
+        events5 = []
+        turn(port, wid, sid5, "mcp", events5)
+        started5 = wait_until(
+            lambda: any(e.get("type") == "tool_start" and "mcp__" in str(e.get("name", ""))
+                        for e in events5), 40)
+        check("the MCP tool call started", started5,
+              [e.get("type") for e in events5][-5:])
+        time.sleep(0.5)
+        stopped_at = time.time()
+        call(port, "POST", "/api/chat/stop", {"session_id": sid5})
+        ended5 = wait_until(lambda: any(e.get("type") == "stopped" for e in events5), 25)
+        elapsed5 = time.time() - stopped_at
+        check("the MCP tool does not keep the turn alive",
+              ended5 and elapsed5 < 15, [e.get("type") for e in events5][-5:])
+        results5 = [e for e in events5 if e.get("type") == "tool_result"]
+        check("the interrupted MCP call says it was cancelled",
+              bool(results5) and results5[0].get("cancelled") is True, results5)
+
+        # The proof that the stuck server was really killed: the same session
+        # asks for another tool of that server, which only works if a fresh
+        # process was started.
+        events6 = []
+        turn(port, wid, sid5, "mcp-echo", events6)
+        done6 = wait_until(lambda: any(e.get("type") == "done" for e in events6), 40)
+        echo_results = [e for e in events6
+                        if e.get("type") == "tool_result" and
+                        "mcp__slow__echo" in str(e.get("name", ""))]
+        check("the MCP server was restarted for the next call",
+              done6 and bool(echo_results) and
+              "HANG-ECHO" in str(echo_results[0].get("output", "")),
+              (done6, echo_results, events6[-3:]))
     finally:
         try:
             proc.terminate()

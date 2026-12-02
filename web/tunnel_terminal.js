@@ -178,6 +178,10 @@
         return;
       }
       meta((cap.shell || 'shell') + ' · ' + (cap.base_dir || ''));
+      // Say the limit where the upload happens instead of only in the error
+      // after a 100 MB attempt.
+      var up = $('btn-upload');
+      if (up && cap.upload_max_text) up.title = '上传文件（上限 ' + cap.upload_max_text + '）';
       return ensureSession();
     }, function (e) {
       meta('连不上远端');
@@ -656,20 +660,80 @@
     else note('这个浏览器不让网页复制：用「下载」把文件拿走，或者手动选中。', true);
   }
 
+  /* ---- 上传进度条 ------------------------------------------------------
+   * 只对超过 1 MB 的文件显示：小文件一闪而过，画进度反而像卡住了。
+   * The body is the File itself: reading it into an ArrayBuffer first would
+   * put a 100 MB file in the browser's memory for no reason. XHR (not fetch)
+   * because only XHR has an upload-progress event. */
+  function uploadProgress(show, ratio) {
+    var bar = $('progress');
+    var fill = $('progress-fill');
+    if (!bar || !fill) return;
+    bar.classList.toggle('hidden', !show);
+    if (show) {
+      var pct = Math.max(0, Math.min(100, Math.round((ratio || 0) * 100)));
+      fill.style.width = pct + '%';
+      bar.setAttribute('aria-valuenow', String(pct));
+    } else {
+      fill.style.width = '0%';
+      bar.removeAttribute('aria-valuenow');
+    }
+  }
+
   function upload(file) {
     if (!state.id) {
       note('还没有会话。', true);
+      return;
+    }
+    var cap = state.cap || {};
+    var max = cap.upload_max_bytes || 0;
+    var maxText = cap.upload_max_text || '100 MB';
+    if (max && file.size > max) {
+      note('上传失败：文件超过 ' + maxText + ' 的上限', true);
       return;
     }
     var dir = ($('path').value || '').trim();
     var url = 'api/term/session/' + encodeURIComponent(state.id) + '/upload?name=' +
               encodeURIComponent(file.name);
     if (dir) url += '&dir=' + encodeURIComponent(dir);
-    api(url, { method: 'POST', raw: file }).then(function (d) {
-      note('已上传：' + (d.path || file.name) + '（' + d.bytes + ' 字节）');
-    }, function (e) {
-      note('上传失败：' + (e && e.message ? e.message : e), true);
-    });
+    var big = file.size > 1024 * 1024;
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (big) uploadProgress(true, 0);
+    if (xhr.upload) {
+      xhr.upload.onprogress = function (ev) {
+        if (!big || !ev.lengthComputable) return;
+        uploadProgress(true, ev.loaded / ev.total);
+      };
+    }
+    xhr.onload = function () {
+      if (big) uploadProgress(false, 0);
+      var d = null;
+      try { d = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { d = null; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        var msg = (d && d.error && d.error.message) || ('HTTP ' + xhr.status);
+        note('上传失败：' + msg, true);
+        return;
+      }
+      note('已上传：' + (d.path || file.name) + '（' + fmtBytes(d.bytes || file.size) + '）');
+    };
+    xhr.onerror = function () {
+      if (big) uploadProgress(false, 0);
+      note('上传失败：连接中断（隧道还在吗？）', true);
+    };
+    xhr.onabort = function () {
+      if (big) uploadProgress(false, 0);
+    };
+    xhr.send(file);
+  }
+
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   function download() {

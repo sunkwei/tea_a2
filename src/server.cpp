@@ -370,9 +370,10 @@ const char* raw_mime_for(const std::string& file_path) {
 constexpr std::size_t kMaxImagesPerMessage = 4;
 constexpr std::size_t kMaxImageBytes = 8u * 1024u * 1024u;
 
-/// How big a file the terminal may upload. Bigger files go through another
-/// route (scp, the file page); this one is for "put this on the device".
-constexpr std::size_t kShellUploadLimit = 32u * 1024u * 1024u;
+/// The largest file the terminal accepts is `upload_max_bytes()` (100 MB by
+/// default, `TEA_AGENT_UPLOAD_MB` overrides it). It is not a constant here
+/// because the tunnel sidecar's terminal must accept exactly the same files,
+/// and the two are separate binaries: the number lives in util.cpp.
 
 /// ---- how many clients the process is willing to carry ----------------------
 ///
@@ -2017,6 +2018,12 @@ struct ApiServer::Impl {
   std::mutex journal_mu;
   std::condition_variable journal_cv;
   bool journal_stop = false;
+  /// The day the round was started for, per workspace, as this process saw it.
+  /// The state file is the durable record; this map is what keeps a run_dir
+  /// that cannot be written (a read-only mount, a full disk) from turning the
+  /// check into one round per minute - the failure that made the nightly
+  /// session pile up. Guarded by `journal_mu`.
+  std::map<std::string, std::string> journal_fired;
 
   /// The messages that are waiting for a turn, per session. The queue belongs
   /// to the **session**, not to the turn: a message that waits for the turn to
@@ -3396,6 +3403,14 @@ void ApiServer::Impl::journal_nightly_check() {
                                    : entries[i].run_dir;
     const NightlyJournalState state = Workspace::journal_nightly_state_at(run_dir);
     if (state.date == today) continue;      // it already ran today
+    {
+      // The durable record is the truth; this is the backstop for when it
+      // cannot be written. Without it a read-only run_dir means a round (and a
+      // model call) every minute.
+      std::lock_guard<std::mutex> lock(journal_mu);
+      auto fired = journal_fired.find(entries[i].id);
+      if (fired != journal_fired.end() && fired->second == today) continue;
+    }
     const nlohmann::json result = journal_nightly_fire(entries[i].id, today);
     if (result.value("ok", false)) {
       LOG_INFO("journal: the nightly round wrote ", today, " for workspace ", entries[i].id,
@@ -3445,6 +3460,35 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
       return out;
     }
     session_id = created.info.id;
+  } else {
+    // A round that is still working is not a round to replace: starting a
+    // second one on the same session would cancel the first (launch_turn
+    // replaces a running turn), and the two would fight over the same page.
+    const std::shared_ptr<ChatTurn> running = find_turn(session_id);
+    if (running && !running->finished()) {
+      out["ok"] = false;
+      out["skipped"] = "the round of " + day + " is still running";
+      return out;
+    }
+    // The transcript of the previous round is not the day's material - it is
+    // last night's thinking (tool calls, memory reads, half-written notes).
+    // Carrying it over made the second night's first frame 187k tokens of the
+    // first night's work, and the model spent the round reading itself instead
+    // of the day. The page is the record; the transcript starts empty.
+    Session prior;
+    if (ws.load_session(session_id, &prior, nullptr) && !prior.messages.empty()) {
+      prior.messages.clear();
+      prior.summary.clear();
+      prior.summary_upto = 0;
+      prior.todos.clear();
+      prior.todo_carry.clear();
+      prior.artifacts.clear();
+      prior.info.updated_at = now_iso8601();
+      std::string reset_err;
+      if (!ws.save_session(prior, &reset_err)) {
+        LOG_WARN("journal: cannot start the round with an empty transcript: ", reset_err);
+      }
+    }
   }
 
   // The window of the day in UTC - the conversation layer is stamped in UTC,
@@ -3479,6 +3523,12 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
                 "toolkit_history_search", "toolkit_workspace_search"};
   spec.tools_given = true;
   spec.request_id = "nightly-journal-" + day;
+  // A round has a life of its own: it writes one page and stops. Without a
+  // ceiling the 2026-12-01 round was still calling tools after 116 steps, and
+  // the check that runs every minute had to keep out of its way.
+  spec.budget.max_wall_ms = 15 * 60 * 1000;
+  spec.budget.max_iterations = 40;
+  spec.budget.max_tool_calls = 80;
 
   TurnError terr;
   std::shared_ptr<ChatTurn> turn = launch_turn(spec, &terr);
@@ -3493,7 +3543,16 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   next.session_id = session_id;
   next.turn_id = turn->turn_id;
   next.at = now_iso8601();
-  ws.journal_nightly_mark(next);
+  {
+    std::lock_guard<std::mutex> lock(journal_mu);
+    journal_fired[workspace_id] = day;
+  }
+  if (!ws.journal_nightly_mark(next)) {
+    // The round is running and the in-memory guard keeps it to one per day in
+    // this process; what was lost is the record that survives a restart.
+    LOG_ERROR("journal: the round for ", day, " runs, but its state could not be written (",
+              ws.run_dir(), "); a restart would run it again");
+  }
 
   out["ok"] = true;
   out["turn_id"] = turn->turn_id;
@@ -8126,6 +8185,10 @@ void ApiServer::Impl::install_routes() {
     j["backend"] = cap.backend;
     j["shell"] = cap.shell;
     j["reason"] = cap.reason;
+    // The UI refuses a too-big file before sending it, and says why. The same
+    // number the upload route enforces, from the one place that defines it.
+    j["upload_max_bytes"] = static_cast<long long>(upload_max_bytes());
+    j["upload_max_text"] = upload_max_text();
     send_json(res, j);
   });
 
@@ -8337,51 +8400,91 @@ void ApiServer::Impl::install_routes() {
   // session's directory (the one the shell started in), or in `dir` when the
   // caller names one (absolute, or relative to that directory). The name is
   // reduced to its last component, so "../../etc/passwd" cannot walk out.
-  svr.Post(R"(/api/shell/session/([^/]+)/upload)",
-           [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    std::string name = req.has_param("name") ? req.get_param_value("name") : "";
-    name = path_filename(name);
-    if (name.empty() || name == "." || name == "..") {
-      send_error(res, 400, "bad_request", "'name' is required");
-      return;
-    }
-    if (req.body.size() > kShellUploadLimit) {
-      send_error(res, 413, "too_large",
-                 "the file is larger than " +
-                     std::to_string(kShellUploadLimit / (1024u * 1024u)) + " MB");
-      return;
-    }
-    std::string dir = session->cwd();
-    if (dir.empty()) dir = path_absolute(".");
-    const std::string want = req.has_param("dir") ? trim(req.get_param_value("dir")) : "";
-    if (!want.empty()) {
-      dir = path_is_absolute(want) ? path_absolute(want) : path_absolute(path_join(dir, want));
-    }
-    if (!make_dirs(dir)) {
-      send_error(res, 500, "io_error", "cannot create " + dir);
-      return;
-    }
-    const std::string target = path_join(dir, name);
-    std::string err;
-    if (!write_file_atomic(target, req.body, &err)) {
-      send_error(res, 500, "io_error", "cannot write " + target + ": " + err);
-      return;
-    }
-    LOG_INFO("shell: uploaded ", name, " (", req.body.size(), " bytes) to ", target);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = target;
-    j["name"] = name;
-    j["dir"] = dir;
-    j["bytes"] = static_cast<long long>(req.body.size());
-    send_json(res, j);
-  });
+  //
+  // It goes through httplib's content-reader path on purpose: the body is
+  // streamed to disk chunk by chunk, so a 100 MB file costs a 16 KB buffer and
+  // not 100 MB of RAM. The `Post(pattern, handler, limit)` overload gives this
+  // one route its own body limit; every other route keeps the server-wide
+  // in-memory cap.
+  svr.Post(
+      R"(/api/shell/session/([^/]+)/upload)",
+      [this](const httplib::Request& req, httplib::Response& res,
+             const httplib::ContentReader& reader) {
+        const std::string id = req.matches[1].str();
+        std::shared_ptr<ShellSession> session = shells.find(id);
+        if (!session) {
+          send_error(res, 404, "not_found", "no such shell session: " + id);
+          return;
+        }
+        const std::size_t limit = upload_max_bytes();
+        // Refuse a too-big file before its body is sent: the browser knows the
+        // size, so telling it now saves a transfer that can only end in 413.
+        // A 4xx answer closes the connection (httplib does that for every
+        // error status), so the unread body cannot be mistaken for the next
+        // request on a kept-alive socket.
+        if (req.get_header_value_u64("Content-Length") > limit) {
+          send_error(res, 413, "too_large",
+                     "the file is larger than " + upload_max_text() +
+                         " (raise TEA_AGENT_UPLOAD_MB to allow more)");
+          return;
+        }
+        std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+        name = path_filename(name);
+        if (name.empty() || name == "." || name == "..") {
+          send_error(res, 400, "bad_request", "'name' is required");
+          return;
+        }
+        std::string dir = session->cwd();
+        if (dir.empty()) dir = path_absolute(".");
+        const std::string want = req.has_param("dir") ? trim(req.get_param_value("dir")) : "";
+        if (!want.empty()) {
+          dir =
+              path_is_absolute(want) ? path_absolute(want) : path_absolute(path_join(dir, want));
+        }
+        if (!make_dirs(dir)) {
+          send_error(res, 500, "io_error", "cannot create " + dir);
+          return;
+        }
+        const std::string target = path_join(dir, name);
+        // The file appears under its final name only when the last byte is in:
+        // a reader (another turn, the shell, a human) never sees a half file.
+        tea::AtomicFileWriter writer(target);
+        std::string err;
+        if (!writer.open(&err)) {
+          send_error(res, 500, "io_error", "cannot write " + target + ": " + err);
+          return;
+        }
+        const bool read_ok = reader([&writer](const char* data, std::size_t len) {
+          return writer.write(data, len);
+        });
+        if (!read_ok) {
+          writer.abort();
+          // The body stopped early: either the client went away, the disk gave
+          // up, or the route limit was hit (httplib answers 413 itself then and
+          // clears whatever we put in the response, so setting one here would
+          // be pointless - but a JSON error for a plain disconnect still is).
+          if (res.status != 413) {
+            send_error(res, 500, "io_error",
+                       "the upload stopped before the whole file arrived");
+          }
+          return;
+        }
+        if (!writer.commit(&err)) {
+          send_error(res, 500, "io_error", "cannot finish " + target + ": " + err);
+          return;
+        }
+        const uint64_t bytes = writer.bytes();
+        LOG_INFO("shell: uploaded ", name, " (", human_size(static_cast<long long>(bytes)),
+                 ") to ", target);
+        nlohmann::json j = nlohmann::json::object();
+        j["ok"] = true;
+        j["path"] = target;
+        j["name"] = name;
+        j["dir"] = dir;
+        j["bytes"] = static_cast<long long>(bytes);
+        send_json(res, j);
+      },
+      upload_max_bytes());
 
   // Download: the file the path names, sent as an attachment. A relative path
   // is resolved against the session's directory. The shell sees the whole
