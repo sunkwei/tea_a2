@@ -42,6 +42,7 @@ agent 完全不知道 Python 侧的存在。所以：
 | `mail_watch.py` | 邮件看门狗：收信 → 判读 → 归档/起草 → 只在该我参与时通知 | 想让邮箱自己整理、只在要紧时打扰你 | [邮件看门狗](#邮件看门狗watcher) |
 | `pan_sync.py` | 百度网盘同步配置：多台机器共用一份 provider.yaml（加密 + 冲突不覆盖） | 换机器不用重抄配置 | [配置同步](#配置同步百度网盘) |
 | `pan_publish.py` | 把发布产物传到百度网盘（4MB 分片 + 回读校验）—— 包不再提交到 git | 发版 | [配置同步](#配置同步百度网盘) |
+| `release_deploy.py` | **装新版**：从 GitHub release 下载最新的包，按本机 arch/platform 解出 `tea_a2` 与 `a2_tunnel` 落地 | 换机器、换版本时手跑一次 | [装新版](#装新版release_deploy) |
 
 ## 两种角色
 
@@ -410,6 +411,33 @@ sha256，远端留一份 `release-manifest.json`。`--keep 5` 让网盘上只留
 它们本来就不是 tea_a2 产品的一部分，只是恰好住在 `sched/` 这一侧；现在各自是独立应用，
 有自己的 README 和测试。provider 配置仍然共用 `~/.tea_agent/provider.yaml`
 （第一个 provider 就是默认）。
+
+---
+
+## 装新版（release_deploy）
+
+从 GitHub 的 release 下载最新的包，按**本机**的 arch/platform 解出 `tea_a2` 和
+`a2_tunnel` 落地。设备上不用装 pip，也不用有 git。
+
+```bash
+python sched/release_deploy.py --dry-run     # 先看会做什么
+python sched/release_deploy.py               # 装到 ~/bin
+python sched/release_deploy.py --dest /opt/tea_a2
+python sched/release_deploy.py --version 1.10.4
+```
+
+几个要点：
+
+- **平台**：包里只有 `linux_x86_64/`、`linux_aarch64/`、`win_x86_64/` 三个目录，
+  各自放 `tea_a2` + `a2_tunnel`（还有 `a2_broker`，设备侧用不到，不落地）。
+  本机认不出来就**报错停下**，不会挑个错的架构装上去。
+- **校验**：包里带 `SHA256SUMS.txt`，下载后按它核对 sha256，对不上就不装。
+- **换掉运行中的文件**：运行中的镜像不能直接覆盖（Windows 尤其），
+  所以先给旧文件改名成 `<名字>.prev-<stamp>` 再把新的放到位——正在跑的实例
+  会自己发现「二进制变了」然后换班。同一台机器上最多留一份 `.prev-*`。
+- **名字**：包里发的是 `tea_a2`，而仓库的 systemd 单元跑的是 `%h/bin/a2`；
+  `--agent-name a2` 可以把装出来的名字改成单元要的那个。
+- `a2_tunnel` 是侧载，换完要自己把它重启一遍才会用上新版本。
 
 ---
 
