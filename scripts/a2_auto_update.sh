@@ -46,8 +46,22 @@ SCHED_DIR="${SCHED_DIR:-$HOME/a2/sched}"
 DEPLOY="${DEPLOY:-$SCHED_DIR/release_deploy.py}"
 LOG="${LOG:-$HOME/.tea_agent/logs/a2_auto_update.log}"
 IDLE_WAIT_SECS="${IDLE_WAIT_SECS:-1200}"
-RUNTIME_DIR="/run/user/$(id -u)"
-export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+# 两种装法都用这一份：
+#   SCOPE=user（默认）—— 单元在 ~/.config/systemd/user（设备、VPS）
+#   SCOPE=system      —— 单元在 /etc/systemd/system（gpu / cloud / bj1212）
+SCOPE="${SCOPE:-user}"
+if [ "$SCOPE" = "system" ]; then
+  SYSTEMCTL="systemctl"
+else
+  SYSTEMCTL="systemctl --user"
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+# 这台机的 a2 听在哪些口（逗号分隔；bj1212 同时有 9187 和 8383）。
+A2_PORTS="${A2_PORTS:-8383}"
+QUEUE_PORT="${QUEUE_PORT:-8283}"
+# 要重启哪些单元，默认由「谁在 ExecStart 里用了换掉的文件」推。推不出来时
+# （比如 ExecStart 是一个壳脚本 run_tea_a2.sh）就在这里点名。
+UNITS="${UNITS:-}"
 
 mkdir -p "$(dirname "$LOG")"
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
@@ -63,18 +77,19 @@ fi
 have_sched() { [ -f "$SCHED_DIR/task_server.py" ]; }
 
 api_health() {
+  local port="${A2_PORTS%%,*}"
   if [ -n "${API_TOKEN:-}" ]; then
     curl -s -m 10 -H "Authorization: Bearer $API_TOKEN" \
-         http://127.0.0.1:8383/api/health 2>/dev/null
+         "http://127.0.0.1:$port/api/health" 2>/dev/null
   else
-    curl -s -m 10 http://127.0.0.1:8383/api/health 2>/dev/null
+    curl -s -m 10 "http://127.0.0.1:$port/api/health" 2>/dev/null
   fi
 }
 
 # 跑着的轮次 + 队列里在跑的任务：有一个就不动。
 busy_count() {
-  python3 - <<'PY'
-import json, urllib.request
+  A2_PORTS="$A2_PORTS" QUEUE_PORT="$QUEUE_PORT" python3 - <<'PY'
+import json, os, urllib.request
 
 
 def get(url):
@@ -84,10 +99,13 @@ def get(url):
         return {}
 
 
-turns = (get("http://127.0.0.1:8383/api/chat/turns") or {}).get("turns") or []
-queue = get("http://127.0.0.1:8283/api/tasks?status=running")
+busy = 0
+for port in (os.environ.get("A2_PORTS") or "8383").split(","):
+    turns = (get("http://127.0.0.1:%s/api/chat/turns" % port.strip()) or {}).get("turns") or []
+    busy += len(turns)
+queue = get("http://127.0.0.1:%s/api/tasks?status=running" % (os.environ.get("QUEUE_PORT") or "8283"))
 tasks = ((queue.get("data") or {}).get("tasks") or [])
-print(len(turns) + len(tasks))
+print(busy + len(tasks))
 PY
 }
 
@@ -96,12 +114,13 @@ PY
 # 不能只要求后面不是字母数字——"/home/x/a2/sched/task_server.py" 里的 "a2"
 # 后面跟的是 "/"，那样会把 a2_task 单元误当成「用了 a2」。
 units_using() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "$SCOPE" <<'PY'
 import subprocess, sys, re
 
 pat = sys.argv[1]
+SYS = ["systemctl"] + (["--user"] if sys.argv[2] == "user" else [])
 try:
-    out = subprocess.run(["systemctl", "--user", "list-units", "--type=service",
+    out = subprocess.run(SYS + ["list-units", "--type=service",
                            "--all", "--no-legend", "--no-pager"],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           universal_newlines=True, timeout=20).stdout
@@ -122,7 +141,7 @@ for line in out.splitlines():
     if not name.endswith(".service"):
         continue
     try:
-        active = subprocess.run(["systemctl", "--user", "is-active", name],
+        active = subprocess.run(SYS + ["is-active", name],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL,
                                 universal_newlines=True, timeout=15).stdout.strip()
@@ -131,7 +150,7 @@ for line in out.splitlines():
     if active != "active":
         continue          # disabled 的按需单元别拉起来
     try:
-        cmd = subprocess.run(["systemctl", "--user", "show", name,
+        cmd = subprocess.run(SYS + ["show", name,
                               "-p", "ExecStart", "--value"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              universal_newlines=True, timeout=15).stdout
@@ -224,6 +243,13 @@ if [ -n "$changed_sched" ]; then
     log "will restart $u (it runs a script under sched/)"
   done
 fi
+if [ -n "$UNITS" ]; then
+  # 用户点名了要重启的单元：自动发现对「ExecStart 是壳脚本」的现场推不出来。
+  for u in $UNITS; do
+    units="$units $u"
+    log "will restart $u (named in UNITS)"
+  done
+fi
 units=$(echo "$units" | tr ' ' '\n' | sort -u | grep -v '^$' | tr '\n' ' ')
 
 if [ -z "$(echo "$units" | tr -d ' ')" ]; then
@@ -252,13 +278,13 @@ fi
 
 log "restarting:$units"
 # shellcheck disable=SC2086
-systemctl --user restart $units >> "$LOG" 2>&1
+$SYSTEMCTL restart $units >> "$LOG" 2>&1
 sleep 12
 
 # ---- 核对：新版本真的起来了吗 -------------------------------------------------
 failed=0
 for u in $units; do
-  if [ "$(systemctl --user is-active "$u" 2>/dev/null)" != "active" ]; then
+  if [ "$($SYSTEMCTL is-active "$u" 2>/dev/null)" != "active" ]; then
     log "$u is not active after the restart - rolling back"
     failed=1
   fi
@@ -268,7 +294,7 @@ if [ -n "$changed_broker" ]; then
   # broker 起来没有：单元 active 只是「进程在」，还得看它有没有真的在监听。
   # 端口从单元的 ExecStart 里读（--signal-port），各家配的不一样。
   # 两种写法都认：--signal-port 8382 与 --signal-port=8382
-  bport=$(systemctl --user show a2_broker.service -p ExecStart --value 2>/dev/null |
+  bport=$($SYSTEMCTL show a2_broker.service -p ExecStart --value 2>/dev/null |
           grep -oE '(^| )--signal-port[= ]?[0-9]+' | grep -oE '[0-9]+' | head -1)
   if [ -n "$bport" ]; then
     if ss -ltn 2>/dev/null | grep -q ":$bport "; then
@@ -308,7 +334,7 @@ if [ "$failed" != "0" ]; then
   [ -n "$changed_sched" ] && restore_sched "$SCHED_DIR"
   [ -n "$changed_agent" ] && restore_backup "$BIN_DIR/tea_agent.buildinfo"
   # shellcheck disable=SC2086
-  systemctl --user restart $units >> "$LOG" 2>&1
+  $SYSTEMCTL restart $units >> "$LOG" 2>&1
   sleep 12
   log "rolled back"
   exit 1
