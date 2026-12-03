@@ -327,6 +327,26 @@ def verify(archive, sums_name, sums_text):
 # ---------------------------------------------------------------- 解包落地
 
 
+def extract_extras(archive, names, workdir):
+    """从包里解出几个「不在平台目录下」的文件（buildinfo、队列脚本）。
+
+    名字是**包内路径**（例如 "tea_agent.buildinfo"、"sched/task_server.py"）。
+    少了就跳过——旧包没有这些文件，不该因此装不上。
+    """
+    out = []
+    with zipfile.ZipFile(archive) as zf:
+        available = set(zf.namelist())
+        for name in names:
+            if name not in available:
+                continue
+            target = os.path.join(workdir, name.replace("/", "_"))
+            with zf.open(name) as src:
+                with open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst, CHUNK)
+            out.append((name, target))
+    return out
+
+
 def extract_binaries(archive, platform_dir, workdir):
     """从包里解出这一平台的 tea_a2 与 a2_tunnel。
 
@@ -425,6 +445,9 @@ def build_parser():
     p.add_argument("--agent-name", default=None,
                    help="tea_a2 装成什么名字（默认 tea_a2 / tea_a2.exe；"
                         "仓库的 systemd 单元要的是 a2）")
+    p.add_argument("--sched-dir", default=None,
+                   help="把包里的 sched/task_server.py 也装到这个目录（队列的脚本；"
+                        "不给就不装）")
     return p
 
 
@@ -500,12 +523,39 @@ def main(argv=None):
             reported = deployed_version(path)
             if reported:
                 print("     它自己说：%s" % reported)
+
+        # buildinfo 与二进制放在一起（agent 从自己旁边读它来报 git_hash）。
+        # 不一起换，升级后就会「版本是新的、commit 是旧的」——那比不升级还糟。
+        for name, src in extract_extras(archive, ["tea_agent.buildinfo"], workdir):
+            path = os.path.join(dest, "tea_agent.buildinfo")
+            if os.path.exists(path):
+                # 留一份旧的：换上去的新版本起不来时要能退回去，
+                # 而 buildinfo 与二进制必须一起退（否则报的是新版本配旧 commit）。
+                os.rename(path, path + ".prev-" + time.strftime("%Y%m%d-%H%M%S"))
+            shutil.move(src, path)
+            os.chmod(path, 0o644)
+            print("装好 %s（buildinfo）" % path)
+
+        # 队列的脚本：它自己报版本，不换的话队列会一直说自己是上一版。
+        if args.sched_dir:
+            sched_dir = os.path.abspath(os.path.expanduser(args.sched_dir))
+            if not os.path.isdir(sched_dir):
+                os.makedirs(sched_dir)
+            for name, src in extract_extras(archive, ["sched/task_server.py"], workdir):
+                path = os.path.join(sched_dir, "task_server.py")
+                if os.path.exists(path):
+                    os.rename(path, path + ".prev-" + time.strftime("%Y%m%d-%H%M%S"))
+                shutil.move(src, path)
+                os.chmod(path, 0o644)
+                print("装好 %s（队列脚本）" % path)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
     print("")
     print("完成。")
     print("提醒：a2_tunnel 是侧载，换完要自己把它重启一遍才会用上新版本。")
+    print("提醒：Linux 上换掉二进制不会自己生效——跑着的进程还占着旧文件，"
+          "要让服务重启一次（新版本才换上）。")
     return 0
 
 
