@@ -34,6 +34,9 @@
 set -u
 
 export PYTHONIOENCODING=utf-8     # 设备 locale 是 POSIX/ASCII，脚本打印中文会崩
+# system 单元里 systemd 不设 HOME（只有 user 单元才有），而下面要用它找
+# ~/.tea_agent/scripts/a_auto_update.env 与默认日志目录；set -u 下没有它直接死。
+HOME="${HOME:-/root}"
 
 # 可选的覆盖文件：这台机想改的默认值写在这里。
 ENV_FILE="$HOME/.tea_agent/scripts/a_auto_update.env"
