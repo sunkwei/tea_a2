@@ -1756,9 +1756,12 @@ python3 ~/a2/sched/release_broker.py --dry-run    # 只看会做什么
 `release_broker.py` 与设备侧的 `release_deploy.py` 共用同一套下载/校验逻辑，
 只是换的东西不同（前者换 `a2_broker`，后者换 `tea_a2` + `a2_tunnel`）。
 
-**版本相同就不下载**：脚本先问本地那个 broker 自己它是哪一版
-（`a2_broker --version`），跟 release 的版本号一样就直接退出——绝大多数时候
-什么都没变，不该每次都下一遍整包。`--force` 可以强制重下重装。
+**本地版本不低于 release 就不下载**：脚本先问本地那个 broker 自己它是哪一版
+（`a2_broker --version`），跟 release 的版本号比——一样就退出，**更高也不
+下载**（那台机跑的是比已发布 release 更新的构建，拿 release 去换就是把它降级）。
+绝大多数时候什么都没变，不该每次都下一遍整包。`--force` 可以强制重下重装。
+
+版本号**按段比数值**，不是比字符串：`1.9.9` 按字符串比 `1.10.5` 大，会整反。
 
 配套的 systemd user timer（放在 broker 那台机）：
 

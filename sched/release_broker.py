@@ -17,10 +17,12 @@ release_deploy.py 装 tea_a2 与 a2_tunnel（设备侧），这个装 **a2_broke
     linux_aarch64/tea_a2      linux_aarch64/a2_tunnel      linux_aarch64/a2_broker
     win_x86_64/tea_a2.exe     win_x86_64/a2_tunnel.exe     win_x86_64/a2_broker.exe
 
-**版本相同就不下载**（这是每天查一次的场景：绝大多数时候什么都没变，
-那就不该每次都下一遍 23 MB 的整包）。要问本地那个 broker 自己它是哪一版
-（`a2_broker --version`），别拿文件大小或 sha256 去比——同一个版本重新编
-出来 sha256 也会变。
+**本地版本不低于 release 就不下载**（这是每天查一次的场景：绝大多数时候
+什么都没变，那就不该每次都下一遍 23 MB 的整包）。本地版本**更高**也不下载
+—— 那台机跑的是比已发布 release 更新的构建，拿 release 去换就是把它降级。
+要问本地那个 broker 自己它是哪一版（`a2_broker --version`），别拿文件大小或
+sha256 去比——同一个版本重新编出来 sha256 也会变。版本号**按段比数值**，
+不能比字符串（"1.9.9" 字符串比 "1.10.5" 大，会整反）。
 
 **运行中的镜像换不掉**（Windows 尤其如此）。所以这里不用「先删后拷」，而是沿用
 仓库自己的那套办法 `cmake/free-running-exe.cmake`：把旧文件改名成
@@ -98,7 +100,8 @@ def build_parser():
     p.add_argument("--timeout", type=int, default=120,
                    help="下载超时秒数（默认 120）")
     p.add_argument("--force", action="store_true",
-                   help="已经是最新版本也照样下载并重装（默认：版本相同就不下载）")
+                   help="已经是最新版本也照样下载并重装"
+                        "（默认：本地版本不低于 release 就不下载）")
     return p
 
 
@@ -123,11 +126,18 @@ def main(argv=None):
 
     # **已经是最新就别下载那 23 MB 的整包**：先问本地那个 broker 自己是哪一版。
     # 每天查一次的场景，绝大多数时候什么都不会变。
+    # 本地版本**高于** release 的也不下载（那是被本地更新过的机器，
+    # 拿 release 去换就是把它降级）。
     if not args.force:
         current = rd.local_version(local_broker_path(dest))
-        if current and current == version:
-            print("本地已经是 %s（%s），不用下载 %s。"
-                  % (current, local_broker_path(dest), archive_asset["name"]))
+        if current and rd.version_ge(current, version):
+            if rd.version_key(current) > rd.version_key(version):
+                print("本地是 %s（%s），比 release 的 %s 还新，不下载、不降级。"
+                      % (current, local_broker_path(dest), version))
+            else:
+                print("本地已经是 %s（%s），不用下载 %s。"
+                      % (current, local_broker_path(dest),
+                         archive_asset["name"]))
             return 0
 
     if args.dry_run:

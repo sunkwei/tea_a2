@@ -438,6 +438,37 @@ def local_version(path):
     return None
 
 
+def version_key(text):
+    """"1.10.5" -> (1, 10, 5)；认不出来就 None。
+
+    **按段比数值，不能比字符串**："1.9.9" 字符串比 "1.10.5" 大，
+    版本号会整反。少的一段当 0（"1.10" == "1.10.0"）。
+    """
+    if not text:
+        return None
+    m = re.match(r"^\s*v?(\d+(?:\.\d+)*)", text)
+    if not m:
+        return None
+    parts = [int(p) for p in m.group(1).split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def version_ge(local, remote):
+    """本地版本是不是 >= 远端版本。
+
+    本地**更高**也算 True —— 那台机跑的是比已发布 release 更新的构建，
+    这时绝不能拿 release 去把它**降级**掉。
+    认不出来的版本一律当 False（那就照常下载，保守些）。
+    """
+    a = version_key(local)
+    b = version_key(remote)
+    if a is None or b is None:
+        return False
+    return a >= b
+
+
 # ---------------------------------------------------------------- 主流程
 
 
@@ -459,7 +490,8 @@ def build_parser():
     p.add_argument("--timeout", type=int, default=120,
                    help="下载超时秒数（默认 120）")
     p.add_argument("--force", action="store_true",
-                   help="已经是最新版本也照样下载并重装（默认：版本相同就不下载）")
+                   help="已经是最新版本也照样下载并重装"
+                        "（默认：本地版本不低于 release 就不下载）")
     p.add_argument("--agent-name", default=None,
                    help="tea_a2 装成什么名字（默认 tea_a2 / tea_a2.exe；"
                         "仓库的 systemd 单元要的是 a2）")
@@ -493,12 +525,18 @@ def main(argv=None):
 
     # **已经是最新就别下载那 23 MB 的包**：先问本地那个二进制自己是哪一版。
     # 每天跑一次的自动升级，绝大多数时候什么都不会变——那就不该每次都下一遍包。
+    # 本地版本**高于** release 的也不下载（那是被本地更新过的机器，
+    # 拿 release 去换就是把它降级）。
     if not args.force:
         current = local_version(os.path.join(dest, agent_install))
-        if current and current == version:
-            print("本地已经是 %s（%s），不用下载 %s。"
-                  % (current, os.path.join(dest, agent_install),
-                     archive_asset["name"]))
+        if current and version_ge(current, version):
+            if version_key(current) > version_key(version):
+                print("本地是 %s（%s），比 release 的 %s 还新，不下载、不降级。"
+                      % (current, os.path.join(dest, agent_install), version))
+            else:
+                print("本地已经是 %s（%s），不用下载 %s。"
+                      % (current, os.path.join(dest, agent_install),
+                         archive_asset["name"]))
             return 0
 
     print("release  %s（%s）" % (tag, release.get("name") or tag))
