@@ -39,6 +39,12 @@ class TunnelController {
     std::string session;
     std::string broker;
     std::string error;
+    // What the tunnel carries: "ssh", "a2" or a "host:port". "auto" is
+    // resolved by the sidecar, so this is what it actually ended up with -
+    // the operator has to be told, not left guessing.
+    std::string target;
+    // The sidecar predates the newer flags: it was started the old way.
+    bool sidecar_too_old = false;
   };
 
   /// One row of the tunnel table.
@@ -46,6 +52,7 @@ class TunnelController {
     std::string session;
     std::string state;
     std::string broker;
+    std::string target;
     int wait_timeout = 0;
     long long created_at = 0;  // unix seconds
     long long expires_at = 0;  // unix seconds
@@ -64,7 +71,11 @@ class TunnelController {
   /// Starts a NEW tunnel: every call makes a new session. False when the
   /// device already runs kMaxTunnels tunnels (error "too_many_tunnels") or
   /// when the sidecar cannot be started at all.
-  bool start(const std::string& broker, int wait_timeout_s, long long* id, std::string* error);
+  /// `target` is what the tunnel should carry: "auto" (the default: ssh if it
+  /// answers, the a2 otherwise), "ssh", or "a2" (this agent). `legacy_sidecar`
+  /// starts it without the newer flags, for a sidecar that predates them.
+  bool start(const std::string& broker, int wait_timeout_s, const std::string& target,
+             long long* id, std::string* error, bool legacy_sidecar = false);
 
   /// Waits until the tunnel is ready (or has failed).
   Status wait_for(long long id, int timeout_s);

@@ -87,7 +87,14 @@ HTTP 引擎、可用工具、工作区列表。地址那行就是要打开的。
 | `--mqtt_oper_name <name>` | 哪个 operator 账号能管这台设备（broker 那边没有这个名字就落回 `zonekey`） | `zonekey` |
 | `--tunnel-broker <host:port>` | 侧载连的隧道 broker（**默认跟随 `--mqtt`**；MQTT 用别的 broker 时才需要给） | 同 `--mqtt` |
 | `--mqtt_idle_timeout <秒>` | 被召唤出来的隧道**多久没有数据就自己结束**（0 = 永不） | 1800 |
+| `--tunnel-target` | —（**没有这个参数**：目标由 `tunnel.start` 的 `args.target` 给，见下） | — |
 | `--print-registration` | 只打印注册名就退出，部署时用它填 `mqtt_accounts.device_name` | — |
+
+**被召唤的隧道带什么**（`tunnel.start` 的 `args.target`，只认三个值）：
+`auto`（默认；设备 22 上有 SSH 就走 ssh，否则走 a2）、`ssh`（必须是 ssh，没有就失败）、`a2`。
+回执里的 `target` 说明**实际**拿到的是哪种（`sshd_not_found` 表示退化成了 a2）。
+运维侧拿命令：`python3 sched/mqtt_cli.py wake <注册名> --ssh-user qdbot` —— 它会把
+`ssh -p 9931 qdbot@127.0.0.1`、`scp -P`、`ssh -L 18383:127.0.0.1:8383` 三行直接打印出来。
 
 四个 `--mqtt*` 必须同时给；缺一个只报错、不启用控制通道。注册名变了（换网卡）
 就要重建账号，否则认证能过、订阅会被 ACL 拒。

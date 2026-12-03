@@ -542,6 +542,27 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 - **截图程序需要 `WAYLAND_DISPLAY`**：从服务里启动时这个变量常常没有，不补上的话
   合成器工具会直接崩 ✓（侧载会自己从 `XDG_RUNTIME_DIR` 里找 `wayland-N` 补上）。
 
+## 隧道里跑 ssh：`--target ssh` / `auto`（2026-12-03）
+
+隧道一直是**字节透明**的，所以 ssh 从来就能穿过去。缺的是「怎么指定」和「指错了会不会说出来」。
+现在多三种写法（`--target`）：
+
+| 写法 | 意思 | 22 不通时 |
+| --- | --- | --- |
+| `auto`（**默认**） | 先探 `127.0.0.1:<ssh-port>` 的 `SSH-` 横幅，有就走 ssh | 退到 `--a2 <host:port>`（默认 `127.0.0.1:8383`），**永不失败** |
+| `ssh` | 必须是 ssh（端口 22，或 `ssh:<n>` / `--ssh-port <n>`） | **启动即失败**，并说出对方回的是什么 |
+| `<host:port>` | 老写法：原样 dial | 首次连接时才报 `cannot reach the target` |
+
+配套：
+
+- `--a2 <host:port>`：`auto` 退化时用哪个 a2 地址（MQTT 召唤时由 a2 传自己的监听地址）。
+- `kind=ssh` 随信令发过去，运维侧收到后直接打印 `ssh -p <端口> <账号>@<主机>`、`scp -P`、
+  `ssh -p <端口> -L 18383:127.0.0.1:8383`（顺带取 a2）。
+- `target=ssh` 时 `--idle-timeout` 默认 **0**：交互式会话可以挂很久，30 分钟无数据就自退会把会话掐断。
+- 设备侧载的一行 `sidecar: target=ssh|a2|<地址>` 是给 a2 看的：`tunnel.start` 的回执靠它回答「你到底拿到了什么」。
+- 没有 `--role ssh`：角色说的是**哪一侧**（agent/client/desktop/control），目标说的是**带什么**。
+  写 `--role ssh` 会直接报错并提示 `--role agent --target ssh`（以前它会静默当成 client 侧）。
+
 ## 十一、已经跑通的（2026-11-09 实测）
 
 三个角色都写出来了，并在这三台真机上跑通：
