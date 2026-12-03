@@ -316,6 +316,33 @@ def download(url, dest, token=None, timeout=120):
     return dest, done
 
 
+def download_asset(asset, dest, token=None, timeout=120):
+    """下一个 release 附件。
+
+    先试浏览器的下载 URL（github.com/.../releases/download/...）。**有的网络到
+    github.com 的网页主机不通**（实测：内网的 bj_a2 到它 90 秒超时，而
+    api.github.com 通）——这时换 API 的附件端点（assets/<id>，
+    Accept: application/octet-stream，同样 302 到同一个 CDN）再试一次。
+    两条都不行才算失败。
+    """
+    routes = []
+    if asset.get("browser_download_url"):
+        routes.append(("browser", asset["browser_download_url"]))
+    if asset.get("url"):
+        routes.append(("api", asset["url"]))
+    if not routes:
+        raise SystemExit("这个附件没有可用的下载地址")
+    last = None
+    for kind, url in routes:
+        try:
+            return download(url, dest, token=token, timeout=timeout)
+        except SystemExit as exc:
+            last = exc
+            if len(routes) > 1:
+                print("  %s 这条路不通（%s），换下一条" % (kind, exc))
+    raise last
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -774,10 +801,8 @@ def main(argv=None):
 
         print("下载 %s（%.1f MB）" % (archive_asset["name"],
                                     archive_asset.get("size", 0) / 1048576.0))
-        download(archive_asset["browser_download_url"], archive,
-                 token=token, timeout=args.timeout)
-        download(sums_asset["browser_download_url"], sums_file,
-                 token=token, timeout=args.timeout)
+        download_asset(archive_asset, archive, token=token, timeout=args.timeout)
+        download_asset(sums_asset, sums_file, token=token, timeout=args.timeout)
 
         if not args.no_verify:
             with open(sums_file, "rb") as f:
