@@ -196,6 +196,7 @@ changed_agent=$(grep -E '^CHANGED agent ' "$out" | awk '{print $3}' | head -1)
 changed_broker=$(grep -E '^CHANGED broker ' "$out" | awk '{print $3}' | head -1)
 changed_sched=$(grep -E '^CHANGED sched ' "$out" | awk '{print $3}' | head -1)
 want_agent=$(grep -E '^VERSION agent ' "$out" | awk '{print $3}' | head -1)
+changed_tunnel=$(grep -E '^CHANGED tunnel ' "$out" | awk '{print $3}' | head -1)
 rm -f "$out"
 
 if [ -z "$changed_agent" ] && [ -z "$changed_broker" ] && [ -z "$changed_sched" ]; then
@@ -213,7 +214,7 @@ for path in "$changed_agent" "$changed_broker"; do
     log "will restart $u (it runs $base)"
   done
 done
-if grep -qE '^CHANGED tunnel ' "$out"; then
+if [ -n "$changed_tunnel" ]; then
   log "a2_tunnel was updated - it is a sidecar, the next spawn picks it up"
 fi
 if [ -n "$changed_sched" ]; then
