@@ -181,6 +181,10 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"too_many_subscribers", 429, true, 5,
                       "too many clients are following this turn",
                       "close one of them and try again"});
+  entries.push_back({"too_many_streams", 503, true, 5,
+                      "the server is already streaming as many turns as its HTTP pool "
+                      "can carry",
+                      "close a window (or stop a turn) and retry"});
   entries.push_back({"too_many_turns", 429, true, 5,
                       "this server is already running as many turns as it allows",
                       "wait for one to finish, then try again"});

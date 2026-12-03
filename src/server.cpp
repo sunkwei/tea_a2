@@ -323,6 +323,13 @@ std::string file_stamp(const std::string& path) {
 /// replay buffer), so this is generous for a queue and still bounded.
 constexpr std::size_t kTurnHandleRetention = 64;
 
+/// The replay memory the finished handles may hold **together**. One turn is
+/// capped at kTurnLogMaxBytes (8 MB), but 64 of them would be half a gigabyte
+/// of text nobody reads. When the sum crosses this, the oldest finished handle
+/// is dropped - the same eviction the count-based retention does, driven by
+/// bytes as well. Running turns are never dropped.
+constexpr std::size_t kTurnHandleTotalBytes = 64u * 1024u * 1024u;
+
 /// ---- the recovery scan ----------------------------------------------------
 ///
 /// A turn that was cut off (the process went away while it was working) or
@@ -418,6 +425,39 @@ int max_subscribers_per_turn() {
 int max_active_turns() {
   static const int value = env_int_at_least("TEA_AGENT_MAX_ACTIVE_TURNS", 24, 1);
   return value;
+}
+
+/// How many event streams may be open **in the whole server**. Every attached
+/// stream pins one HTTP worker thread for its whole life, and the pool is
+/// 32 base / 128 max: the per-turn cap alone (8 subscribers x 24 turns) can
+/// exceed the pool, and then even /api/hello times out. The global ceiling
+/// fails fast instead (503 + Retry-After) and the UI backs off; 64 leaves half
+/// the pool for ordinary requests. See the HTTP-concurrency note in
+/// tea_a2_agent.md.
+int max_sse_connections() {
+  static const int value = env_int_at_least("TEA_AGENT_MAX_SSE", 64, 1);
+  return value;
+}
+
+std::atomic<int>& sse_connections() {
+  static std::atomic<int> count(0);
+  return count;
+}
+
+/// Take one global stream slot; false when the ceiling is reached.
+bool acquire_sse_connection() {
+  const int limit = max_sse_connections();
+  int current = sse_connections().load();
+  while (current < limit) {
+    if (sse_connections().compare_exchange_weak(current, current + 1)) return true;
+  }
+  return false;
+}
+
+void release_sse_connection() {
+  // Never let a bookkeeping slip turn into a permanent -1 (which would allow
+  // one stream more than the cap forever).
+  if (sse_connections().fetch_sub(1) <= 0) sse_connections().store(0);
 }
 /// How long an explicit `{"interrupt": true}` waits for the replaced worker to
 /// finish writing. Long enough for a tool call that is just returning, short
@@ -1304,6 +1344,13 @@ struct ChatTurn {
     return subscribers;
   }
 
+  /// How much replay memory this turn holds. The server keeps the sum of the
+  /// finished handles under a ceiling (see kTurnHandleTotalBytes).
+  std::size_t buffered_bytes() const {
+    std::lock_guard<std::mutex> lock(mu);
+    return log_bytes;
+  }
+
   ~ChatTurn() {
     if (worker.joinable()) worker.join();
   }
@@ -1529,9 +1576,12 @@ struct ChatTurn {
 /// that vanished without a FIN.
 struct SubscriberSlot {
   std::shared_ptr<ChatTurn> turn;
-  explicit SubscriberSlot(std::shared_ptr<ChatTurn> t) : turn(std::move(t)) {}
+  bool global_slot = false;
+  SubscriberSlot(std::shared_ptr<ChatTurn> t, bool sse_slot)
+      : turn(std::move(t)), global_slot(sse_slot) {}
   ~SubscriberSlot() {
     if (turn) turn->remove_subscriber();
+    if (global_slot) release_sse_connection();
   }
 };
 
@@ -1546,14 +1596,22 @@ struct SubscriberSlot {
 bool follow_turn(const httplib::Request& req, httplib::Response& res,
                   const std::shared_ptr<ChatTurn>& turn, long long since,
                   bool replay_only) {
+  if (!acquire_sse_connection()) {
+    res.set_header("Retry-After", "5");
+    send_error(res, 503, "too_many_streams",
+               "the server is already streaming " + std::to_string(max_sse_connections()) +
+                   " turn(s); close a window and retry");
+    return false;
+  }
   if (!turn->add_subscriber(replay_only)) {
+    release_sse_connection();
     send_error(res, 429, "too_many_subscribers",
                "already " + std::to_string(max_subscribers_per_turn()) +
                    " windows are following this turn; close one of them and reload");
     return false;
   }
   auto sub = std::make_shared<ChatTurn::Subscriber>();
-  auto slot = std::make_shared<SubscriberSlot>(turn);
+  auto slot = std::make_shared<SubscriberSlot>(turn, true);
   if (since > 0) sub->cursor = since + 1;
   res.set_header("Cache-Control", "no-cache");
   res.set_header("X-Accel-Buffering", "no");
@@ -2131,6 +2189,40 @@ struct ApiServer::Impl {
   /// that submitted a turn asynchronously comes back later to ask how it went.
   /// The oldest finished ones are dropped first; a running turn is never
   /// dropped, however old it is.
+  /// With `mu` held: drop the oldest finished handle (running handles are
+  /// rotated to the back untouched, a stale id is dropped on the way). False
+  /// when every handle still has a turn that is running.
+  bool drop_oldest_finished_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard) {
+    const std::size_t count = turn_handles.size();
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::string id = turn_handles.front();
+      turn_handles.pop_front();
+      auto it = turns_by_id.find(id);
+      if (it == turns_by_id.end()) continue;   // stale: nothing to keep
+      if (it->second && !it->second->finished()) {
+        turn_handles.push_back(id);            // still working: it stays
+        continue;
+      }
+      graveyard->push_back(it->second);
+      turns_by_id.erase(it);
+      return true;
+    }
+    return false;
+  }
+
+  /// The replay memory of the finished handles, in bytes. At most
+  /// kTurnHandleRetention turns, and only read when a handle is added.
+  std::size_t finished_handle_bytes_locked() const {
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < turn_handles.size(); ++i) {
+      auto it = turns_by_id.find(turn_handles[i]);
+      if (it != turns_by_id.end() && it->second && it->second->finished()) {
+        bytes += it->second->buffered_bytes();
+      }
+    }
+    return bytes;
+  }
+
   void prune_handles_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard) {
     std::size_t finished = 0;
     for (std::size_t i = 0; i < turn_handles.size(); ++i) {
@@ -2138,18 +2230,11 @@ struct ApiServer::Impl {
       if (it != turns_by_id.end() && it->second && it->second->finished()) ++finished;
     }
     std::size_t excess = finished > kTurnHandleRetention ? finished - kTurnHandleRetention : 0;
-    while (excess > 0 && !turn_handles.empty()) {
-      const std::string id = turn_handles.front();
-      turn_handles.pop_front();
-      auto it = turns_by_id.find(id);
-      if (it == turns_by_id.end()) continue;
-      if (it->second && !it->second->finished()) {
-        turn_handles.push_back(id);  // still working: it stays
-        continue;
-      }
-      graveyard->push_back(it->second);
-      turns_by_id.erase(it);
-      --excess;
+    while (excess > 0 && drop_oldest_finished_locked(graveyard)) --excess;
+    // The second ceiling: the count above bounds the number of handles, this
+    // bounds the memory behind them (64 x 8 MB would be half a gigabyte).
+    while (finished_handle_bytes_locked() > kTurnHandleTotalBytes &&
+           drop_oldest_finished_locked(graveyard)) {
     }
   }
 
@@ -3900,6 +3985,10 @@ void ApiServer::Impl::install_routes() {
     nlohmann::json limits = nlohmann::json::object();
     limits["max_active_turns"] = static_cast<long long>(max_active_turns());
     limits["max_subscribers"] = static_cast<long long>(max_subscribers_per_turn());
+    // The global stream ceiling: every attached SSE pins one HTTP worker
+    // thread, so this is what keeps the pool from being exhausted (`503
+    // too_many_streams` + Retry-After past it).
+    limits["max_sse"] = static_cast<long long>(max_sse_connections());
     limits["max_tool_output"] = static_cast<long long>(config->settings.max_tool_output);
     j["limits"] = limits;
     // The routes a caller may rely on, and since when. The list is short on
@@ -7594,16 +7683,31 @@ void ApiServer::Impl::install_routes() {
     // laptop asleep, network dropped) must not cancel the work. Only
     // /api/chat/stop, an explicit interrupt, or shutting the server down does
     // that. Whoever comes back re-attaches below.
-    auto sub = std::make_shared<ChatTurn::Subscriber>();
-    auto slot = std::make_shared<SubscriberSlot>(turn);
+    if (!acquire_sse_connection()) {
+      // The server is already streaming more turns than the HTTP pool can
+      // carry. The turn was created above, but a turn nobody can watch still
+      // costs model calls and replay memory, so it is stopped rather than
+      // left running blind. (The idempotency key, when the caller sent one,
+      // makes the retry the same request.)
+      turn->cancel.store(true);
+      res.set_header("Retry-After", "5");
+      send_error(res, 503, "too_many_streams",
+                 "the server is already streaming " +
+                     std::to_string(max_sse_connections()) +
+                     " turn(s); close a window and retry");
+      return;
+    }
     if (!turn->add_subscriber()) {
       // Cannot happen for a turn created a few lines above, but do not write an
       // SSE response without a slot if the cap ever moves.
+      release_sse_connection();
       send_error(res, 429, "too_many_subscribers",
                  "too many windows are already following this turn (limit " +
                      std::to_string(max_subscribers_per_turn()) + ")");
       return;
     }
+    auto sub = std::make_shared<ChatTurn::Subscriber>();
+    auto slot = std::make_shared<SubscriberSlot>(turn, true);
     res.set_chunked_content_provider(
         "text/event-stream; charset=utf-8",
         gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
@@ -7807,14 +7911,23 @@ void ApiServer::Impl::install_routes() {
     }
     // A finished turn can still be read: its frames are in the buffer, and the
     // caller that comes back later is the one who wants them.
+    if (!acquire_sse_connection()) {
+      res.set_header("Retry-After", "5");
+      send_error(res, 503, "too_many_streams",
+                 "the server is already streaming " +
+                     std::to_string(max_sse_connections()) +
+                     " turn(s); close a window and retry");
+      return;
+    }
     if (!turn->add_subscriber(true)) {
+      release_sse_connection();
       send_error(res, 429, "too_many_subscribers",
                  "already " + std::to_string(max_subscribers_per_turn()) +
                      " windows are following this turn; close one of them and reload");
       return;
     }
     auto sub = std::make_shared<ChatTurn::Subscriber>();
-    auto slot = std::make_shared<SubscriberSlot>(turn);
+    auto slot = std::make_shared<SubscriberSlot>(turn, true);
     // `since` is the last seq the client saw: the frames after it are
     // replayed, then the stream follows live. A client that was disconnected
     // for a while asks for the last seq it has and picks up where it left.

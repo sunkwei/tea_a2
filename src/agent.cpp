@@ -1694,6 +1694,33 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     request.overload_backoff_ms = st.overload_backoff_ms;
     request.overload_max_backoff_ms = st.overload_max_backoff_ms;
     request.overload_max_total_ms = st.overload_max_total_ms;
+    // The turn's wall clock is this request's deadline too. The budget is
+    // checked between iterations, so without this clamp one slow model call
+    // (or the waits for a busy provider) could overshoot the budget by the
+    // whole read timeout - ten minutes by default. A turn that is already out
+    // of time does not start another request at all.
+    if (budget.max_wall_ms > 0) {
+      const long long left_ms =
+          static_cast<long long>(budget.max_wall_ms) - (now_ms() - started);
+      if (left_ms <= 0) {
+        out.stop_reason = "budget";
+        out.budget_used.limit = "wall_ms";
+        LOG_WARN("agent: the turn is out of wall-clock budget before iteration ",
+                 iteration + 1, " - it stops here");
+        break;
+      }
+      const int left = left_ms > 2147483647LL ? 2147483647 : static_cast<int>(left_ms);
+      if (request.connect_timeout_ms <= 0 || request.connect_timeout_ms > left) {
+        request.connect_timeout_ms = left;
+      }
+      if (request.read_timeout_ms <= 0 || request.read_timeout_ms > left) {
+        request.read_timeout_ms = left;
+      }
+      if (request.overload_max_total_ms <= 0 ||
+          request.overload_max_total_ms > static_cast<long long>(left)) {
+        request.overload_max_total_ms = left;
+      }
+    }
     // The user has to see that the turn is waiting, not frozen: the wait is
     // announced before it starts, with the time it will take.
     request.on_retry = [&emit](const RetryNotice& notice) {

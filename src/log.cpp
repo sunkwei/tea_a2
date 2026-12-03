@@ -169,7 +169,14 @@ void Logger::remove_sink(const std::string& tag) {
 }
 
 void Logger::write(LogLevel level, const std::string& tag, const std::string& message) {
-  if (static_cast<int>(level) < static_cast<int>(level_)) return;
+  // The file threshold and the console threshold are independent: --console-level
+  // is documented as what the terminal shows, so a console level *below* the
+  // file level must still print (an operator who wants a quiet log file and a
+  // chatty terminal is not asking for silence).
+  const bool console =
+      console_ && static_cast<int>(level) >= static_cast<int>(console_level_);
+  const bool file = static_cast<int>(level) >= static_cast<int>(level_);
+  if (!file && !console) return;
 
   std::string line = timestamp_for_log();
   line += " [";
@@ -184,16 +191,18 @@ void Logger::write(LogLevel level, const std::string& tag, const std::string& me
   if (line.empty() || line.back() != '\n') line += '\n';
 
   std::lock_guard<std::mutex> lock(mu_);
-  if (global_file_.is_open()) {
-    rotate_if_needed(global_file_);
-    global_file_.write(line);
+  if (file) {
+    if (global_file_.is_open()) {
+      rotate_if_needed(global_file_);
+      global_file_.write(line);
+    }
+    for (size_t i = 0; i < sinks_.size(); ++i) {
+      if (!sinks_[i].file.is_open()) continue;
+      rotate_if_needed(sinks_[i].file);
+      sinks_[i].file.write(line);
+    }
   }
-  for (size_t i = 0; i < sinks_.size(); ++i) {
-    if (!sinks_[i].file.is_open()) continue;
-    rotate_if_needed(sinks_[i].file);
-    sinks_[i].file.write(line);
-  }
-  if (console_ && static_cast<int>(level) >= static_cast<int>(console_level_)) {
+  if (console) {
     console_write(sanitize_for_terminal(line));
   }
 }

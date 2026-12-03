@@ -68,6 +68,13 @@ const std::size_t kMaxDescriptionBytes = 1200;
 /// How much stderr is kept for the error messages.
 const std::size_t kMaxStderrBytes = 16 * 1024;
 
+/// The most a single JSON-RPC frame (or a line of one) may occupy in the reader
+/// buffer before it is complete. A server that writes megabytes without a
+/// newline - or announces a Content-Length it never sends - must not be able to
+/// grow this process's memory without bound: the client is declared dead
+/// instead, and every pending request is released with the reason.
+const std::size_t kMaxReadBufferBytes = 16 * 1024 * 1024;
+
 /// The longest function name an OpenAI-compatible provider accepts.
 const std::size_t kMaxToolNameBytes = 64;
 
@@ -440,6 +447,10 @@ void McpClient::reader_loop() {
 #endif
     std::string message;
     while (extract_message(&buffer, &message)) handle_raw(message);
+    if (buffer.size() > kMaxReadBufferBytes) {
+      mark_dead("the MCP server sent an oversized message");
+      break;
+    }
   }
   mark_dead("the MCP server closed its output");
 }

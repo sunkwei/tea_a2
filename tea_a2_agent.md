@@ -3566,6 +3566,10 @@ Apache-2.0），想拿它改进 `3rd/cpp-httplib`。结论先说：
   thread for as long as it lives」。
 - 上限是自相矛盾的：`max_subscribers_per_turn()`=8（`TEA_AGENT_MAX_SUBSCRIBERS`）×
   `max_active_turns()`=24（`TEA_AGENT_MAX_ACTIVE_TURNS`）= **192 条可能的 SSE > 128 个线程**。
+  **2026-12-03 已落地护栏**：全局 SSE 上限 `TEA_AGENT_MAX_SSE`（默认 64），超过时
+  `/api/chat`、`/api/chat/attach`、`/api/turns/{id}/events` 一律 `503 too_many_streams`
+  + `Retry-After`，并在 `/api/capabilities` 的 `limits.max_sse` 报出来。容量核算按
+  「全局 64 条流 + 每条占 1 线程 + 32/128 线程池」算，别再按 8×24 估。
 - 网页端每个标签页会开：1 条 chat 流（`web/app.js:3402` 用 fetch+getReader）+
   **每个其它在跑的轮次一条 EventSource**（`web/app.js:1242`）。多标签页 × 并行轮次很容易
   逼近 128。
