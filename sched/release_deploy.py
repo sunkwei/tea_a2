@@ -21,14 +21,14 @@
     python sched/release_deploy.py --dry-run      # 只看会做什么，不下载不落地
     python sched/release_deploy.py                # 装到 ~/bin
     python sched/release_deploy.py --dest D:\\tools
-    python sched/release_deploy.py --version 1.10.6
+    python sched/release_deploy.py --version 1.11.0
     python sched/release_deploy.py --sched-dir ~/a2/sched   # 连队列脚本一起换
 
 **本地版本不低于 release 就不下载**（`--force` 可以强制）：每天查一次的场景，
 绝大多数时候什么都没变，不该每次都下一遍 23 MB 的整包。要问本地那个二进制
 自己它是哪一版（`--version`），别拿文件大小或 sha256 去比——同一个版本重新编
 出来 sha256 也会变。版本号**按段比数值**，不能比字符串（"1.9.9" 字符串比
-"1.10.6" 大，会整反）。
+"1.11.0" 大，会整反）。
 
 **运行中的镜像换不掉**（Windows 尤其如此）。所以这里不用「先删后拷」，而是沿用
 仓库自己的那套办法 `cmake/free-running-exe.cmake`：把旧文件改名成
@@ -70,7 +70,7 @@ RELEASE_MARKER = ".tea_a2_release"
 # 这个脚本**自己**的版本号。同步 sched 时用它判断：包里的那份比自己旧就不换
 # （本地这份往往带着没发布的修补，被旧版盖回去就白干了）。
 # **发版时跟着版本号一起改**（bump_version.py 的八处之外再加这一处）。
-SCRIPT_VERSION = "1.10.6"
+SCRIPT_VERSION = "1.11.0"
 
 # 已经被合并掉的老脚本：包里还带着（老 release 的），但现在不该再落地。
 SUPERSEDED = ("release_broker.py",)
@@ -545,9 +545,9 @@ def local_version(path):
 
 
 def version_key(text):
-    """"1.10.6" -> (1, 10, 6)；认不出来就 None。
+    """"1.11.0" -> (1, 10, 6)；认不出来就 None。
 
-    **按段比数值，不能比字符串**："1.9.9" 字符串比 "1.10.6" 大，
+    **按段比数值，不能比字符串**："1.9.9" 字符串比 "1.11.0" 大，
     版本号会整反。少的一段当 0（"1.10" == "1.10.0"）。
     """
     if not text:
@@ -576,7 +576,7 @@ def version_ge(local, remote):
 
 
 def script_version(path):
-    """读一个脚本文件里的 SCRIPT_VERSION（"1.10.6-dev"）；没有就 None。"""
+    """读一个脚本文件里的 SCRIPT_VERSION（"1.11.0-dev"）；没有就 None。"""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -589,7 +589,7 @@ def script_version(path):
 
 
 def release_marker(sched_dir):
-    """这个 sched 目录上次同步的是哪个 release（"1.10.6"）；没有就 None。
+    """这个 sched 目录上次同步的是哪个 release（"1.11.0"）；没有就 None。
 
     **光看 task_server.py 的 QUEUE_VERSION 不够**：sched/ 下有二十来个 py，
     队列脚本可能是新的、别的模块还是旧的（它们是一起发出去的，不该差版本）。
