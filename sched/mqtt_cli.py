@@ -411,8 +411,10 @@ def describe_error(code):
     return ERROR_TEXT.get(code, code)
 
 
-def print_tunnel(data):
+def print_tunnel(data, ssh_user=None):
     session = data.get("session")
+    target = data.get("target")
+    user = ssh_user or "<account>"
     # The address the broker advertises (a2_broker --broker_addr); the older
     # "broker" field says what the device's sidecar used. The client side must
     # use the advertised one, or it cannot reach a broker behind a mapping.
@@ -425,6 +427,10 @@ def print_tunnel(data):
         print("broker_addr : %s" % data["broker_addr"])
     if data.get("expires_in"):
         print("expires : %ss" % data["expires_in"])
+    if target:
+        print("target  : %s" % target)
+    if data.get("note"):
+        print("note    : %s" % describe_note(data["note"]))
     if session:
         # The client side listens locally: every tunnel needs its own port,
         # the default is 9931. --broker_addr is where THIS side reaches the
@@ -435,6 +441,21 @@ def print_tunnel(data):
         else:
             print("next    : a2_tunnel --role client --session %s --port 9931" % session)
         print("          (every tunnel needs its own --port: 9931, 9932, ...)")
+        if target == "ssh":
+            # The far end is an ssh server: the client side's port is an ssh
+            # port, not a web page. Say the three commands that matter.
+            print("ssh     : ssh -p 9931 %s@127.0.0.1" % user)
+            print("scp     : scp -P 9931 <file> %s@127.0.0.1:/tmp" % user)
+            print("both    : ssh -p 9931 -L 18383:127.0.0.1:8383 %s@127.0.0.1"
+                  "   (the a2 there is then on 127.0.0.1:18383)" % user)
+
+
+def describe_note(note):
+    return {
+        "sshd_not_found": "no ssh server on that machine; the a2 is on the tunnel",
+        "sidecar_too_old": "that device's a2_tunnel is too old for ssh; the a2 is on the tunnel",
+        "no_ssh_target": "no ssh target",
+    }.get(note, note)
 
 
 def print_tunnel_list(tunnels):
@@ -464,7 +485,8 @@ def cmd_wake(args):
             "action": "tunnel.start",
             # Every wake makes a new tunnel; --reuse asks for one that is
             # already running instead.
-            "args": {"wait_timeout": args.wait_timeout, "reuse": bool(args.reuse)},
+            "args": {"wait_timeout": args.wait_timeout, "reuse": bool(args.reuse),
+                     "target": args.target},
             "ts": int(time.time()),
             "ttl": 120,
         })
@@ -478,7 +500,7 @@ def cmd_wake(args):
                 print_tunnel_list(data["tunnels"])
             return 1
         if not args.json:
-            print_tunnel(data)
+            print_tunnel(data, args.ssh_user)
         return 0
     finally:
         client.close()
@@ -598,6 +620,12 @@ def main(argv=None):
                       help="how long to wait for the device to answer (default 60)")
     wake.add_argument("--reuse", action="store_true",
                       help="hand out a tunnel that is already running instead of a new one")
+    wake.add_argument("--target", choices=["auto", "ssh", "a2"], default="auto",
+                      help="what the tunnel should carry: auto (ssh if that machine has an "
+                           "sshd, the a2 otherwise; the default), ssh, or a2")
+    wake.add_argument("--ssh-user",
+                      help="the account to print in the ssh command (it is the device's own; "
+                           "the tunnel cannot know it)")
 
     stop = sub.add_parser("stop", help="stop one tunnel on a device", parents=[common])
     stop.add_argument("device")

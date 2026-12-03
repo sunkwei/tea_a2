@@ -574,6 +574,74 @@ int dial_tcp(const std::string& host, uint16_t port) {
   return fd;
 }
 
+/// What answers on this port?
+///
+/// 1 = an SSH server: the identification line starts with "SSH-" (in the SSH
+///     protocol the server speaks first).
+/// 0 = something else answered; `said` keeps the first line it sent (an a2
+///     answers an SSH banner with "HTTP/1.1 400 Bad Request").
+/// -1 = nothing: nothing listening, or silence for `timeout_ms`.
+///
+/// It is a startup check, not a protocol client: the socket is closed right
+/// after the banner. Without it a sidecar pointed at the wrong port comes up,
+/// looks healthy and carries nothing - and the person who finds out is the one
+/// trying to ssh into it.
+int probe_ssh(const std::string& host, uint16_t port, int timeout_ms,
+              std::string* said, std::string* why) {
+  const int fd = dial_tcp(host, port);
+  if (fd < 0) {
+    if (why) *why = "nothing is listening on " + host + ":" + std::to_string(port);
+    return -1;
+  }
+  tea_net_set_recv_timeout(static_cast<tea_socket_t>(fd), timeout_ms);
+  std::string got;
+  char buf[256];
+  while (got.size() < 400 && got.find('\n') == std::string::npos) {
+    const int n = tea_net_recv(static_cast<tea_socket_t>(fd), buf, sizeof(buf));
+    if (n <= 0) break;
+    got.append(buf, static_cast<std::size_t>(n));
+  }
+  if (got.empty()) {
+    // Nothing said: sshd speaks first, so this is not sshd. Some servers only
+    // answer once they are spoken to (an a2's HTTP server answers a banner
+    // with "HTTP/1.1 400 Bad Request"), and that answer is worth more than
+    // "silence": it names the service that is actually there.
+    const char hello[] = "SSH-2.0-a2_tunnel_probe\r\n";
+    tea_net_send(static_cast<tea_socket_t>(fd), hello, sizeof(hello) - 1);
+    tea_net_set_recv_timeout(static_cast<tea_socket_t>(fd), timeout_ms);
+    while (got.size() < 400 && got.find('\n') == std::string::npos) {
+      const int n = tea_net_recv(static_cast<tea_socket_t>(fd), buf, sizeof(buf));
+      if (n <= 0) break;
+      got.append(buf, static_cast<std::size_t>(n));
+    }
+  }
+  tea_net_close(static_cast<tea_socket_t>(fd));
+
+  // RFC 4253 4.2 lets a server send a few lines of text before its
+  // identification, so every line is looked at, not just the first one.
+  std::size_t start = 0;
+  while (start < got.size()) {
+    const std::size_t nl = got.find('\n', start);
+    std::string line =
+        got.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (line.compare(0, 4, "SSH-") == 0) {
+      if (said) *said = line;
+      return 1;
+    }
+    if (line.empty()) break;
+    if (said && said->empty()) *said = line;
+    if (nl == std::string::npos) break;
+    start = nl + 1;
+  }
+  if (!said || said->empty()) {
+    // It accepted and said nothing: sshd speaks first, so silence is a "no".
+    if (why) *why = host + ":" + std::to_string(port) + " accepted but said nothing";
+    return -1;
+  }
+  return 0;
+}
+
 }  // namespace
 
 
@@ -629,10 +697,23 @@ int main(int argc, char** argv) {
   std::string listen_addr = "127.0.0.1:9931";
   std::string listen_host_override;
   uint16_t listen_port_override = 0;
-  std::string target = "127.0.0.1:8383";
-  // "--target terminal" is not an address: it means "hand out a real shell on
-  // this machine and let the tunnel carry it".
+  // What the tunnel carries. Four of the spellings are not addresses:
+  //   auto      - the SSH server if one answers, the a2 otherwise (the default)
+  //   ssh       - an SSH server on this machine, on --ssh-port (22)
+  //   ssh:<n>   - the same on another port
+  //   terminal  - a real shell on this machine (a PTY behind a small HTTP API)
+  // Anything else is a "host:port" and is dialled as it is.
+  std::string target = "auto";
   bool target_is_terminal = false;
+  bool target_is_ssh = false;   // --target ssh[:port]
+  bool target_is_auto = true;   // --target auto (the default)
+  // The port "ssh" and "auto" mean. --ssh-port moves the default, "ssh:<n>"
+  // names it for one run.
+  uint16_t ssh_port = 22;
+  // Where "auto" goes when nothing answers on the SSH port: the a2 on this
+  // machine. The MQTT path passes the a2's own address, so a summoned sidecar
+  // never has to guess the port.
+  std::string a2_target = "127.0.0.1:8383";
   // The STUN and the TURN server of the broker. They follow the broker's
   // address unless they are named explicitly: the customer's network is
   // usually a symmetric NAT, so the relay is the normal path - ICE picks
@@ -669,6 +750,7 @@ int main(int argc, char** argv) {
   // A tunnel nobody uses still holds a process, a broker room, a TURN
   // allocation and a relay port. 0 = never.
   int idle_timeout = 1800;  // seconds
+  bool idle_timeout_given = false;
 
   // The role decides who does what: the agent side sits next to the a2 and
   // registers the room, the client side is the one that connects from the
@@ -708,6 +790,15 @@ int main(int argc, char** argv) {
           "  --target terminal serve a real shell on this machine and let the tunnel\n"
           "                   carry it (the agent side only). The browser on the\n"
           "                   other side opens http://127.0.0.1:<port>/\n"
+          "  --target ssh      carry this machine's SSH server (127.0.0.1:<ssh-port>)\n"
+          "                   instead (the agent side only). The other side then runs\n"
+          "                   ssh -p <its port> <account>@127.0.0.1\n"
+          "  --target ssh:<n>  the same, on port <n> for this run\n"
+          "  --target auto     the default: the SSH server if one answers, the a2\n"
+          "                   otherwise (see --a2)\n"
+          "  --ssh-port <n>    the port ssh and auto probe and carry (default 22)\n"
+          "  --a2 <host:port>  where --target auto falls back to when no SSH server\n"
+          "                   answers (default 127.0.0.1:8383)\n"
           "  --turn-db <file>  the account book with the TURN accounts (the same\n"
           "                   file the broker reads). When it has accounts and\n"
           "                   --turn-user/--turn-pass were not given, the first\n"
@@ -813,8 +904,32 @@ int main(int argc, char** argv) {
       // The local port to listen on - the same spelling the a2 itself uses.
       listen_port_override = static_cast<uint16_t>(std::stoi(next()));
     } else if (a == "--target") {
-      target = next();
-      if (target == "terminal") target_is_terminal = true;
+      const std::string raw = next();
+      // One --target wins over another: the flags belong to the last one.
+      target_is_terminal = false;
+      target_is_ssh = false;
+      target_is_auto = false;
+      target = "auto";
+      if (raw == "terminal") {
+        target_is_terminal = true;
+      } else if (raw == "ssh") {
+        target_is_ssh = true;
+      } else if (raw.compare(0, 4, "ssh:") == 0) {
+        target_is_ssh = true;
+        const int port = std::atoi(raw.c_str() + 4);
+        if (port < 1 || port > 65535) usage(("bad port in '" + raw + "'").c_str());
+        ssh_port = static_cast<uint16_t>(port);
+      } else if (raw == "auto") {
+        target_is_auto = true;
+      } else {
+        target = raw;   // an address, dialled as it is
+      }
+    } else if (a == "--ssh-port") {
+      const int port = std::atoi(next().c_str());
+      if (port < 1 || port > 65535) usage("--ssh-port wants 1..65535");
+      ssh_port = static_cast<uint16_t>(port);
+    } else if (a == "--a2") {
+      a2_target = next();
     }
     else if (a == "--stun") {
       std::string hp = next();
@@ -828,7 +943,10 @@ int main(int argc, char** argv) {
     else if (a == "--tls-pin") tls_pin = next();
     else if (a == "--ice-relay-only") relay_only = true;
     else if (a == "--wait-timeout") wait_timeout = std::atoi(next().c_str());
-    else if (a == "--idle-timeout") idle_timeout = std::atoi(next().c_str());
+    else if (a == "--idle-timeout") {
+      idle_timeout = std::atoi(next().c_str());
+      idle_timeout_given = true;
+    }
     else if (a == "--tls") use_tls = true;
     else if (a == "--no-tls") use_tls = false;
     else if (a == "--verbose") verbose = true;
@@ -842,6 +960,17 @@ int main(int argc, char** argv) {
     else if (a == "--help" || a == "-h") usage(nullptr);
     else usage(("unknown option '" + a + "'").c_str());
   }
+  // An unknown role used to be read as "not the agent, so the client side",
+  // which turned a typo into a tunnel that listens in the wrong place. "ssh"
+  // is the one people try: it is a target, not a side.
+  if (role != "agent" && role != "client" && role != "desktop" && role != "control") {
+    if (role == "ssh") {
+      usage("there is no --role ssh: the side is the agent - say "
+            "--role agent --target ssh");
+    }
+    usage(("unknown role '" + role + "'").c_str());
+  }
+
   // --session is the one string that travels between the two sides: the room
   // name and the token are derived from it.
   if (!session.empty()) {
@@ -896,6 +1025,67 @@ int main(int argc, char** argv) {
     } else if (!db_error.empty()) {
       log_line("sidecar: %s\n", db_error.c_str());
     }
+  }
+
+  // ---- what the tunnel carries --------------------------------------------
+  // "auto" and "ssh" are settled here, once, before anything is started: the
+  // answer decides the banner, the idle timeout and what the other side is
+  // told, and a wrong answer has to be a sentence now - not a tunnel that
+  // comes up and then carries nothing.
+  //
+  // The desktop role keeps the a2 on its "a2" channel (the picture has a
+  // channel of its own), so it does not take part in "auto".
+  if (is_desktop && target_is_auto) {
+    target_is_auto = false;
+    target = a2_target;
+  }
+  if (is_agent && (target_is_ssh || target_is_auto)) {
+    std::string said;
+    std::string why;
+    const int seen = probe_ssh("127.0.0.1", ssh_port, 1200, &said, &why);
+    if (seen == 1) {
+      target_is_ssh = true;
+      target_is_auto = false;
+      target = "127.0.0.1:" + std::to_string(ssh_port);
+      log_line("sidecar: an SSH server answered on 127.0.0.1:%u (%s)\n",
+               static_cast<unsigned>(ssh_port), said.c_str());
+    } else if (target_is_auto) {
+      // The default never gives up: a machine without sshd is a normal
+      // machine (an embedded box, a Windows station without the optional
+      // server), and the a2 on it is still worth reaching.
+      target_is_auto = false;
+      target = a2_target;
+      log_line("sidecar: no SSH server on 127.0.0.1:%u (%s), carrying %s instead\n",
+               static_cast<unsigned>(ssh_port), seen < 0 ? why.c_str() : said.c_str(),
+               target.c_str());
+    } else {
+      // "--target ssh" means ssh and nothing else: falling back would be the
+      // very surprise this spelling exists to avoid.
+      log_line("sidecar: --target ssh: %s\n",
+               seen < 0 ? why.c_str()
+                        : ("127.0.0.1:" + std::to_string(ssh_port) + " answered with '" +
+                           said + "', which is not SSH")
+                              .c_str());
+      std::fflush(stderr);
+      return 1;
+    }
+  }
+  // One machine-readable line, for the a2 that summoned this sidecar: the
+  // operator has to be told what the tunnel actually carries (an ssh server,
+  // the a2, a shell, ...), and only this side knows.
+  if (is_agent) {
+    log_line("sidecar: target=%s\n",
+             target_is_ssh ? "ssh"
+                           : (target_is_terminal ? "terminal"
+                                                 : (is_desktop ? "desktop" : target.c_str())));
+  }
+  // An ssh session can sit idle for hours (a shell left open, a slow scp), and
+  // the idle watchdog would cut it. For this target it is off unless the
+  // command line asked for something else.
+  if (target_is_ssh && !idle_timeout_given) {
+    idle_timeout = 0;
+    log_line("sidecar: an ssh session may sit idle, so --idle-timeout is 0 here "
+             "(say --idle-timeout <seconds> to change it)\n");
   }
 
   // ---- a terminal instead of an address -----------------------------------
@@ -1086,7 +1276,26 @@ int main(int argc, char** argv) {
   // tells the operator which address to open.
   std::atomic<bool> peer_is_terminal{false};
   std::atomic<bool> peer_is_desktop{false};
+  std::atomic<bool> peer_is_ssh{false};
   std::atomic<bool> terminal_announced{false};
+  // The other side is an ssh server: say how to use it, once. The account is
+  // that machine's own - the tunnel cannot know it, and it must not guess.
+  std::atomic<bool> ssh_announced{false};
+  auto announce_ssh = [&]() {
+    if (!peer_is_ssh.load()) return;
+    if (ssh_announced.exchange(true)) return;
+    const std::string host = listen_host.empty() ? "127.0.0.1" : listen_host;
+    const unsigned port = listen_port ? static_cast<unsigned>(listen_port) : 9931u;
+    std::fprintf(stderr,
+                 "  The far end is SSH. On this machine:\n"
+                 "      ssh -p %u <account>@%s      (the account is that machine's own)\n"
+                 "      scp -P %u <file> <account>@%s:/tmp\n"
+                 "      ssh -p %u -L 18383:127.0.0.1:8383 <account>@%s\n"
+                 "        (the last one also reaches the a2 there: curl 127.0.0.1:18383/api/health)\n",
+                 port, host.c_str(), port, host.c_str(), port, host.c_str());
+    std::fflush(stderr);
+  };
+
   auto announce_terminal = [&]() {
     if (!peer_is_terminal.load()) return;
     if (terminal_announced.exchange(true)) return;
@@ -1276,6 +1485,8 @@ int main(int argc, char** argv) {
           signal.send_line({{"type", "target"}, {"kind", "terminal"}});
         } else if (is_desktop) {
           signal.send_line({{"type", "target"}, {"kind", "desktop"}});
+        } else if (target_is_ssh) {
+          signal.send_line({{"type", "target"}, {"kind", "ssh"}});
         }
       } else {
         signal.send_line({{"type", "ask-target"}});
@@ -1529,6 +1740,8 @@ int main(int argc, char** argv) {
         signal.send_line({{"type", "target"}, {"kind", "terminal"}});
       } else if (is_desktop) {
         signal.send_line({{"type", "target"}, {"kind", "desktop"}});
+      } else if (target_is_ssh) {
+        signal.send_line({{"type", "target"}, {"kind", "ssh"}});
       }
       return;
     }
@@ -1541,6 +1754,10 @@ int main(int argc, char** argv) {
       } else if (kind == "desktop") {
         peer_is_desktop.store(true);
         log_line("sidecar: the other end is a desktop\n");
+      } else if (kind == "ssh") {
+        peer_is_ssh.store(true);
+        log_line("sidecar: the other end is an SSH server\n");
+        announce_ssh();
       }
       return;
     }
@@ -1806,6 +2023,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "  room token    : %s\n", token.c_str());
     if (target_is_terminal) {
       std::fprintf(stderr, "  target        : a real shell on this machine\n");
+    } else if (target_is_ssh) {
+      std::fprintf(stderr, "  target        : ssh, 127.0.0.1:%u\n",
+                   static_cast<unsigned>(ssh_port));
     } else {
       std::fprintf(stderr, "  target        : %s\n", target.c_str());
     }
@@ -1827,6 +2047,10 @@ int main(int argc, char** argv) {
     if (target_is_terminal) {
       std::fprintf(stderr, "  (it is a terminal: whoever connects from the outside opens\n"
                            "   http://127.0.0.1:<their port>/ in a browser)\n");
+    } else if (target_is_ssh) {
+      std::fprintf(stderr, "  (it is ssh: whoever connects from the outside runs\n"
+                           "       ssh -p <their port> <account on this machine>@127.0.0.1\n"
+                           "   and scp -P / rsync -e 'ssh -p <their port>' work the same way)\n");
     } else if (is_desktop) {
       std::fprintf(stderr, "  (it is this machine's screen: the other side opens\n"
                            "   http://127.0.0.1:<their viewer port>/ to watch it)\n");
@@ -1850,9 +2074,10 @@ int main(int argc, char** argv) {
                          "   it is not a web page)\n",
                  listen_port);
   } else {
-    log_line("sidecar: ready. To reach it from the outside:\n");
-    std::fprintf(stderr, "  the a2 on the other side is a plain HTTP endpoint - drive it with\n");
-    std::fprintf(stderr, "  the ordinary routes (POST /api/chat, ?s=<session_id>):\n");
+    log_line("sidecar: ready. The local proxy is up.\n");
+    std::fprintf(stderr, "  what the other side serves is reachable here now. When it is an a2\n");
+    std::fprintf(stderr, "  (the default when that machine has no sshd), drive it with the\n");
+    std::fprintf(stderr, "  ordinary routes (POST /api/chat, ?s=<session_id>):\n");
     // 0.0.0.0 is where we listen, not an address to connect to: whoever
     // connects needs the address of this machine.
     const bool every_interface =
@@ -1870,6 +2095,9 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "  The browser on this machine can open http://%s:%u/ for its web UI.\n",
                    listen_host.c_str(), listen_port);
     }
+    std::fprintf(stderr, "  (If the far end is SSH, the ssh command is printed as soon as the\n"
+                         "   other side says what it is - this port carries whatever that machine\n"
+                         "   exposes, not only HTTP.)\n");
   }
   std::fprintf(stderr, "  ! the lines above contain the token - do not share this log.\n");
   std::fprintf(stderr, "---------------------------------------------------------------\n");

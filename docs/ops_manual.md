@@ -239,14 +239,28 @@ ssh -N -L 18382:broker.internal:8382 vps
 a2_tunnel --role agent --broker 127.0.0.1:18382
 ```
 
-**② 在 a2_tunnel 隧道里跑 ssh**（隧道是字节透明的 TCP，所以 ssh 协议能直接穿过去）：
+**② 在 a2_tunnel 隧道里跑 ssh**（现在是默认路径：`--target auto` 先看 22 上有没有 sshd）
+：
 
 ```bash
-# 设备侧把 22 带出来
-a2_tunnel --role agent --target 127.0.0.1:22
+# 设备侧：默认 auto —— 22 上有 ssh 就带 ssh，没有就退回 a2
+a2_tunnel --role agent
+# 想「必须是 ssh、不许退回 a2」，就把它写死：
+a2_tunnel --role agent --target ssh          # 或 --target ssh:2222 / --ssh-port 2222
+
 # 运维机：照常 ssh，只是主机和端口换成本地的
-ssh -p 9931 user@127.0.0.1
+ssh -p 9931 qdbot@127.0.0.1
+scp -P 9931 file.tgz qdbot@127.0.0.1:/tmp/
+# 顺带把设备的 a2 也拉出来（ssh 自己的转发，隧道里再套一层）
+ssh -p 9931 -L 18383:127.0.0.1:8383 qdbot@127.0.0.1
+curl http://127.0.0.1:18383/api/health
 ```
+
+- `qdbot` 是**设备上的系统账号**，隧道不可能知道它，也不该猜——用谁的账号由你决定。
+- `--target ssh` 在 22 上不是 ssh 时**启动就失败**（并说出对方回了什么），不会出现「隧道看似正常、连进去才发现是 HTTP」。
+- 一条隧道只有一个目标：既要 ssh 又要浏览器开 a2 网页，就用 `-L`（上面第三行），或者开两条隧道（两个 session、两个本地端口）。
+- 多台设备都连 9931 会撞 `known_hosts`（`[127.0.0.1]:9931` 的主机密钥每台不同）→ 给每台一个别名：
+  `ssh -o HostKeyAlias=device31 -p 9931 qdbot@127.0.0.1`，或干脆每台换一个 `--port`。
 
 **③ 想让一台机器同时用两种方式**：ssh 走公司堡垒机（合规），a2_tunnel 走隧道做远程桌面，
 互不干扰——它们只是各自占一个本地端口（`ssh -L 9931` 与 `a2_tunnel --port 9932`）。

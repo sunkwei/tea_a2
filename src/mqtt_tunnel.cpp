@@ -60,6 +60,20 @@ bool extract_session(const std::string& text, std::string* code) {
   return true;
 }
 
+/// The sidecar says what it ended up carrying ("sidecar: target=ssh"). It is
+/// the only side that can know: "auto" is resolved there.
+bool extract_target(const std::string& text, std::string* target) {
+  const std::string marker = "sidecar: target=";
+  const std::size_t at = text.rfind(marker);
+  if (at == std::string::npos) return false;
+  const std::size_t begin = at + marker.size();
+  std::size_t end = begin;
+  while (end < text.size() && text[end] != '\n' && text[end] != '\r') ++end;
+  if (end == begin) return false;
+  *target = text.substr(begin, end - begin);
+  return true;
+}
+
 #ifdef _WIN32
 std::wstring widen(const std::string& text) {
   if (text.empty()) return std::wstring();
@@ -95,6 +109,13 @@ struct TunnelController::Impl {
     long long finished_at = 0;
     bool stop_requested = false;
     std::string output;  // tail of the sidecar's stdout, for the session code
+    // What was asked for ("auto" | "ssh" | "a2") and what the sidecar said it
+    // carries. They differ when "auto" falls back, and that difference is the
+    // whole point of reporting it.
+    std::string requested;
+    std::string resolved;
+    bool too_old = false;  // it said "unknown option": it predates --a2
+    bool legacy = false;   // start it the old way (no --a2)
 #ifdef _WIN32
     HANDLE process = nullptr;
     HANDLE job = nullptr;
@@ -180,7 +201,14 @@ bool TunnelController::Impl::spawn(const std::shared_ptr<Entry>& entry, const st
   args.push_back("--broker");
   args.push_back(broker);
   args.push_back("--target");
-  args.push_back(target);
+  args.push_back(entry->requested);
+  if (!entry->legacy) {
+    // Where "auto" goes when no sshd answers. A sidecar that predates the
+    // flag refuses it ("unknown option"), and that is how start() learns to
+    // take the old path instead of dialling a host called "auto".
+    args.push_back("--a2");
+    args.push_back(target);
+  }
   args.push_back("--wait-timeout");
   args.push_back(std::to_string(wait_timeout_s));
   args.push_back("--idle-timeout");
@@ -223,6 +251,12 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
     std::lock_guard<std::mutex> lock(mutex);
     entry->output.append(chunk, static_cast<size_t>(n));
     if (entry->output.size() > 8192) entry->output.erase(0, entry->output.size() - 8192);
+    {
+      std::string carrying;
+      if (extract_target(entry->output, &carrying)) entry->resolved = carrying;
+      // "unknown option '--a2'" means the sidecar predates the flag.
+      if (entry->output.find("unknown option") != std::string::npos) entry->too_old = true;
+    }
     if (entry->state == kStarting) {
       std::string code;
       if (extract_session(entry->output, &code)) {
@@ -295,9 +329,10 @@ bool TunnelController::Impl::spawn(const std::shared_ptr<Entry>& entry, const st
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
   std::wstring command = quote_arg(executable) + L" --role agent --broker " + quote_arg(broker) +
-                         L" --target " + quote_arg(target) + L" --wait-timeout " +
-                         widen(std::to_string(wait_timeout_s)) + L" --idle-timeout " +
-                         widen(std::to_string(idle_timeout));
+                         L" --target " + quote_arg(entry->requested);
+  if (!entry->legacy) command += L" --a2 " + quote_arg(target);
+  command += L" --wait-timeout " + widen(std::to_string(wait_timeout_s)) + L" --idle-timeout " +
+             widen(std::to_string(idle_timeout));
   std::vector<wchar_t> mutable_command(command.begin(), command.end());
   mutable_command.push_back(L'\0');
 
@@ -335,6 +370,12 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
     std::lock_guard<std::mutex> lock(mutex);
     entry->output.append(chunk, got);
     if (entry->output.size() > 8192) entry->output.erase(0, entry->output.size() - 8192);
+    {
+      std::string carrying;
+      if (extract_target(entry->output, &carrying)) entry->resolved = carrying;
+      // "unknown option '--a2'" means the sidecar predates the flag.
+      if (entry->output.find("unknown option") != std::string::npos) entry->too_old = true;
+    }
     if (entry->state == kStarting) {
       std::string code;
       if (extract_session(entry->output, &code)) {
@@ -397,8 +438,9 @@ void TunnelController::set_idle_timeout(int seconds) {
   impl_->idle_timeout = seconds > 0 ? seconds : 0;
 }
 
-bool TunnelController::start(const std::string& broker, int wait_timeout_s, long long* id,
-                             std::string* error) {
+bool TunnelController::start(const std::string& broker, int wait_timeout_s,
+                             const std::string& target_kind, long long* id, std::string* error,
+                             bool legacy_sidecar) {
   std::shared_ptr<Impl::Entry> entry;
   std::string executable;
   std::string target;
@@ -420,6 +462,10 @@ bool TunnelController::start(const std::string& broker, int wait_timeout_s, long
     impl_->entries[entry->id] = entry;
     executable = impl_->executable;
     target = impl_->target;
+    // The legacy path has to speak the old language: a sidecar that predates
+    // --a2 also predates "a2"/"auto" as target names, so it gets the address.
+    entry->requested = legacy_sidecar ? target : (target_kind.empty() ? "auto" : target_kind);
+    entry->legacy = legacy_sidecar;
     idle_timeout = impl_->idle_timeout;
     if (!impl_->spawn(entry, broker, wait_timeout_s)) {
       impl_->entries.erase(entry->id);
@@ -428,7 +474,7 @@ bool TunnelController::start(const std::string& broker, int wait_timeout_s, long
     }
     if (id) *id = entry->id;
   }
-  LOG_INFO("mqtt: ", "tunnel.start: spawning " + executable + " (target " + target + ", wait " +
+  LOG_INFO("mqtt: ", "tunnel.start: spawning " + executable + " (target " + target_kind + ", wait " +
                        std::to_string(wait_timeout_s) + "s, idle " +
                        std::to_string(idle_timeout) + "s)");
   return true;
@@ -454,6 +500,8 @@ TunnelController::Status TunnelController::wait_for(long long id, int timeout_s)
   out.session = entry.session;
   out.broker = entry.broker;
   out.error = entry.error;
+  out.target = entry.resolved.empty() ? entry.requested : entry.resolved;
+  out.sidecar_too_old = entry.too_old;
   return out;
 }
 
@@ -523,6 +571,7 @@ std::vector<TunnelController::TunnelInfo> TunnelController::list() const {
     info.session = it->second->session;
     info.state = it->second->state;
     info.broker = it->second->broker;
+    info.target = it->second->resolved.empty() ? it->second->requested : it->second->resolved;
     info.wait_timeout = it->second->wait_timeout;
     info.created_at = it->second->created_at;
     info.expires_at = it->second->expires_at;
@@ -635,6 +684,7 @@ struct CommandHandler::Impl {
       nlohmann::json item;
       item["session"] = it->session;
       item["state"] = it->state;
+      item["target"] = it->target;
       item["wait_timeout"] = it->wait_timeout;
       item["created_at"] = it->created_at;
       item["expires_in"] = it->expires_at > now ? it->expires_at - now : 0;
@@ -693,8 +743,22 @@ std::string CommandHandler::Impl::do_stop(const std::string& id, const nlohmann:
 }
 
 std::string CommandHandler::Impl::do_start(const std::string& id, const nlohmann::json& args) {
-  const std::string target = string_arg(args, "target");
-  if (!target.empty() && target != options.default_target) {
+  // What the tunnel should carry. Only three spellings are allowed, and
+  // nothing else: a summoned device must never become a jump box into its
+  // network, so an arbitrary "host:port" stays rejected.
+  //   (absent) / auto - ssh if it answers on this machine, the a2 otherwise
+  //   ssh             - ssh, and no fallback
+  //   a2              - the a2 on this machine (its own listening address)
+  // The old spelling of "a2" (that address itself) is still accepted.
+  const std::string asked = string_arg(args, "target");
+  std::string target;
+  if (asked.empty() || asked == "auto") {
+    target = "auto";
+  } else if (asked == "ssh") {
+    target = "ssh";
+  } else if (asked == "a2" || asked == options.default_target) {
+    target = "a2";
+  } else {
     return answer(id, "rejected", "not_allowed");
   }
   int wait_timeout = options.default_wait_timeout;
@@ -715,6 +779,7 @@ std::string CommandHandler::Impl::do_start(const std::string& id, const nlohmann
       out["state"] = kReady;
       out["session"] = it->session;
       out["broker"] = it->broker;
+      out["target"] = it->target;
       out["expires_in"] = it->wait_timeout;
       return out.dump();
     }
@@ -737,7 +802,7 @@ std::string CommandHandler::Impl::do_start(const std::string& id, const nlohmann
 
   long long tunnel_id = 0;
   std::string error;
-  if (!tunnel->start(broker, wait_timeout, &tunnel_id, &error)) {
+  if (!tunnel->start(broker, wait_timeout, target, &tunnel_id, &error)) {
     if (error == "too_many_tunnels") {
       nlohmann::json out;
       out["id"] = id;
@@ -752,16 +817,36 @@ std::string CommandHandler::Impl::do_start(const std::string& id, const nlohmann
   if (client && client->connected()) {
     client->publish(options.resp_topic, answer(id, kStarting), 1);
   }
-  const TunnelController::Status started = tunnel->wait_for(tunnel_id, 25);
+  TunnelController::Status started = tunnel->wait_for(tunnel_id, 25);
+  std::string note;
+  if (started.state == kFailed && started.sidecar_too_old) {
+    // The sidecar predates --a2, so it would dial a host called "auto". Take
+    // the old path (its own address) and say why, instead of failing a wake
+    // that used to work.
+    LOG_WARN("mqtt: ", "tunnel.start: the sidecar is too old for target " + target +
+                           ", falling back to the a2");
+    note = "sidecar_too_old";
+    if (tunnel->start(broker, wait_timeout, "a2", &tunnel_id, &error, true)) {
+      started = tunnel->wait_for(tunnel_id, 25);
+    }
+  }
   LOG_INFO("mqtt: ", "tunnel.start: state=" + started.state +
                        (started.error.empty() ? std::string() : " error=" + started.error));
   if (started.state == kReady) {
+    // What the sidecar ended up carrying. "auto" is resolved there, so this
+    // is the only honest way to answer "what did I get?".
+    std::string carrying = started.target.empty() ? target : started.target;
+    if (carrying == options.default_target) carrying = "a2";
+    if (carrying == "auto") carrying = target;
+    if (note.empty() && target == "auto" && carrying == "a2") note = "sshd_not_found";
     nlohmann::json out;
     out["id"] = id;
     out["state"] = kReady;
     out["session"] = started.session;
     out["broker"] = started.broker;
+    out["target"] = carrying;
     out["expires_in"] = wait_timeout;
+    if (!note.empty()) out["note"] = note;
     return out.dump();
   }
   if (started.state == kFailed) return answer(id, kFailed, started.error);

@@ -247,7 +247,7 @@ broker 上的房间、TURN 分配和中继端口一起放掉。窗口是滑动�
 |---|---|
 | `unsupported_action` | 动作不认识 |
 | `expired` | 命令太旧（`ttl` 过了） |
-| `not_allowed` | `args.target` 指到了别的地方（通道锁定 a2 自己） |
+| `not_allowed` | `args.target` 不是 `auto`/`ssh`/`a2`（只认这三个，**永不支持任意 `host:port`**） |
 | `too_many_tunnels` | 这台设备已经有 4 条隧道了；回执里带 `tunnels` 列出它们 |
 | `session_required` | `tunnel.stop` 没带 `args.session` |
 | `unknown_session` | 这个 session 不是这台设备的 |
@@ -352,8 +352,8 @@ tunnels :
 | 谁能下命令 | 只有 `role='operator'` 的账号，且只能发到 `mt_control/<某个名字>/cmd`；**而且那个账号的名字必须等于设备的 zone**（设备用 `--mqtt_oper_name` 报的，默认 `zonekey`）——别的 operator 看得见列表之外什么也做不了 |
 | 设备能干什么 | 只能订阅**自己注册名**的命令、发布**自己**的回执与注册；订阅别人的 topic 会被拒 |
 | 一个账号多台设备 | 可以。账号只决定「能不能登录」，注册名决定「能碰哪些 topic」，zone 决定「哪个 operator 能管它」 |
-| 目标端口 | `tunnel.start` 的 `args.target` 默认被忽略（锁定 a2 自己的端口）；想放开需要改代码里的白名单 |
-| 终端 | 不能通过这条通道开 `--target terminal`（那是远端 shell） |
+| 目标 | `args.target` 只认三个值：`auto`（默认：22 上有 SSH 走 ssh，否则走 a2，回执里 `target` 说明拿到的是哪种）、`ssh`（必须是 ssh，没有就失败）、`a2`（这台设备自己的端口）。任意 `host:port` 一律 `not_allowed`——被召唤的设备不能变成进内网的跳板 |
+| 终端 | 不能通过这条通道开 `--target terminal`（那是远端 shell）；`--target ssh` 打开的是**设备自己的 sshd**，持 session 码的人即可用设备账号登录，认证/审计交给 sshd |
 | 日志 | broker 只记 topic 与结果，**不记 payload**（session 码就是房间钥匙） |
 | 隧道常开？ | 不。`wait_timeout` 到期 sidecar 自己退；`tunnel.stop` 立刻退；**空闲 30 分钟也自己退** |
 | 一台设备几条隧道 | 最多 4 条同时活着。`stop` 必须带 session，所以只能停自己知道的那一条 |
