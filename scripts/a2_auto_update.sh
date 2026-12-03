@@ -108,7 +108,14 @@ try:
 except Exception:
     sys.exit(0)
 
-rx = re.compile(r"(?:^|[\s\"'/=])" + re.escape(pat) + r"(?:$|[\s\"'=])")
+if "/" in pat:
+    # 路径片段：直接子串匹配（边界正则的尾部不含 "/"，那样匹配不到路径）。
+    hit = lambda cmd: pat in cmd
+else:
+    # basename：前后都必须是「不是文件名的字符」，否则 "a2" 会匹配上
+    # "a2/sched/task_server.py" 里的 a2，把 a2_task 单元误当成「用了 a2」。
+    rx = re.compile(r"(?:^|[\s\"'/=])" + re.escape(pat) + r"(?:$|[\s\"'=])")
+    hit = lambda cmd: bool(rx.search(cmd))
 for line in out.splitlines():
     fields = line.split()
     name = fields[0] if fields else ""
@@ -130,7 +137,7 @@ for line in out.splitlines():
                              universal_newlines=True, timeout=15).stdout
     except Exception:
         continue
-    if rx.search(cmd):
+    if hit(cmd):
         print(name)
 PY
 }
@@ -223,9 +230,9 @@ if [ -z "$(echo "$units" | tr -d ' ')" ]; then
   exit 0
 fi
 
-# ---- 重启 agent 之前先等空闲（轮次可能很久，盲重启会打断）------------------
-# 判据是「agent 换了」，不是单元叫什么名字——单元名各家不一样。
-if [ -n "$changed_agent" ]; then
+# ---- 重启之前先等空闲（轮次可能很久，盲重启会打断正在跑的活）---------------
+# 判据是「agent 或队列脚本换了」，不是单元叫什么名字——单元名各家不一样。
+if [ -n "$changed_agent" ] || [ -n "$changed_sched" ]; then
   deadline=$(( $(date +%s) + IDLE_WAIT_SECS ))
   while :; do
     busy=$(busy_count)
