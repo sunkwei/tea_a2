@@ -1,0 +1,14 @@
+[Unit]
+Description=Check every day at 03:00 Beijing time whether a newer release is out
+
+[Timer]
+# The time zone is spelled out so the timer means "03:00 in Beijing" no matter
+# what the host's clock is set to (the VPS and bj_a2 run on UTC).
+OnCalendar=*-*-* 03:00:00 Asia/Shanghai
+# The machine may be off at that moment: run it once it is back.
+Persistent=true
+AccuracySec=1min
+Unit=a2_auto_update.service
+
+[Install]
+WantedBy=timers.target

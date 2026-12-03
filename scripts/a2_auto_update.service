@@ -1,0 +1,16 @@
+[Unit]
+Description=Daily self-update of a2 / a2_tunnel / a2_broker from the latest GitHub release
+Documentation=file://%h/a2/sched/release_deploy.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The wrapper downloads the release (about 23 MB), verifies it, swaps the
+# binaries and the sched scripts, then restarts the units that use them --
+# rolling back if the new ones do not come up.
+ExecStart=%h/.tea_agent/scripts/a2_auto_update.sh
+# Some of these hosts have a POSIX/ASCII locale: without this the deployer's
+# Chinese output raises UnicodeEncodeError on Python 3.
+Environment=PYTHONIOENCODING=utf-8
+# It may wait up to 20 minutes for the running turns to finish.
+TimeoutStartSec=3600

@@ -1745,55 +1745,73 @@ systemctl --user restart a2_broker
 
 #### 5.7.2.1 自动升级（每天凌晨检查一次）
 
-broker 那台机（公网 VPS）可以自己每天查一次 GitHub release，有新版就换上去。
+`sched/release_deploy.py` 一个脚本管所有机器：**装哪些看本机装了什么**。
+
+| 组件 | 什么时候更新 |
+| --- | --- |
+| `tea_a2`（装成 `a2` 还是 `tea_a2`，看现场） | 总是 |
+| `a2_tunnel` | 总是 |
+| `a2_broker` | **本地已经装了才更新**（中枢那端才有；设备上用不到） |
+| `sched/` 下的 py | 给了 `--sched-dir` 才更新（队列脚本自己报版本，不换就一直说自己是上一版） |
 
 ```bash
-# 装/查最新版的 a2_broker（版本相同就不下载那 23 MB 的包）
-python3 ~/a2/sched/release_broker.py --dest ~/bin
-python3 ~/a2/sched/release_broker.py --dry-run    # 只看会做什么
+# 看看会做什么（不下载不落地）
+python3 ~/a2/sched/release_deploy.py --dry-run
+# 装到 ~/bin，连队列脚本一起换
+python3 ~/a2/sched/release_deploy.py --dest ~/bin --sched-dir ~/a2/sched
+# 明确点名要哪些组件（bj_a2 那台机只跑 broker）
+python3 ~/a2/sched/release_deploy.py --components broker
 ```
 
-`release_broker.py` 与设备侧的 `release_deploy.py` 共用同一套下载/校验逻辑，
-只是换的东西不同（前者换 `a2_broker`，后者换 `tea_a2` + `a2_tunnel`）。
-
-**本地版本不低于 release 就不下载**：脚本先问本地那个 broker 自己它是哪一版
-（`a2_broker --version`），跟 release 的版本号比——一样就退出，**更高也不
-下载**（那台机跑的是比已发布 release 更新的构建，拿 release 去换就是把它降级）。
+**本地版本不低于 release 就不下载**：脚本先问本地那个二进制自己它是哪一版
+（`--version`），跟 release 的版本号比——一样就退出，**更高也不下载**
+（那台机跑的是比已发布 release 更新的构建，拿 release 去换就是把它降级）。
 绝大多数时候什么都没变，不该每次都下一遍整包。`--force` 可以强制重下重装。
 
 版本号**按段比数值**，不是比字符串：`1.9.9` 按字符串比 `1.10.5` 大，会整反。
 
-配套的 systemd user timer（放在 broker 那台机）：
+配套的 systemd user timer（`scripts/` 里有现成的）：
 
 ```ini
-# ~/.config/systemd/user/a2_broker_auto_update.timer
+# ~/.config/systemd/user/a2_auto_update.timer
 [Timer]
 OnCalendar=*-*-* 03:00:00 Asia/Shanghai
 Persistent=true
 ```
 
-装上去（三个文件都在发版包的 `scripts/` 里）：
+装上去：
 
 ```bash
-mkdir -p ~/.tea_agent/scripts
-cp scripts/a2_broker_auto_update.sh ~/.tea_agent/scripts/
-chmod +x ~/.tea_agent/scripts/a2_broker_auto_update.sh
-cp scripts/a2_broker_auto_update.{service,timer} ~/.config/systemd/user/
+mkdir -p ~/.tea_agent/scripts ~/.config/systemd/user
+cp scripts/a2_auto_update.sh ~/.tea_agent/scripts/
+chmod +x ~/.tea_agent/scripts/a2_auto_update.sh
+cp scripts/a2_auto_update.{service,timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now a2_broker_auto_update.timer
-systemctl --user list-timers | grep a2_broker_auto_update   # 看下次什么时候跑
+systemctl --user enable --now a2_auto_update.timer
+systemctl --user list-timers | grep a2_auto_update   # 看下次什么时候跑
 ```
 
 时区写死在日历表达式里，所以不管宿主机时钟是 UTC 还是本地时区，
 「凌晨三点」都是北京时间的三点。`Persistent=true` 让关机错过的会补跑。
 
-包装脚本 `~/.tea_agent/scripts/a2_broker_auto_update.sh` 负责换文件之后的事：
+包装脚本 `~/.tea_agent/scripts/a2_auto_update.sh` 负责换文件之后的事：
 
-1. 换二进制（旧的挪到 `a2_broker.prev-<时间戳>`）；
-2. **重启 `a2_broker` 单元**——Linux 上换掉二进制不会自己生效
-   （「二进制变了就换班」是 Windows 专属的，跑着的进程还占着旧 inode）；
-3. 起来了就收工，起不来（单元不 active / 8382 没监听 / 横幅不对）就
-   **退回 `.prev-` 备份**再重启一次。
+1. 换二进制与 `sched/` 下的 py（旧的挪到 `<名字>.prev-<时间戳>`，
+   sched 的旧 py 备份在 `<sched>/.prev-<时间戳>/`）；
+2. **重启用得到这些文件的单元**——Linux 上换掉二进制不会自己生效
+   （「二进制变了就换班」是 Windows 专属的，跑着的进程还占着旧 inode）。
+   重启哪些是按单元的 `ExecStart` 里用了哪个文件算出来的，不写死单元名；
+3. 换 `a2` 之前**先等空闲**（设备上的轮次没有墙钟上限，跑着的轮次可能很久，
+   盲重启会打断；等不到就改天再来）；
+4. 起来了就收工，起不来（单元不 active / broker 没监听 / agent 报的版本不对）
+   就**退回 `.prev-` 备份**再重启一次。
+
+每台机的特有设置写在一个覆盖文件里（`~/.tea_agent/scripts/a_auto_update.env`），
+例如 bj_a2 只跑 broker：
+
+```bash
+echo 'COMPONENTS=broker' > ~/.tea_agent/scripts/a_auto_update.env
+```
 
 重启 broker 会断掉当下的信令连接与设备注册（设备会自己重连），
 所以放在凌晨做。见 [5.7.5](#575-broker-重启会发生什么)。
