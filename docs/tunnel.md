@@ -552,10 +552,13 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | `auto`（**默认**） | 先探 `127.0.0.1:<ssh-port>` 的 `SSH-` 横幅，有就走 ssh | 退到 `--a2 <host:port>`（默认 `127.0.0.1:8383`），**永不失败** |
 | `ssh` | 必须是 ssh（端口 22，或 `ssh:<n>` / `--ssh-port <n>`） | **启动即失败**，并说出对方回的是什么 |
 | `<host:port>` | 老写法：原样 dial | 首次连接时才报 `cannot reach the target` |
+| `a2` | 这台机器上的 a2 自己（地址由 `--a2` 指明，MQTT 召唤时是 agent 自己的监听地址） | 不适用：就是 a2，不探 ssh、不退化 |
 
 配套：
 
 - `--a2 <host:port>`：`auto` 退化时用哪个 a2 地址（MQTT 召唤时由 a2 传自己的监听地址）。
+- `--target a2`：只带 a2，不探 22 上的 ssh。这个拼法是 MQTT 那条路用的
+  （`args.target` 只认 `auto`/`ssh`/`a2` 三个值），所以 sidecar 必须认它。
 - `kind=ssh` 随信令发过去，运维侧收到后直接打印 `ssh -p <端口> <账号>@<主机>`、`scp -P`、
   `ssh -p <端口> -L 18383:127.0.0.1:8383`（顺带取 a2）。
 - `target=ssh` 时 `--idle-timeout` 默认 **0**：交互式会话可以挂很久，30 分钟无数据就自退会把会话掐断。

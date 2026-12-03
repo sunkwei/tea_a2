@@ -706,6 +706,7 @@ int main(int argc, char** argv) {
   std::string target = "auto";
   bool target_is_terminal = false;
   bool target_is_ssh = false;   // --target ssh[:port]
+  bool target_is_a2 = false;    // --target a2 (the a2 on this machine)
   bool target_is_auto = true;   // --target auto (the default)
   // The port "ssh" and "auto" mean. --ssh-port moves the default, "ssh:<n>"
   // names it for one run.
@@ -796,6 +797,8 @@ int main(int argc, char** argv) {
           "  --target ssh:<n>  the same, on port <n> for this run\n"
           "  --target auto     the default: the SSH server if one answers, the a2\n"
           "                   otherwise (see --a2)\n"
+          "  --target a2       the a2 on this machine (where --a2 says) and\n"
+          "                   nothing else - no ssh, no fallback\n"
           "  --ssh-port <n>    the port ssh and auto probe and carry (default 22)\n"
           "  --a2 <host:port>  where --target auto falls back to when no SSH server\n"
           "                   answers (default 127.0.0.1:8383)\n"
@@ -908,6 +911,7 @@ int main(int argc, char** argv) {
       // One --target wins over another: the flags belong to the last one.
       target_is_terminal = false;
       target_is_ssh = false;
+      target_is_a2 = false;
       target_is_auto = false;
       target = "auto";
       if (raw == "terminal") {
@@ -921,6 +925,10 @@ int main(int argc, char** argv) {
         ssh_port = static_cast<uint16_t>(port);
       } else if (raw == "auto") {
         target_is_auto = true;
+      } else if (raw == "a2") {
+        // The a2 on this machine. Where it is comes from --a2, and that
+        // option is read after this one, so the address is filled in below.
+        target_is_a2 = true;
       } else {
         target = raw;   // an address, dialled as it is
       }
@@ -1036,6 +1044,13 @@ int main(int argc, char** argv) {
   // The desktop role keeps the a2 on its "a2" channel (the picture has a
   // channel of its own), so it does not take part in "auto".
   if (is_desktop && target_is_auto) {
+    target_is_auto = false;
+    target = a2_target;
+  }
+  if (target_is_a2) {
+    // "--target a2" means the a2 on this machine and nothing else: no ssh,
+    // no fallback. The address is the one --a2 names (the MQTT path passes
+    // the agent's own listening address, so it is never guessed).
     target_is_auto = false;
     target = a2_target;
   }

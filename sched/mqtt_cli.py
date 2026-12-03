@@ -480,13 +480,20 @@ def cmd_wake(args):
         # concrete topic); the name filter is done locally.
         client.subscribe(["mt_control/+/resp"])
         command_id = "wake-%d-%04x" % (int(time.time()), random.randint(0, 0xFFFF))
+        # "auto" is left out of the command on purpose. An agent that
+        # does not know the target names refuses every target it does not
+        # recognise ("not_allowed"), and an empty target means the same
+        # thing there: the a2 itself. A new agent reads the empty target as
+        # "auto" as well, so the two read the command the same way.
+        command_args = {"wait_timeout": args.wait_timeout, "reuse": bool(args.reuse)}
+        if args.target != "auto":
+            command_args["target"] = args.target
         payload = json.dumps({
             "id": command_id,
             "action": "tunnel.start",
             # Every wake makes a new tunnel; --reuse asks for one that is
             # already running instead.
-            "args": {"wait_timeout": args.wait_timeout, "reuse": bool(args.reuse),
-                     "target": args.target},
+            "args": command_args,
             "ts": int(time.time()),
             "ttl": 120,
         })

@@ -244,6 +244,14 @@ def main():
         check("an ssh target is not cut off for being idle",
               "--idle-timeout is 0" in text, text)
 
+        # ---- 3b. "--target a2" is the a2, not a host named "a2" ------------
+        code, text = run_sidecar(["--role", "agent", "--target", "a2",
+                                  "--a2", "127.0.0.1:%d" % a2_port,
+                                  "--broker", "127.0.0.1:1", "--wait-timeout", "1"])
+        check("--target a2 carries the a2 that --a2 names",
+              "sidecar: target=127.0.0.1:%d" % a2_port in text
+              and "cannot reach the target a2" not in text, text)
+
         # ---- 4. the bytes go through ---------------------------------------
         broker_log = os.path.join(work, "broker.log")
         with open(broker_log, "wb") as handle:
