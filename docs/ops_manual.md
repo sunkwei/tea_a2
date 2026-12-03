@@ -1743,6 +1743,58 @@ mv /tmp/a2_broker.new ~/bin/a2_broker
 systemctl --user restart a2_broker
 ```
 
+#### 5.7.2.1 自动升级（每天凌晨检查一次）
+
+broker 那台机（公网 VPS）可以自己每天查一次 GitHub release，有新版就换上去。
+
+```bash
+# 装/查最新版的 a2_broker（版本相同就不下载那 23 MB 的包）
+python3 ~/a2/sched/release_broker.py --dest ~/bin
+python3 ~/a2/sched/release_broker.py --dry-run    # 只看会做什么
+```
+
+`release_broker.py` 与设备侧的 `release_deploy.py` 共用同一套下载/校验逻辑，
+只是换的东西不同（前者换 `a2_broker`，后者换 `tea_a2` + `a2_tunnel`）。
+
+**版本相同就不下载**：脚本先问本地那个 broker 自己它是哪一版
+（`a2_broker --version`），跟 release 的版本号一样就直接退出——绝大多数时候
+什么都没变，不该每次都下一遍整包。`--force` 可以强制重下重装。
+
+配套的 systemd user timer（放在 broker 那台机）：
+
+```ini
+# ~/.config/systemd/user/a2_broker_auto_update.timer
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Shanghai
+Persistent=true
+```
+
+装上去（三个文件都在发版包的 `scripts/` 里）：
+
+```bash
+mkdir -p ~/.tea_agent/scripts
+cp scripts/a2_broker_auto_update.sh ~/.tea_agent/scripts/
+chmod +x ~/.tea_agent/scripts/a2_broker_auto_update.sh
+cp scripts/a2_broker_auto_update.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now a2_broker_auto_update.timer
+systemctl --user list-timers | grep a2_broker_auto_update   # 看下次什么时候跑
+```
+
+时区写死在日历表达式里，所以不管宿主机时钟是 UTC 还是本地时区，
+「凌晨三点」都是北京时间的三点。`Persistent=true` 让关机错过的会补跑。
+
+包装脚本 `~/.tea_agent/scripts/a2_broker_auto_update.sh` 负责换文件之后的事：
+
+1. 换二进制（旧的挪到 `a2_broker.prev-<时间戳>`）；
+2. **重启 `a2_broker` 单元**——Linux 上换掉二进制不会自己生效
+   （「二进制变了就换班」是 Windows 专属的，跑着的进程还占着旧 inode）；
+3. 起来了就收工，起不来（单元不 active / 8382 没监听 / 横幅不对）就
+   **退回 `.prev-` 备份**再重启一次。
+
+重启 broker 会断掉当下的信令连接与设备注册（设备会自己重连），
+所以放在凌晨做。见 [5.7.5](#575-broker-重启会发生什么)。
+
 #### 5.7.3 备份
 
 至少备份：

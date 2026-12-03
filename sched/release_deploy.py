@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -422,6 +423,21 @@ def deployed_version(path):
     return out.splitlines()[0] if out else None
 
 
+def local_version(path):
+    """本地已经装好的那个二进制是哪个版本（"1.10.4"）；问不出来就 None。
+
+    二进制自己最清楚自己是哪一版 —— 比对文件大小或 sha256 都靠不住
+    （同一个版本重新编出来 sha256 也会变）。
+    """
+    reported = deployed_version(path)
+    if not reported:
+        return None
+    for token in reversed(reported.split()):
+        if re.match(r"^\d+\.\d+\.\d+", token):
+            return token
+    return None
+
+
 # ---------------------------------------------------------------- 主流程
 
 
@@ -442,6 +458,8 @@ def build_parser():
                    help="换掉旧文件时不留 .prev-<stamp> 备份")
     p.add_argument("--timeout", type=int, default=120,
                    help="下载超时秒数（默认 120）")
+    p.add_argument("--force", action="store_true",
+                   help="已经是最新版本也照样下载并重装（默认：版本相同就不下载）")
     p.add_argument("--agent-name", default=None,
                    help="tea_a2 装成什么名字（默认 tea_a2 / tea_a2.exe；"
                         "仓库的 systemd 单元要的是 a2）")
@@ -472,6 +490,16 @@ def main(argv=None):
         agent_install += ".exe"
     targets = [("tea_a2", agent_install),
                ("a2_tunnel", "a2_tunnel" + exe_suffix)]
+
+    # **已经是最新就别下载那 23 MB 的包**：先问本地那个二进制自己是哪一版。
+    # 每天跑一次的自动升级，绝大多数时候什么都不会变——那就不该每次都下一遍包。
+    if not args.force:
+        current = local_version(os.path.join(dest, agent_install))
+        if current and current == version:
+            print("本地已经是 %s（%s），不用下载 %s。"
+                  % (current, os.path.join(dest, agent_install),
+                     archive_asset["name"]))
+            return 0
 
     print("release  %s（%s）" % (tag, release.get("name") or tag))
     print("platform %s/%s -> %s" % (system, machine, platform_dir))

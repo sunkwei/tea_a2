@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily self-update of a2_broker from the latest GitHub release
+Documentation=file://%h/a2/sched/release_broker.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The wrapper downloads the release (about 23 MB), verifies it, swaps the
+# broker binary and restarts it -- rolling back if the new one does not come up.
+ExecStart=%h/.tea_agent/scripts/a2_broker_auto_update.sh
+# This host's locale is not UTF-8: without this the deployer's Chinese output
+# raises UnicodeEncodeError on Python 3.
+Environment=PYTHONIOENCODING=utf-8
+TimeoutStartSec=3600
