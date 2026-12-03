@@ -423,7 +423,7 @@ sha256，远端留一份 `release-manifest.json`。`--keep 5` 让网盘上只留
 python sched/release_deploy.py --dry-run     # 先看会做什么
 python sched/release_deploy.py               # 装到 ~/bin
 python sched/release_deploy.py --dest /opt/tea_a2
-python sched/release_deploy.py --version 1.10.5
+python sched/release_deploy.py --version 1.10.6
 ```
 
 几个要点：
