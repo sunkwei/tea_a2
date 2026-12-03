@@ -38,7 +38,12 @@ except ImportError:  # Python 3.6
 
 def fix_source(text):
     out = text
-    if IMPORT_OLD in out:
+    # 只在「还没有 3.6 兜底」时才换 import 那段。
+    # ⚠️ 别对已经有兜底的文件再套一遍：IMPORT_OLD 只匹配 import 那一行，
+    # 换完新块插进去、原 try/except 的 except 变成孤儿 → 语法错误。
+    # （HEAD 里的写法本身就是 3.6 兼容的：try 里 import 成功就用，
+    #  3.6 上 import 失败走 except 里的兜底类。）
+    if IMPORT_OLD in out and "class ThreadingHTTPServer" not in out:
         out = out.replace(IMPORT_OLD, IMPORT_NEW)
     # subprocess.run(capture_output=True) -> stdout/stderr PIPE
     out = re.sub(r"capture_output=True", "stdout=subprocess.PIPE, stderr=subprocess.PIPE", out)
