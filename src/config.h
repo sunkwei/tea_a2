@@ -237,6 +237,10 @@ struct Settings {
   int max_wall_ms = 0;
   int max_tool_calls = 0;
   long long max_total_tokens = 0;
+  /// 同一个工具、同样的参数、**连回来的东西也一样**，连着来几次就当成模型在
+  /// 原地打转：这一轮停下，对话里留一句说明。0 = 关掉这道闸（预算仍是硬天花板）。
+  /// 结果在变的调用（等构建、等服务起来）不算——那是在等，不是在打转。
+  int max_identical_outputs = 3;
 
   int64_t max_tool_output = 131072;
   int64_t max_assistant_content = 131072;

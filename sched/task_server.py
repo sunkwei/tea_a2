@@ -2737,6 +2737,18 @@ class Engine:
         usage = status.get("usage")
         usage = dict(usage) if isinstance(usage, dict) else {}
         stop_reason = str(status.get("stop_reason") or "")
+        if stop_reason == "repeated_output":
+            # The model went in circles and the guard stopped the turn: the work
+            # is not done and nobody cancelled it - a failure, not "done".
+            written = self._finalize(workspace_id, task_id, FAILED, {
+                "error": "模型在原地打转（repeated_output）：连续的相同调用和相同结果，"
+                         "这一轮没有收尾",
+                "stop_reason": "repeated_output",
+                "finished_at": now_iso()})
+            if written is not None:
+                self._publish({"type": "task_failed", "task": written})
+                self.note_thread(written, "error", "模型在原地打转（repeated_output）")
+            return "failed"
         if name == "stopped":
             written = self._finalize(workspace_id, task_id, CANCELLED, {
                 "stop_reason": stop_reason or "cancelled",
@@ -2993,6 +3005,18 @@ class Engine:
             # budget is **not** a failure - it says so, and the numbers are
             # on the record.
             stop_reason = str(event.get("stop_reason") or "")
+            if stop_reason == "repeated_output":
+                # 模型在原地打转：同一个调用、同样的结果连着来了几次。这一轮没有
+                # 收尾，工作不算做完——记成失败，重试与否由人决定。
+                written = self._finalize(workspace_id, task_id, FAILED, {
+                    "error": "模型在原地打转（repeated_output）：连续的相同调用和相同结果，"
+                             "这一轮没有收尾",
+                    "stop_reason": "repeated_output",
+                    "finished_at": now_iso()})
+                if written is not None:
+                    self._publish({"type": "task_failed", "task": written})
+                    self.note_thread(written, "error", "模型在原地打转（repeated_output）")
+                return "failed"
             budget_used = event.get("budget_used")
             budget_used = dict(budget_used) if isinstance(budget_used, dict) else {}
             usage = event.get("usage")

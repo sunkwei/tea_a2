@@ -19,6 +19,12 @@ settings:
   max_wall_ms: 0               # wall clock of the turn, in ms
   max_tool_calls: 0            # tool calls of the turn
   max_total_tokens: 0          # tokens of the turn (prompt + completion)
+  # The guard against a model going in circles: the same call (same tool, same
+  # arguments) coming back with the same result this many times in a row stops
+  # the turn (stop_reason: "repeated_output"). 0 = off (the budget still holds).
+  # A call whose result keeps changing (polling a build log, waiting for a port)
+  # does not count - that is waiting, not spinning.
+  max_identical_outputs: 3
   max_tool_output: 131072      # bytes of tool output fed back to the model
   keep_turns: 10               # hard floor on how many turns stay in context
   command_timeout_ms: 180000   # default toolkit_exec timeout

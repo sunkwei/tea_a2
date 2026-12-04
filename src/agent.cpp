@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "agent.h"
 
+#include <cstdio>
 #include <set>
 #include <sstream>
 #include <string>
@@ -76,6 +77,20 @@ std::string describe_iteration(const ChatResult& chat) {
     }
   }
   return out;
+}
+
+/// 一次工具结果的指纹：长度 + FNV-1a。打转的判据是「调用和结果都一样」，
+/// 结果文本可能很长，签名里只放指纹。
+std::string result_fingerprint(const std::string& text) {
+  unsigned long long h = 1469598103934665603ull;  // FNV-1a
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    h ^= static_cast<unsigned char>(text[i]);
+    h *= 1099511628211ull;
+  }
+  char buf[40];
+  std::snprintf(buf, sizeof(buf), "%016llx:%llu", h,
+                static_cast<unsigned long long>(text.size()));
+  return std::string(buf);
 }
 
 void accumulate_usage(ChatUsage* total, const ChatUsage& part) {
@@ -1515,10 +1530,13 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     if (out.usage.present) return out.usage.total_tokens;
     return out.context_tokens + out.output_tokens;
   };
-  // 同样的结果连着来：模型在原地打转。上限没了之后，这道闸是防止一轮永远
-  // 跑下去、把钱烧光的最后一道。
-  const int kMaxIdenticalOutputs = 3;
+  // 同样的结果连着来：模型在原地打转。判据要**调用和结果都一样**才成立——
+  // 同一个命令每次都回来新东西（等构建、等服务起来）是在轮询，不是打转。
+  // 阈值是设置（settings.max_identical_outputs，默认 3；0 = 关掉这道闸）；
+  // 预算是硬天花板，这道闸是提前止损。
+  const int max_identical_outputs = st.max_identical_outputs;
   std::string last_signature;
+  std::string last_results;
   int identical_run = 0;
   // Per-turn bookkeeping for the tools that hand out pictures
   // (toolkit_load_image, toolkit_memory_image): the collected attachments, the
@@ -1996,6 +2014,10 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       break;
     }
 
+    // 这一轮工具给出的东西：加入打转判据（见下面「同样的结果」）。声明在这里，
+    // 本轮每个工具的结果都落进同一个签名。
+    std::string iteration_results;
+
     // Announce every tool call before running any of them.
     for (std::size_t i = 0; i < chat.tool_calls.size(); ++i) {
       nlohmann::json event = nlohmann::json::object();
@@ -2244,6 +2266,12 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       tool_message.elapsed_ms = now_ms() - tool_started;
       session->messages.push_back(tool_message);
 
+      // 模型这一轮看得到的回答：打转判据要它（同一个调用、同样的结果才算）。
+      iteration_results += call.name;
+      iteration_results += '\x1f';
+      iteration_results += result_fingerprint(tool_message.content);
+      iteration_results += '\x1e';
+
       nlohmann::json result_event = nlohmann::json::object();
       result_event["type"] = "tool_result";
       result_event["id"] = call.id;
@@ -2316,20 +2344,23 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
 
     if (out.cancelled) break;
 
-    // 同样的结果连着来了三次：模型在原地打转（同一个工具、同样的参数）。
-    // 再跑下去只是烧钱——这一轮到此为止，下面会补一条说明告诉用户为什么停。
+    // 同样的结果连着来了几次：模型在原地打转（同一个工具、同样的参数，连回来
+    // 的东西都一样）。再跑下去只是烧钱——这一轮到此为止，下面会补一条说明告诉
+    // 用户为什么停。结果在变的调用（轮询）不算：那是在等，不是在打转。
     const std::string signature = iteration_signature(chat);
-    if (!signature.empty()) {
-      if (signature == last_signature) {
+    if (!signature.empty() && max_identical_outputs > 0) {
+      if (signature == last_signature && iteration_results == last_results) {
         ++identical_run;
       } else {
         identical_run = 1;
         last_signature = signature;
+        last_results = iteration_results;
       }
-      if (identical_run >= kMaxIdenticalOutputs) {
+      if (identical_run >= max_identical_outputs) {
         out.repeated_output = true;
         out.repeated_detail = describe_iteration(chat);
-        LOG_WARN("agent: the model gave the same output ", identical_run,
+        out.stop_reason = "repeated_output";
+        LOG_WARN("agent: the model gave the same call and the same result ", identical_run,
                  " times in a row (", out.repeated_detail, ") - the turn stops here");
         break;
       }
@@ -2346,12 +2377,13 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
   // 轨迹记录的是**事实**：这一轮是被上限截断的，还是被重复输出打断的。
   trajectory.set_repeated_output(out.repeated_output);
 
-  // 模型在原地打转：连续三次给出相同的结果。这一轮没有收尾，同样要留下一句
+  // 模型在原地打转：连续几次给出相同的结果。这一轮没有收尾，同样要留下一句
   // 说明（否则用户只看到工具来来回回，不知道发生了什么）。
   if (out.repeated_output && !out.cancelled) {
     Message final_msg;
     final_msg.role = "assistant";
-    final_msg.content = "模型连续 " + std::to_string(kMaxIdenticalOutputs) + " 次给出相同的结果（" +
+    final_msg.content = "模型连续 " + std::to_string(max_identical_outputs) +
+                        " 次给出相同的结果（同一个工具、同样的参数，连回来的东西都一样：" +
                         out.repeated_detail + "），它停在原地打转了。这一轮到此为止："
                         "发一条消息说说下一步，我换个做法。";
     final_msg.created_at = now_iso8601();
@@ -2364,7 +2396,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     emit(delta);
     nlohmann::json event = nlohmann::json::object();
     event["type"] = "repeated_output";
-    event["count"] = kMaxIdenticalOutputs;
+    event["count"] = max_identical_outputs;
     event["detail"] = out.repeated_detail;
     emit(event);
   }

@@ -739,7 +739,7 @@ python3 sched/task_server.py --submit "整理 /data/raw 的日志" --allow-path 
 | `result` | 最后一轮的回答 |
 | `limits` | **这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）。没写就用机器的（`GET /api/health` 的 `limits`） |
 | `policy` | **这一轮的权限**：`tools` 是这次允许用的工具清单（空 = 全部） |
-| `stop_reason` | 这一轮为什么停：`""`（模型自己收尾）/ `budget`（预算到点）/ `cancelled` / `error` |
+| `stop_reason` | 这一轮为什么停：`""`（模型自己收尾）/ `budget`（预算到点）/ `repeated_output`（模型同名同参同结果连着来，停在地打转时被闸住）/ `cancelled` / `error` |
 | `budget_used` | 预算用了多少、撞到的是哪一条（`limit`） |
 | `usage` | 这一轮的 token 用量（provider 自己报的） |
 | `trajectory_id` | 这一轮在 agent 那边的轨迹 id（`GET /api/turns/<id>/trajectory`） |
@@ -767,6 +767,8 @@ curl -X POST http://127.0.0.1:8283/api/tasks -H 'Content-Type: application/json'
 - **不认识的键当场报错**（400），不会等排队排到一半才发现。
 - **到点不是失败**：预算用完时这一轮**正常结束**（`stop_reason: "budget"`），
   任务记成 `done`，`note` 里写清楚撞到的是哪一条。做过的部分算数。
+- **打转是失败**：`stop_reason: "repeated_output"`（模型连着给出同样的调用和同样的结果）
+  时任务记成 `failed`，`error` 说明这一轮没有收尾——没人取消它，活也没干完。
 
 网页上排队时，「预算与权限」那一栏就是这两样（留空 = 用机器的预算和全部工具）。
 

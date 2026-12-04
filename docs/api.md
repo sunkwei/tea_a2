@@ -723,7 +723,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `queue_dropped` | 交接开不了新一轮（活跃轮次到顶），那条消息放回了队列（`id` / `reason`） |
 | `turn_handover` | 这一轮自己结束了，队列里的下一条消息**接手**（`next_turn_id` / `queue_id` / `remaining` / `session_id`）。客户端据此跟到新一轮 |
 | `budget` | 这一轮的预算到点了（`limit` 是撞到的那条：iterations / wall_ms / tool_calls / total_tokens；带 `budget` 与 `budget_used`）。**不是失败**：这一轮是正常结束的 |
-| `done` | 全部结束，带整轮的 `usage` / `metrics` / `content` / `trajectory_id`。`stop_reason` 说明它为什么停（`""` = 模型自己收尾，`budget` = 预算到点，`repeated_output` = 模型在原地打转）；`budget` / `budget_used` 是这一轮的预算和用量 |
+| `done` | 全部结束，带整轮的 `usage` / `metrics` / `content` / `trajectory_id`。`stop_reason` 说明它为什么停（`""` = 模型自己收尾，`budget` = 预算到点，`repeated_output` = 模型在原地打转：同一个工具、同样的参数、连回来的结果也一样，连着来了 `max_identical_outputs` 次，带 `repeated_output: true` 与 `repeated_detail`（重复的是哪个调用））；`budget` / `budget_used` 是这一轮的预算和用量。**结果在变的调用不算重复**（轮询构建、等服务起来），那些轮次跑到模型自己收尾 |
 | `stopped` | 被 `/api/chat/stop` 中断。正在执行的工具已经被结束（命令进程组被杀、MCP 服务器进程被杀、卡住的模型/网页请求被断开），这一轮不会自己接着跑 |
 | `error` | `message` / `detail`，外加 `request`（被拒请求的规模：`messages` / `tool_calls` / `bytes`，修过结构时还有 `repaired`） |
 | `ping` | 空闲心跳（15s），用于判断链路存活 |
@@ -1096,7 +1096,7 @@ firefox，可停止此页面」。内置 UI 现在按三条规则做：
   `started_at` / `finished_at` / `ok` / `iterations` / `usage{prompt,completion,total,cached}`
   / `steps[]` / `files_changed[]`。另外：`task_id`（这一轮在做哪个排队任务，空 = 普通对话）、
   `stop_reason`（这一轮为什么停：`budget` / `repeated_output` / `cancelled`）、
-  `budget`（这一轮的预算上限）。
+  `repeated_output`（模型在原地打转被闸住）、`budget`（这一轮的预算上限）。
 - 步骤 `kind`：
   - `model`：`reasoning_chars` / `content_chars` / 请求的 `tool_calls` 名字 /
     `tokens{prompt,completion,cached}` / `ttft_ms`（provider 没回 usage 时标 `usage_estimated`）；

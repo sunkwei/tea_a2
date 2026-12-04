@@ -4665,6 +4665,8 @@ void ApiServer::Impl::install_routes() {
     nlohmann::json settings = nlohmann::json::object();
     settings["max_tool_output"] = config->settings.max_tool_output;
     settings["command_timeout_ms"] = config->settings.command_timeout_ms;
+    // The guard against a model going in circles (0 = off).
+    settings["max_identical_outputs"] = config->settings.max_identical_outputs;
     settings["allow_outside_workspace"] = config->settings.allow_outside_workspace;
     // The budget of one turn (the settings page shows it, and the queue reads
     // it to know what a task may spend).

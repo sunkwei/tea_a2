@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Smoke test for the two ways a turn can end without a final answer.
+# -*- coding: utf-8 -*-
+"""Smoke test for the guard against a model going in circles.
 
 A turn is a loop: the model asks for a tool, the tool answers, the model looks
 at the answer and asks for the next tool. The loop ends when the model answers
@@ -9,24 +10,30 @@ One thing can cut the loop short, and it has to leave a final message behind
 (otherwise the conversation looks like the agent went mute and the user has to
 send another message to find out what happened):
 
-  * the model gives the **same output three times in a row** - it is going in
-    circles, not working. The turn stops and says so.
+  * the model makes the **same call with the same result** too many times in a
+    row (same tool, same arguments, same answer - `settings.max_identical_outputs`,
+    default 3, 0 = off). It is going in circles, not working, and the turn stops.
 
-There is no other way: a turn has no iteration budget, so it runs until the
-model answers.
+What must **not** be stopped: the same call whose answer keeps changing. Polling
+a build log, waiting for a port to come up, retrying a flaky service - same
+tool, same arguments, a different answer every time. That is waiting, not
+spinning, and it runs to the model's own answer.
 
 What is pinned here:
 
-  * three identical outputs stop the turn - and the third one is the last;
+  * three identical call+result rounds stop the turn - and the third one is the
+    last;
   * the conversation ends with an assistant message that says the model was
     repeating itself, and that message is in the session file;
-  * the `done` event carries `repeated_output`, and the trajectory records it;
-  * a turn runs past the old 50-iteration cap (61 iterations here) and ends with
-    a normal final answer;
-  * nothing in the config can cut a turn short any more: the settings have no
-    iteration knob at all.
+  * the `done` event carries `repeated_output` and `stop_reason:
+    "repeated_output"`, and the trajectory records both;
+  * the same call with a changing result is not stopped - the turn ends with the
+    model's own answer;
+  * the threshold is a setting: 2 stops after two rounds, 0 turns the guard off
+    (the budget is still there);
+  * a long turn of *different* calls (61 iterations) ends with a normal answer.
 
-Usage: python3 tests/smoke_repeat_guard.py [path-to-tea_agent-binary]
+Usage: python3 tests/smoke_repeat_guard.py [path-to-tea-agent-binary]
 """
 
 import http.client
@@ -46,18 +53,34 @@ try:
     from http.server import ThreadingHTTPServer
 except ImportError:  # Python 3.6
     from http.server import HTTPServer
-    from socketsocketserver import ThreadingMixIn  # noqa: F401  (never reached)
+
+    class ThreadingHTTPServer(HTTPServer):
+        """The 3.6 spelling of http.server.ThreadingHTTPServer."""
+        daemon_threads = True
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # How many iterations the "varying" mock does before it finally answers.
 VARY_ITERATIONS = 61
+# `repeat_n` / `poll`: tool results before the model answers.
+REPEAT_N = 5
+POLL_ITERATIONS = 6
 
 
 class MockProvider(BaseHTTPRequestHandler):
-    """`repeat`: always the same tool call. `vary`: a different one each time."""
+    """The model, in four moods.
+
+    `repeat`    always the same tool call, and the same result - it is stuck;
+    `repeat_n`  the same call `REPEAT_N` times, then the answer (used with the
+                guard turned off);
+    `poll`      the same call every time, but the tool's answer changes: the
+                mock rewrites the file the model reads before each request;
+    `vary`      a different call every time (a long, healthy turn).
+    """
 
     mode = "repeat"
+    ws_dir = ""
+    poll_path = "counter.txt"
 
     def log_message(self, *args):
         pass
@@ -78,7 +101,7 @@ class MockProvider(BaseHTTPRequestHandler):
                                              "finish_reason": None}]})
         self._chunk({"id": "c", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
 
-    def _tool_call(self, cid, command):
+    def _tool_call(self, cid, name, arguments):
         self._chunk({
             "id": "c",
             "choices": [{
@@ -87,8 +110,7 @@ class MockProvider(BaseHTTPRequestHandler):
                     "role": "assistant",
                     "tool_calls": [{
                         "index": 0, "id": cid, "type": "function",
-                        "function": {"name": "toolkit_exec",
-                                     "arguments": json.dumps({"command": command})},
+                        "function": {"name": name, "arguments": json.dumps(arguments)},
                     }],
                 },
                 "finish_reason": None,
@@ -115,10 +137,27 @@ class MockProvider(BaseHTTPRequestHandler):
             if done_tools >= VARY_ITERATIONS:
                 self._content("做完了。")
                 return
-            self._tool_call("c%d" % done_tools, "echo %d" % done_tools)
+            self._tool_call("c%d" % done_tools, "toolkit_exec", {"command": "echo %d" % done_tools})
             return
-        # repeat: the same call, over and over
-        self._tool_call("same", "echo tick")
+        if MockProvider.mode == "poll":
+            if done_tools >= POLL_ITERATIONS:
+                self._content("等到了，做完了。")
+                return
+            # The same call every time; the file says something new every time.
+            with open(os.path.join(MockProvider.ws_dir, MockProvider.poll_path),
+                      "w", encoding="utf-8") as fh:
+                fh.write("tick %d\n" % done_tools)
+            self._tool_call("poll%d" % done_tools, "toolkit_file",
+                            {"op": "read", "path": MockProvider.poll_path})
+            return
+        if MockProvider.mode == "repeat_n":
+            if done_tools >= REPEAT_N:
+                self._content("做完了。")
+                return
+            self._tool_call("same", "toolkit_exec", {"command": "echo tick"})
+            return
+        # repeat: the same call, and the same result, over and over
+        self._tool_call("same", "toolkit_exec", {"command": "echo tick"})
 
 
 def free_port():
@@ -186,6 +225,24 @@ def run_turn(port, workspace_id, session_id, message="go", timeout=300):
     return events
 
 
+def write_settings(ws_dir, guard):
+    """The workspace's own settings.yaml - how many identical rounds are too many."""
+    run_dir = os.path.join(ws_dir, ".tea_agent_run")
+    os.makedirs(run_dir, exist_ok=True)
+    path = os.path.join(run_dir, "settings.yaml")
+    if guard is None:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("settings:\n  max_identical_outputs: %d\n" % guard)
+
+
+def new_session(port, wid, title):
+    _, sess = call(port, "POST", "/api/workspaces/%s/sessions" % wid, {"title": title})
+    return sess["id"]
+
+
 def main():
     binary = (sys.argv[1] if len(sys.argv) > 1
               else os.path.join(REPO_ROOT, "build", "bin", "tea_agent"))
@@ -193,14 +250,16 @@ def main():
         print("binary not found:", binary)
         return 1
 
+    tmp = tempfile.mkdtemp(prefix="tea_repeat_guard_")
+    ws_dir = os.path.join(tmp, "ws")
+    os.makedirs(ws_dir)
+    MockProvider.ws_dir = ws_dir
+
     mock = ThreadingHTTPServer(("127.0.0.1", 0), MockProvider)
     threading.Thread(target=mock.serve_forever, daemon=True).start()
     mock_port = mock.server_address[1]
 
-    tmp = tempfile.mkdtemp(prefix="tea_repeat_guard_")
     port = free_port()
-    ws_dir = os.path.join(tmp, "ws")
-    os.makedirs(ws_dir)
     config = os.path.join(tmp, "provider.yaml")
     with open(config, "w", encoding="utf-8") as f:
         f.write("""version: 1
@@ -236,23 +295,26 @@ providers:
         _, listing = call(port, "GET", "/api/workspaces")
         wid = listing["workspaces"][0]["id"]
 
-        # ---- there is no iteration knob at all ------------------------------
+        # ---- the guard's knob is reported, with the default ----------------
         _, providers = call(port, "GET", "/api/providers")
         settings = providers.get("settings") or {}
-        check("the settings have no iteration knob",
-              "max_iterations" not in settings, settings)
+        check("the settings say how many identical rounds are too many",
+              settings.get("max_identical_outputs") == 3, settings)
 
-        # ---- the same output three times in a row stops the turn ----------
+        # ---- the same call with the same result stops the turn -------------
         MockProvider.mode = "repeat"
-        _, sess = call(port, "POST", "/api/workspaces/%s/sessions" % wid, {"title": "repeat"})
-        sid = sess["id"]
+        sid = new_session(port, wid, "repeat")
         events = run_turn(port, wid, sid, "go")
         done = [e for e in events if e.get("type") == "done"]
         check("the turn ends", bool(done), [e.get("type") for e in events][-6:])
         check("the turn stopped after the third identical output",
-              done and done[0].get("iterations") == 3, done[0].get("iterations") if done else None)
+              done and done[0].get("iterations") == 3,
+              done[0].get("iterations") if done else None)
         check("the done event says the model repeated itself",
               done and done[0].get("repeated_output") is True, done[0] if done else None)
+        check("the done event gives the reason",
+              done and done[0].get("stop_reason") == "repeated_output",
+              done[0].get("stop_reason") if done else None)
         check("the done event says what repeated",
               done and "toolkit_exec" in str(done[0].get("repeated_detail") or ""),
               done[0].get("repeated_detail") if done else None)
@@ -267,22 +329,73 @@ providers:
         note = str(last.get("content") or "")
         check("the message says the model was repeating itself",
               "相同的结果" in note or "原地打转" in note, note[:200])
-        check("the message says the turn stopped there",
-              "到此为止" in note, note[:200])
+        check("the message says the turn stopped there", "到此为止" in note, note[:200])
 
         _, turns = call(port, "GET", "/api/sessions/%s/trajectory" % sid)
         rows = turns if isinstance(turns, list) else []
         check("the trajectory records the repetition",
               rows and rows[0].get("repeated_output") is True, rows[0] if rows else rows)
-        check("the trajectory has no iteration-cap flag",
-              rows and "hit_iteration_limit" not in rows[0],
-              rows[0] if rows else rows)
+        check("the trajectory records the reason",
+              rows and rows[0].get("stop_reason") == "repeated_output",
+              rows[0].get("stop_reason") if rows else rows)
 
-        # ---- with no limit, a turn runs past the old cap --------------------
+        # ---- the same call, a changing result: that is polling, not spinning
+        MockProvider.mode = "poll"
+        sid = new_session(port, wid, "poll")
+        events = run_turn(port, wid, sid, "wait for it")
+        done = [e for e in events if e.get("type") == "done"]
+        check("a polling turn ends", bool(done), [e.get("type") for e in events][-4:])
+        check("polling was not mistaken for going in circles",
+              done and not done[0].get("repeated_output"),
+              done[0].get("repeated_output") if done else None)
+        check("it polled as many times as it wanted",
+              done and done[0].get("iterations") == POLL_ITERATIONS + 1,
+              done[0].get("iterations") if done else None)
+        _, detail = call(port, "GET", "/api/sessions/%s" % sid)
+        last = (detail.get("messages") or [{}])[-1]
+        check("it ends with the model's own answer",
+              last.get("role") == "assistant" and "做完了" in str(last.get("content") or ""),
+              str(last)[:160])
+
+        # ---- the threshold is a setting: 2 is enough -----------------------
+        write_settings(ws_dir, 2)
+        MockProvider.mode = "repeat"
+        sid = new_session(port, wid, "two")
+        events = run_turn(port, wid, sid, "go")
+        done = [e for e in events if e.get("type") == "done"]
+        check("a lower threshold stops the turn sooner",
+              done and done[0].get("iterations") == 2,
+              done[0].get("iterations") if done else None)
+        check("and the reason is the same",
+              done and done[0].get("stop_reason") == "repeated_output",
+              done[0].get("stop_reason") if done else None)
+        _, detail = call(port, "GET", "/api/sessions/%s" % sid)
+        note = str(((detail.get("messages") or [{}])[-1]).get("content") or "")
+        check("the message names the threshold in force", "连续 2 次" in note, note[:200])
+
+        # ---- 0 turns the guard off: the budget is all that is left ---------
+        write_settings(ws_dir, 0)
+        MockProvider.mode = "repeat_n"
+        sid = new_session(port, wid, "off")
+        events = run_turn(port, wid, sid, "go")
+        done = [e for e in events if e.get("type") == "done"]
+        check("with the guard off the turn is not stopped",
+              done and not done[0].get("repeated_output"),
+              done[0].get("repeated_output") if done else None)
+        check("it ran the whole way to the model's answer",
+              done and done[0].get("iterations") == REPEAT_N + 1,
+              done[0].get("iterations") if done else None)
+        _, detail = call(port, "GET", "/api/sessions/%s" % sid)
+        last = (detail.get("messages") or [{}])[-1]
+        check("it ends with the model's own answer",
+              last.get("role") == "assistant" and "做完了" in str(last.get("content") or ""),
+              str(last)[:160])
+        write_settings(ws_dir, None)
+
+        # ---- a long turn of different calls still ends normally ------------
         MockProvider.mode = "vary"
-        _, sess2 = call(port, "POST", "/api/workspaces/%s/sessions" % wid, {"title": "long"})
-        sid2 = sess2["id"]
-        events = run_turn(port, wid, sid2, "keep going")
+        sid = new_session(port, wid, "long")
+        events = run_turn(port, wid, sid, "keep going")
         done = [e for e in events if e.get("type") == "done"]
         check("a long turn ends", bool(done), [e.get("type") for e in events][-4:])
         # VARY_ITERATIONS tool calls, then one more request that answers with
@@ -292,11 +405,6 @@ providers:
               done[0].get("iterations") if done else None)
         check("it was not cut short by the repetition guard",
               done and not done[0].get("repeated_output"), done[0] if done else None)
-        _, detail = call(port, "GET", "/api/sessions/%s" % sid2)
-        last = (detail.get("messages") or [{}])[-1]
-        check("it ends with the model's own answer",
-              last.get("role") == "assistant" and "做完了" in str(last.get("content") or ""),
-              str(last)[:160])
     finally:
         proc.terminate()
         try:

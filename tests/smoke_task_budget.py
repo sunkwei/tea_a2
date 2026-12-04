@@ -53,7 +53,14 @@ MACHINE_MAX_ITERATIONS = 3
 
 
 class Provider(BaseHTTPRequestHandler):
-    """A model that calls a tool for ever, plus the quota endpoint."""
+    """A model that calls a tool for ever, plus the quota endpoint.
+
+    `vary` (default) makes every call different - the budget is what stops the
+    turn. `repeat` makes every call *and its answer* identical - the repetition
+    guard is what stops it.
+    """
+
+    mode = "vary"
 
     def log_message(self, *args):
         pass
@@ -96,7 +103,9 @@ class Provider(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        # A tool call, every time: the turn only ends when the budget says so.
+        # A tool call, every time: the turn only ends when the budget (or, in
+        # `repeat` mode, the repetition guard) says so.
+        command = "echo tick" if Provider.mode == "repeat" else "echo %d" % done_tools
         cid = "c%d" % done_tools
         chunk = {
             "id": "c",
@@ -107,7 +116,7 @@ class Provider(BaseHTTPRequestHandler):
                     "tool_calls": [{
                         "index": 0, "id": cid, "type": "function",
                         "function": {"name": "toolkit_exec",
-                                     "arguments": json.dumps({"command": "echo %d" % done_tools})},
+                                     "arguments": json.dumps({"command": command})},
                     }],
                 },
                 "finish_reason": None,
@@ -336,6 +345,23 @@ settings:
                         refused = True
         check("the tool the task was not allowed to use did not run", refused,
               guarded.get("trajectory_id"))
+
+        # ---- a model going in circles is a failed task, not a done one -------
+        Provider.mode = "repeat"
+        status, body = call(task_port, "POST", "/api/tasks", {
+            "workspace_id": ws_id, "prompt": "在原地打转",
+            "limits": {"max_iterations": 10},
+        })
+        looped = (body.get("data") or body).get("task") or body.get("data") or {}
+        looped_id = looped.get("id") or ""
+        looped = wait_task_status(task_port, looped_id, ("done", "failed", "cancelled"))
+        check("a task whose model repeats itself is not recorded as done",
+              looped.get("status") == "failed", looped.get("status"))
+        check("it says why it stopped",
+              looped.get("stop_reason") == "repeated_output", looped.get("stop_reason"))
+        check("the error says the turn did not finish",
+              "打转" in str(looped.get("error") or ""), looped.get("error"))
+        Provider.mode = "vary"
     finally:
         task_server.terminate()
         agent.terminate()

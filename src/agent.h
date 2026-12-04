@@ -117,8 +117,9 @@ struct ContextStats {
 struct TurnResult {
   bool ok = false;
   bool cancelled = false;
-  /// The model gave the same output three times in a row (it is going in
-  /// circles); the turn was stopped and the chat says so.
+  /// The model gave the same call with the same result
+  /// `max_identical_outputs` times in a row (it is going in circles); the turn
+  /// was stopped and the chat says so.
   bool repeated_output = false;
   /// What repeated, in words ("toolkit_exec(ls -la)") - for the notice.
   std::string repeated_detail;

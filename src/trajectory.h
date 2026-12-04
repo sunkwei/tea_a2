@@ -144,8 +144,9 @@ class TrajectoryRecorder {
   /// says so, so the UI does not paint a stopped turn as a broken one.
   void set_cancelled(bool cancelled) { cancelled_ = cancelled; }
 
-  /// The model gave the same output three times in a row and the turn was
-  /// stopped: it was going in circles, not working.
+  /// The model gave the same call and the same result `max_identical_outputs`
+  /// times in a row and the turn was stopped: it was going in circles, not
+  /// working.
   void set_repeated_output(bool hit) { repeated_output_ = hit; }
 
   /// The task this turn works on (the task queue's task id). Empty => an
@@ -157,7 +158,8 @@ class TrajectoryRecorder {
   void set_budget(const TurnBudget& budget) { budget_ = budget; }
 
   /// Why the turn ended ("" = the model finished, "budget" = a ceiling was
-  /// reached, "cancelled" = the user stopped it, "repeated_output" = ...).
+  /// reached, "cancelled" = the user stopped it, "repeated_output" = the model
+  /// gave the same call and the same result too many times in a row).
   void set_stop_reason(const std::string& reason) { stop_reason_ = reason; }
 
  private:

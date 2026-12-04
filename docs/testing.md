@@ -34,7 +34,7 @@ python3 tests/smoke_web_tools.py                          # 网页工具（本�
 python3 tests/smoke_provider_usage.py                      # 订阅额度查询：声明/归一化/错误处理
 python3 tests/smoke_provider_models.py                     # 查模型 + 回填 provider.yaml：形状/默认值/只改 models 块
 python3 tests/smoke_model_config.py                        # 模型配置：改/清/加/删/换默认 + 这些参数真的进了请求
-python3 tests/smoke_no_iteration_cap.py                        # 没有轮数上限：配置里的 max_iterations 不再被读
+python3 tests/smoke_repeat_guard.py                        # 打转止损：同名同参同结果才停，轮询不算
 node tests/ui_provider_models.mjs                          # 设置页「更新模型」：列表、改数字、写入、热加载（需 google-chrome）
 node tests/ui_file_preview.mjs                            # 文件页右边：选中就预览（文本上色 / 图片 / 二进制）、预览↔编辑（需 google-chrome）
 node tests/ui_model_config.mjs                            # 设置页「模型配置」：改字段、加/删模型、换默认、热加载（需 google-chrome）
@@ -327,10 +327,12 @@ toast 说「导入完成」并说清**保留本地**了几个主题。
 而非追加内置人设，环境块与 agent.md 仍在；把默认文本原样保存回去不会产生覆盖；
 空白内容恢复默认；超过 64 KB 报 400 且不改文件。
 
-`tests/smoke_no_iteration_cap.py` 覆盖「没有轮数上限」这件事本身：设置里没有这个
-旋钮（`/api/providers` 不报它）、provider.yaml 的 `settings:` 段不再被读（启动日志写一句）、
-工作区的 `settings.yaml` 里写 `max_iterations` 也没用——一轮该跑多久就跑多久，最后是模型
-自己的回答，不是「额度用完」那种说明；done 事件和轨迹里也没有「撞上限」这个标记。
+`tests/smoke_repeat_guard.py` 覆盖「模型在原地打转」这道闸：**同名同参、连回来的结果
+也一样**连来 3 次才停（同一个 `echo tick` 反复调，第三次之后这一轮结束），done 事件带
+`stop_reason:"repeated_output"` 与 `repeated_detail`，轨迹里 `repeated_output` 为真、
+`stop_reason` 也是它，会话最后一条是解释这件事的 assistant 消息；**同一个调用但结果每次
+都在变的（轮询）不算打转**，一轮照样跑到模型自己收尾；`max_identical_outputs: 0` 把这道闸
+关掉（只剩预算兜底），阈值也可以调成 2。
 
 `tests/smoke_destroy.py` 覆盖「销毁」：`GET /api/destroy` 列出的正是 tea home 与各工作区的
 `.tea_agent_run`（目录已不存在的也照实标 `exists:false`）；不带 `confirm` 的 POST 返回 400 且
