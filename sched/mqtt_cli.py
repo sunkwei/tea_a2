@@ -84,6 +84,10 @@ class MqttClient(object):
         self.buffer = b""
         self.packet_id = 0
         self.next_ping = time.time() + 10
+        # PUBLISH packets that arrived while we were waiting for a SUBACK.
+        # They must not be thrown away: they may be the device registration we
+        # are about to ask about.
+        self.pending = []
 
     # -- plumbing
     def _next_id(self):
@@ -141,9 +145,19 @@ class MqttClient(object):
         for item in filters:
             body += enc_str(item) + bytes([1])
         self._send(frame(8, 2, body))
-        packet = self._read_packet(5)
-        if packet is None or packet[0] != 9:
-            raise MqttError("the broker did not acknowledge the subscription")
+        # The SUBACK does not have to be the next packet: the broker may push
+        # a message first (a device that registers right now, or one left in
+        # the socket buffer from the previous subscription). Keep those and
+        # wait for the SUBACK -- do not report a subscription that did work.
+        deadline = time.time() + 5
+        while True:
+            packet = self._read_packet(max(0.1, deadline - time.time()))
+            if packet is None:
+                raise MqttError("the broker did not acknowledge the subscription")
+            if packet[0] == 9:
+                break
+            if packet[0] == 3:
+                self.pending.append(packet)
         if len(packet[2]) > 2 and packet[2][2] == 0x80:
             raise MqttError("the broker refused the subscription to %s" % ", ".join(filters))
 
@@ -222,27 +236,35 @@ class MqttClient(object):
                 pass
             self.next_ping = time.time() + 10
 
+    def _as_publish(self, packet):
+        """A PUBLISH packet as (topic, payload), or None if it is not one."""
+        kind, flags, body = packet
+        if kind != 3 or len(body) < 2:
+            return None
+        length = struct.unpack("!H", body[:2])[0]
+        if len(body) < 2 + length:
+            return None
+        topic = body[2:2 + length].decode("utf-8", "replace")
+        index = 2 + length
+        qos = (flags >> 1) & 3
+        if qos:
+            index += 2
+        return topic, body[index:].decode("utf-8", "replace")
+
     def wait_publish(self, timeout):
         """One (topic, payload) from the broker, or None."""
+        if self.pending:
+            item = self._as_publish(self.pending.pop(0))
+            if item is not None:
+                return item
         deadline = time.time() + timeout
         while time.time() < deadline:
             packet = self._read_packet(max(0.1, deadline - time.time()))
             if packet is None:
                 return None
-            kind, flags, body = packet
-            if kind != 3:
-                continue
-            if len(body) < 2:
-                continue
-            length = struct.unpack("!H", body[:2])[0]
-            if len(body) < 2 + length:
-                continue
-            topic = body[2:2 + length].decode("utf-8", "replace")
-            index = 2 + length
-            qos = (flags >> 1) & 3
-            if qos:
-                index += 2
-            return topic, body[index:].decode("utf-8", "replace")
+            item = self._as_publish(packet)
+            if item is not None:
+                return item
         return None
 
 
