@@ -52,7 +52,8 @@ import tempfile
 import time
 import zipfile
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import (HTTPRedirectHandler, Request, build_opener,
+                            urlopen)
 
 DEFAULT_REPO = "sunkwei/tea_a2"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest"
@@ -275,6 +276,32 @@ def pick_assets(release, tag):
 # ---------------------------------------------------------------- 下载校验
 
 
+def _netloc(url):
+    """取 URL 的主机部分（比大小写、去掉端口）。"""
+    rest = url.split("//", 1)[-1]
+    return rest.split("/", 1)[0].split("@")[-1].lower()
+
+
+class _RedirectNoAuth(HTTPRedirectHandler):
+    """跳转时，如果换了主机就别再带上 Authorization。
+
+    GitHub 的 API 附件端点会 302 到 CDN（那个 URL 自己带签名，自己能验）。
+    urllib 默认会把 Authorization 一起带过去（实测：CDN 端确实收到了
+    "token ..."），对象存储会看到「两种认证方式」而直接拒（400）。
+    同主机跳转（api.github.com → api.github.com）照旧带着 token。
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = HTTPRedirectHandler.redirect_request(
+            self, req, fp, code, msg, headers, newurl)
+        if new is not None and _netloc(newurl) != _netloc(req.get_full_url()):
+            try:
+                new.remove_header("Authorization")
+            except Exception:
+                pass
+        return new
+
+
 def download(url, dest, token=None, timeout=120):
     """下到一个文件，返回 (路径, 字节数)。"""
     req = Request(url)
@@ -286,7 +313,7 @@ def download(url, dest, token=None, timeout=120):
     # 输出不是终端时（一进日志、一进 CI），进度条不能每 64KB 刷一行。
     quiet = not sys.stdout.isatty()
     try:
-        with urlopen(req, timeout=timeout) as resp:
+        with build_opener(_RedirectNoAuth()).open(req, timeout=timeout) as resp:
             total = resp.headers.get("Content-Length")
             total = int(total) if total else 0
             done = 0
