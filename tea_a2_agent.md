@@ -4056,3 +4056,42 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
   `ToolRegistry::timeout_ms` 同样改，否则工具的看门狗与传输层的超时对不上。
 - 回归暴露方式：`tests/smoke_web_tools.py` 的 turn 3 原本靠「socket 读被 connect 超时(2 s)兜住」
   才过的；去掉那个误用之后露出真问题（60 s）。测试现在把预算写进工作区 `settings.yaml`。
+
+## 「思考等级」调的是 `reasoning_effort`，`enable_thinking` 是死键（2026-12-05）
+
+一次 77 轮迭代的长回合死在 `HTTP 400: invalid params, chat content is empty (2013)`，
+查下来是两件事，都不是「模型笨」。
+
+### 死键：`provider.yaml` 的 `settings:` 段已经不读了
+
+`src/config.cpp` 里明确写着：provider.yaml 的 `settings:` 段**不再被读**，只有 4 个预算键
+（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）例外，其余要去
+`<tea_home>/tea_agent.yaml`（机器级）或工作区 `.tea_agent_run/settings.yaml`（工作区级）。
+所以写在 provider.yaml 的 `enable_thinking: true` / `thinking_strength: 0.7` **等于没写**
+（全仓只有 `tea_a2_agent.md` 里记着「被忽略」这一句）。
+
+真旋钮是 `reasoning_effort`，取值优先级：**模型级**（`provider.yaml` 的
+`models.<名>.reasoning_effort`）> 机器级 `settings.reasoning_effort`；
+`auto` = **不发这个字段** = 网关自己定。MiniMax 只认 `low/medium/high/xhigh/max`
+（`off` 会 400；`minimal` 认但没测出差别）。实测同一道难题：不带字段 reasoning 5212 tokens，
+`low` 745，`medium` 1913。**改 provider.yaml 不等于生效**——实例是启动时读的，
+`POST /api/config/reload` 在有轮次跑着时返 409。
+
+### 坑：请求里全是 system 消息会被 MiniMax 拒
+
+直连 api.minimax.cn 实测：`[system]` 和 `[system, system]` 都报
+`chat content is empty (2013)`；`[system, user]`、`[system, assistant]` 正常。
+
+触发路径：压缩把 743/744 条消息折进摘要后，留在窗口里的最后一条是**孤儿 tool 结果**
+（它对应的 assistant tool_call 已经进了摘要）→ `repair_tool_calls` 把它当孤儿删掉 →
+请求只剩 system 消息 → provider 拒 → 回合死。**修法**（`src/agent.cpp`）：
+保留的窗口里优先留最后一条**问题**（user 消息），且请求里至少要有一轮对话
+（user/assistant），否则补一条占位 user 消息。
+
+### 前缀缓存：头必须逐字节不变
+
+实测（api.minimax.cn，同一份前缀改动只动一处）：头部 system 消息**改一个字**，命中率
+从 98.9% 掉到 3.5%；改尾块只掉到 75.6%。所以**压缩摘要必须走尾块**（和 memory/journal/
+agent.md/todo 一起），它每次压缩都变，放头部等于每次压缩都清零一次缓存。
+判据用请求体的**头部哈希**（`tests/smoke_memory_tail_block.py` 就是这么钉的），
+不是 provider 的 `cache_read`——后者 mock provider 根本不返回。

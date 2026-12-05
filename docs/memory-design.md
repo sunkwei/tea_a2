@@ -186,6 +186,7 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 | 近期原文块（L1，其它会话） | 尾部，日记之后 | ≤4 轮 / 2000 字符 / 3 天（`memory_recent_*`） | 每轮重算 |
 | L1/L2/L3 正文 | 不常驻 | — | 按需 `memory_find` / `memory_read` |
 | agent.md | 尾部 | 文件 ≤32 KB，注入 ≤6 KB | 每步 |
+| 压缩摘要 | 尾部，块首 | ≤4096 token（`compaction_summary_max_tokens`） | 每次压缩 |
 
 ## 5. 分期与验收
 

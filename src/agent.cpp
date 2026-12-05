@@ -540,11 +540,6 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
     out << instructions << "\n";
   }
 
-  if (!session.summary.empty()) {
-    out << "\nCompact history (older turns were summarised to save context; treat "
-           "these as established facts)\n";
-    out << session.summary << "\n";
-  }
 
 
   // A turn that works on a queued task. The model has to know: without this it
@@ -618,6 +613,19 @@ std::string truncate_middle(const std::string& text, std::size_t keep_bytes) {
 std::string Agent::build_tail_block(const Workspace& workspace, const Session& session,
                                      const std::string& task_context) const {
   std::ostringstream out;
+
+  // The compact history travels with the other blocks that change while the
+  // conversation goes on - NOT in the head.  The head has to stay
+  // byte-identical, or the provider throws the whole prefix cache away: one
+  // changed character in the head system message drops the hit rate from
+  // 98.9% to 3.5% (measured against api.minimax.cn, 2026-12-05).  The tail
+  // block is the LAST message of the request, so a summary that changes on
+  // every compaction costs the tail of the cache and not the conversation.
+  if (!session.summary.empty()) {
+    out << "\nCompact history (older turns were summarised to save context; treat "
+           "these as established facts)\n";
+    out << session.summary << "\n";
+  }
 
   // The experience log: unlike instructions.md (the user's rules, cached for
   // the process lifetime) this file is written by the agent, so it is read
@@ -850,7 +858,25 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
 
   if (tail.empty() && !session.messages.empty()) {
     // One message alone exceeds the budget; keep it but trim it to fit.
+    //
+    // The message kept is the last QUESTION the person asked, not the last
+    // message of any kind: after a compaction the tail can be a tool result
+    // or an empty answer, and a request that carries only those is refused
+    // by some gateways ("invalid params, chat content is empty", verified
+    // against api.minimax.cn on 2026-12-05) - which killed a whole turn.
     Message m = session.messages.back();
+    for (std::size_t i = session.messages.size(); i-- > session.summary_upto;) {
+      if (session.messages[i].role == "user" && !session.messages[i].content.empty()) {
+        m = session.messages[i];
+        break;
+      }
+    }
+    if (m.role != "user" && m.role != "assistant") {
+      // Not a turn at all: the repair would drop it as an orphan tool result
+      // and the request would carry nothing but the system prompt.
+      m = Message::make("user", "(the earlier turns of this conversation were compacted - "
+                                "continue from there)");
+    }
     if (message_cost(m) > budget) {
       const std::size_t keep_bytes = static_cast<std::size_t>(budget > 4096 ? budget * 4 : 16384);
       m.content = truncate_middle(m.content, keep_bytes);
@@ -889,6 +915,30 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
     stats->trimmed = tail.size() < (session.messages.size() - first);
   }
   for (std::size_t i = 0; i < tail.size(); ++i) out->push_back(tail[i]);
+  // A request whose messages are ALL system messages is refused by some
+  // gateways ("invalid params, chat content is empty", verified against
+  // api.minimax.cn on 2026-12-05): it happens when a compaction folded the
+  // whole history into the summary and the turn that was running left nothing
+  // but a tool result whose call went into the summary - the repair drops that
+  // result as an orphan and the request degenerates to the system prompt
+  // alone, which kills the turn.  One short question keeps the request legal,
+  // and it lands in the tail - the head stays byte-identical.
+  {
+    bool has_turn = false;
+    for (std::size_t i = 0; i < out->size(); ++i) {
+      const std::string& role = (*out)[i].role;
+      if (role == "user" || role == "assistant") {
+        has_turn = true;
+        break;
+      }
+    }
+    if (!has_turn) {
+      out->push_back(Message::make(
+          "user",
+          "(the earlier turns of this conversation were compacted into a summary - "
+          "continue from there)"));
+    }
+  }
   if (!tail_block.empty()) {
     Message trailing;
     trailing.role = "system";
