@@ -33,7 +33,7 @@
 | 工具面 D：外部只能调 2 个 web 工具 | `src/server.cpp:1529` 只放行 `toolkit_search/fetch`；MCP 另有一条 `/api/mcp/servers/{name}/call`（`:2772`） | **准，但漏算**：外部可调的是 2 个 web 工具 + 全部 MCP 工具 |
 | 缺「控制权中间那档」 | `/api/chat` **已经**支持每轮的 `tools` 白名单（`server.cpp:4381`）、`allow_paths`（`:4408`）、`system_prompt`、`task_id/task_context`、旋钮覆盖 | **要改口径**：不是"没有中间档"，是**中间档只做了一半**——策略层能给一轮限定工具与目录，但**不能自己调工具**（脚本驱动 loop 那档） |
 | 没有请求级预算 | `src/agent.cpp:1308` `for (int iteration = 0; ; ++iteration)` **无上界**；无墙钟、无工具调用数、无 token 上限 | **比报告说的更严重**。且 `agent.cpp:2089` 那句「迭代上限」的注释是**误导**——真正的自动停止是「同样的输出连着 3 次」（`kMaxIdenticalOutputs`，`:1266/:1912`） |
-| 没有审批闸门 | 本仓确实没有；`tea_a2_agent.md:305` 说审批在外层 Python 框架里 | **准**。但 a2_task 已有**软审批**：`toolkit_task needs_confirmation`（模型自己在 loop 里停下来问人）——那是"模型自觉"，不是"机制强制" |
+| 没有审批闸门 | 本仓确实没有；`tea_a2_agent.md`「工作区约定汇总（各机器 agent.md 里的项目级部分）」一节说审批在外层 Python 框架里 | **准**。但 a2_task 已有**软审批**：`toolkit_task needs_confirmation`（模型自己在 loop 里停下来问人）——那是"模型自觉"，不是"机制强制" |
 | 没有异步轮次句柄 | `done` 事件带 `trajectory_id`，`GET /api/turns/{id}/trajectory` 可查（`server.cpp:3908`） | **要改口径**：**审计有句柄，控制没有**——查状态 / 取消 / 预算 / 进度都还缺 |
 | 会话分页参数被静默忽略 | `server.cpp:3465` 那个 handler 根本不读这些参数（不是读了不用，是没读） | **准**，且违反本仓自己的规矩（旋钮那节：「写错了会报错，不会被悄悄忽略」） |
 | 并发语义两层不一致 | 会话层有 `409 turn_running` / `interrupt` / 排队只采纳一条；文件层无 ETag、无租约 | **准**，且对 a2_task 更要命：队列的「一个工作区同时一个任务」是**队列层的君子协定**，拦不住网页端或第二个队列实例同时改同一个工作区 |

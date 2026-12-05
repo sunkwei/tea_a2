@@ -6,22 +6,99 @@
 > 它只记**跟这个项目有关**的事：命令、平台的差异、这套代码里的陷阱、做事的约定。
 > 一次做完一件有坑的事，就在这里加一段。
 >
-> 目录：
+> 目录（先看这几节）：
 > [先看这十一条](#先看这十一条) ·
 > [构建](#构建) ·
 > [测试](#测试) ·
-> [代码里的坑](#这套代码里的坑) ·
-> [快捷通道](#首次运行快捷通道只填一个-api-key) ·
 > [额度查询](#额度查询provider-级) ·
-[模型配置页](#模型配置页设置页的模型配置) ·
-[文件页的预览](#文件页的预览右边那块) ·
-[工作区包](#工作区包把一个工作区搬到另一台设备) ·
-> [语音输入](#语音输入sensesvoicesmall) ·
+> [模型配置页](#模型配置页设置页的模型配置) ·
+> [文件页的预览](#文件页的预览右边那块) ·
+> [工作区包](#工作区包把一个工作区搬到另一台设备) ·
+> [语音输入](#语音输入sensevoicesmall) ·
 > [MCP](#mcpmodel-context-protocolagent-当客户端) ·
-[插话](#插话两种时机2026-11-13-落地) ·
+> [插话](#插话两种时机2026-11-13-落地) ·
 > [平台差异](#平台差异) ·
 > [约定](#约定) ·
-> [进行中](#进行中红着的测试)
+> [进行中](#进行中红着的测试) ·
+> [工作区约定汇总（各机器 agent.md 里的项目级部分）](#工作区约定汇总各机器-agentmd-里的项目级部分) ·
+> [开发流程与文档分层（2026-12-05 落地）](#开发流程与文档分层2026-12-05-落地)
+>
+> 全部章节（按文件顺序）：
+> [先看这十一条](#先看这十一条) ·
+> [构建](#构建) ·
+> [测试](#测试) ·
+> [首次运行：快捷通道（只填一个 API key）](#首次运行快捷通道只填一个-api-key) ·
+> [额度查询（provider 级）](#额度查询provider-级) ·
+> [这套代码里的坑](#这套代码里的坑) ·
+> [平台差异](#平台差异) ·
+> [约定](#约定) ·
+> [模型配置页（设置页的「模型配置」）](#模型配置页设置页的模型配置) ·
+> [文件页的预览（右边那块）](#文件页的预览右边那块) ·
+> [网页搜索与抓取（provider 级能力）](#网页搜索与抓取provider-级能力) ·
+> [工作区搜索（0.17.0）：完全字符串匹配](#工作区搜索0170完全字符串匹配) ·
+> [历史搜索（0.17.0，对话 + 轨迹）：`toolkit_history_search`](#历史搜索0170对话--轨迹toolkit_history_search) ·
+> [工作区包：把一个工作区搬到另一台设备](#工作区包把一个工作区搬到另一台设备) ·
+> [语音输入（SenseVoiceSmall）](#语音输入sensevoicesmall) ·
+> [MCP（Model Context Protocol）：agent 当客户端](#mcpmodel-context-protocolagent-当客户端) ·
+> [Router 与 Watchdog（2026-11-01 落地，M0~M5 全做完）](#router-与-watchdog2026-11-01-落地m0m5-全做完) ·
+> [机群（多级协同）](#机群多级协同) ·
+> [跨设备（原「级联」）：一台 tea_a2 驱动另一台](#跨设备原级联一台-tea_a2-驱动另一台) ·
+> [机制层与策略层：a2 与 a2_task 的分工（2026-11-04 评估）](#机制层与策略层a2-与-a2_task-的分工2026-11-04-评估) ·
+> [插话：两种时机（2026-11-13 落地）](#插话两种时机2026-11-13-落地) ·
+> [进行中：红着的测试](#进行中红着的测试) ·
+> [坑：a2_task.service 偶尔 100% CPU（2026-10-28）](#坑a2_taskservice-偶尔-100-cpu2026-10-28) ·
+> [坑：知乎发文章（专栏）的接口（2026-10-28）](#坑知乎发文章专栏的接口2026-10-28) ·
+> [坑：任务做完时发到聊天端的消息不是完整答案（2026-10-29）](#坑任务做完时发到聊天端的消息不是完整答案2026-10-29) ·
+> [与其他应用对接：watcher（2026-10-29）](#与其他应用对接watcher2026-10-29) ·
+> [百度网盘同步配置（2026-10-30）](#百度网盘同步配置2026-10-30) ·
+> [计划：复杂活儿拆成几步，做完汇总（M6，2026-11-02）](#计划复杂活儿拆成几步做完汇总m62026-11-02) ·
+> [`task_model:`：排队任务用哪个 provider+模型（0.18.1）](#task_model排队任务用哪个-provider模型0181) ·
+> [工具的时间：什么时候开始、用了多久、上限多少（0.18.2）](#工具的时间什么时候开始用了多久上限多少0182) ·
+> [一次调用的旋钮：/api/llm/chat 也能带「别思考、便宜、稳一点」（0.18.3）](#一次调用的旋钮apillmchat-也能带别思考便宜稳一点0183) ·
+> [接口文档进二进制：GET /api/doc（0.18.4）](#接口文档进二进制get-apidoc0184) ·
+> [原语层也能联网搜索：/api/tools/call 与 web_tools（0.18.4）](#原语层也能联网搜索apitoolscall-与-web_tools0184) ·
+> [发版包带上完整的 sched/ 与 scripts/（0.18.5）](#发版包带上完整的-sched-与-scripts0185) ·
+> [历史留存：GC + 冷数据 gzip（2026-11-06）](#历史留存gc--冷数据-gzip2026-11-06) ·
+> [桌面三件套：截图 / 鼠标 / 键盘（扩展层，Linux 与 Windows 都有了）](#桌面三件套截图--鼠标--键盘扩展层linux-与-windows-都有了) ·
+> [隧道（侧载）：让外网访问内网的 tea_a2（2026-11-09 评估）](#隧道侧载让外网访问内网的-tea_a22026-11-09-评估) ·
+> [隧道：客户已确认支持 NAT 打洞（2026-11-09 追加）](#隧道客户已确认支持-nat-打洞2026-11-09-追加) ·
+> [隧道：客户网络画像 = 家用路由器出口（2026-11-09 追加）](#隧道客户网络画像--家用路由器出口2026-11-09-追加) ·
+> [隧道：第一次现场实测 + 判据踩坑（2026-11-09）](#隧道第一次现场实测--判据踩坑2026-11-09) ·
+> [隧道：zonekey 第二次实测 + 两个补丁（2026-11-09 晚）](#隧道zonekey-第二次实测--两个补丁2026-11-09-晚) ·
+> [隧道：打洞实测失败 → 主路径改成中继（2026-11-09 晚，zonekey）](#隧道打洞实测失败--主路径改成中继2026-11-09-晚zonekey) ·
+> [隧道：反向测 + 改成忠实 ICE 的两阶段协议（2026-11-09 晚）](#隧道反向测--改成忠实-ice-的两阶段协议2026-11-09-晚) ·
+> [隧道：broker 落到 VPS 上（2026-11-09 定）](#隧道broker-落到-vps-上2026-11-09-定) ·
+> [网页终端：鼠标选文字（2026-11-10）](#网页终端鼠标选文字2026-11-10) ·
+> [发版包：一个 zip，三个平台目录（2026-11-10 改）](#发版包一个-zip三个平台目录2026-11-10-改) ·
+> [传输层压缩：答案可以 gzip（2026-11-10）](#传输层压缩答案可以-gzip2026-11-10) ·
+> [隧道里的终端：侧载自己开一个 shell（2026-11-11）](#隧道里的终端侧载自己开一个-shell2026-11-11) ·
+> [重启不再打断正在跑的对话（1.2.12）](#重启不再打断正在跑的对话1212) ·
+> [定时任务：cron（1.2.13）](#定时任务cron1213) ·
+> [角色：工作区的阶段档案（2026-11-13）](#角色工作区的阶段档案2026-11-13) ·
+> [角色：内置的五个阶段（2026-11-13 追加）](#角色内置的五个阶段2026-11-13-追加) ·
+> [定时任务的结果推给谁（2026-11-13）](#定时任务的结果推给谁2026-11-13) ·
+> [web terminal 里跑 tmux：绿色的状态条会被弄坏（2026-11-14）](#web-terminal-里跑-tmux绿色的状态条会被弄坏2026-11-14) ·
+> [轨迹行的「进行中」骗人（2026-11-14）](#轨迹行的进行中骗人2026-11-14) ·
+> [隧道多了一个角色：远程桌面（2026-11-14）](#隧道多了一个角色远程桌面2026-11-14) ·
+> [Linux x86_64 也改成静态链接（2026-11-16）](#linux-x86_64-也改成静态链接2026-11-16) ·
+> [思考档位加上 `none`：小米 MiMo 的「不思考」不叫 off（2026-11-16）](#思考档位加上-none小米-mimo-的不思考不叫-off2026-11-16) ·
+> [web 终端里输入中文（2026-11-17）](#web-终端里输入中文2026-11-17) ·
+> [把 a2_tunnel 部署到 zonekey，撞出终端的三个真问题（2026-11-17）](#把-a2_tunnel-部署到-zonekey撞出终端的三个真问题2026-11-17) ·
+> [中断之后：把状态从记录里恢复回来（1.5.7）](#中断之后把状态从记录里恢复回来157) ·
+> [工作区按「最近用过」排（1.5.8）](#工作区按最近用过排158) ·
+> [一个大任务拆成并行子任务（1.6.0 / 1.6.1；复审的七个修复在 1.6.2）](#一个大任务拆成并行子任务160--161复审的七个修复在-162) ·
+> [HTTP 层的并发天花板：cc_task 能不能救 SSE（2026-11-27 评估）](#http-层的并发天花板cc_task-能不能救-sse2026-11-27-评估) ·
+> [MQTT 多隧道 + 隧道空闲自退（2026-11-27）](#mqtt-多隧道--隧道空闲自退2026-11-27) ·
+> [broker 的 TLS 握手曾把整个 broker 卡死（2026-11-30）](#broker-的-tls-握手曾把整个-broker-卡死2026-11-30) ·
+> [不再校验对端证书（2026-12-01）](#不再校验对端证书2026-12-01) ·
+> [`--broker_addr`：broker 自己声明对端可达地址 + 静态侧载的域名解析（2026-12-01）](#--broker_addrbroker-自己声明对端可达地址--静态侧载的域名解析2026-12-01) ·
+> [1.10.2 部署到新的 broker：bj_a2（内网机 + 公网映射）（2026-12-01）](#1102-部署到新的-brokerbj_a2内网机--公网映射2026-12-01) ·
+> [静态 a2 的 MQTT 域名解析：NSS pin 必须放在启动最早处（2026-12-01）](#静态-a2-的-mqtt-域名解析nss-pin-必须放在启动最早处2026-12-01) ·
+> [网页终端上传 100 MB：按路由限额 + 流式落盘（2026-12-02）](#网页终端上传-100-mb按路由限额--流式落盘2026-12-02) ·
+> [「中断」必须真的结束这一轮和正在执行的工具（2026-12-02）](#中断必须真的结束这一轮和正在执行的工具2026-12-02) ·
+> [夜间日记轮次：一个会话、越写越长，最后自己读自己（2026-12-02）](#夜间日记轮次一个会话越写越长最后自己读自己2026-12-02) ·
+> [网页工具的预算要读**工作区**设置（2026-12-02）](#网页工具的预算要读工作区设置2026-12-02) ·
+> [「思考等级」调的是 `reasoning_effort`，`enable_thinking` 是死键（2026-12-05）](#思考等级调的是-reasoning_effortenable_thinking-是死键2026-12-05)
 
 ---
 
@@ -371,6 +448,71 @@ turn ended」）。
   之间的块）。片段文件用 LF 写，脚本会自己保持目标的 CRLF/LF。
 
 ---
+
+
+### 开发流程与文档分层（2026-12-05 落地）
+
+这几条是本仓库「默认开发流程」的约定。来源是对 OpenAI / Anthropic 官方 harness 文章的学习报告（`BV1ChsU6kE2d_学习报告.md`），机制部分在本机实测验证过。
+
+| 层 | 放什么 | 怎么进来 |
+| --- | --- | --- |
+| 工作区记忆 | 本机特有、跨会话要用的结论 | 按权重注入 |
+| `agent.md` | 本机特有、每轮都要用的（命令、坑） | 每轮注入，**上限 6000 字节** |
+| 本文件 | 项目级约定（跨机器共享） | 在 git 里，按需读 |
+| `journal/` | 过程记录（今天做了什么） | 按天一页，按需读 |
+
+- **agent.md 只放本机特有的事，且必须小于 6000 字节**：每轮注入上下文只取前 6000 字节，超出从**尾部**截断（`src/agent.cpp` 的 `kAgentDocPromptBytes`）。被砍掉的恰恰是最新、最该被看见的那几条——本机 2026-12-05 之前就是这样：`agent.md` 26 KB，实际只有 23% 进过上下文，当天上午写下的「多行 commit message 会被 cmd 截断」在字节 25986 处，模型根本没看见。
+- **项目级约定只存一份**，就在本文件；各工作区的 `agent.md` 只留指针，别各存一份。
+- **本文件的目录要覆盖全部章节**：以前目录只列了 75 节里的 15 节，80% 的内容从目录进不去。
+
+### 工作区约定汇总（各机器 agent.md 里的项目级部分）
+
+这些条目原本每台机器各存一份在自己的 `.tea_agent_run/agent.md` 里 —— 那是每轮都注入上下文的地方，预算只有 6000 字节（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出就从**尾部**截断，最新的、最该被看见的反而先没了。现在只存一份在这里：在 git 里，跨机器共享；各机器的 `agent.md` 只留地图。
+
+- 分叉（fork）：`POST /api/sessions/{sid}/fork {message_index}` + `Workspace::fork_session`；UI 在右侧跳转索引点编号=选中分叉点。回归 `tests/ui_fork.mjs`；预置会话的 UI 测试必须同时写 `sessions/index.json`。
+- 版本真相：版本串只在 `src/version.cpp` 的 `kVersionString`；commit hash 是构建期元数据。**引用版本号的文档**：`docs/{api,build,deploy,source,tea_a2_manual}.md`；README 不出现版本号。改版本的固定动作：`python .tea_agent_run\scripts\bump_version.py <旧> <新>`，**功能与版本分成两个 commit**。
+- 启动横幅：`--host 0.0.0.0` 时不打印 127.0.0.1（`env.cpp::local_ipv4_addresses()` + `server.h::reachable_urls()`）。
+- 并发：`workspace.cpp` 里 `state_mutex()`（进程级 recursive_mutex，故意 leak）+ 所有状态写入改 `write_file_atomic`（tmp+rename，tmp 放目标旁边才同盘原子）；轨迹 jsonl 原地刷最后一行，`load_trajectories` 也要拿 `trajectory_file_mutex`。回归 `tests/smoke_concurrency.py`。
+- 审批闸门不在本仓库：用户看到的「执行」确认框来自外层框架 `C:\Users\Hetin\work\git\tea_agent`（`tool_approval.py`）。放行来源优先级：env `TEA_APPROVAL_TOKEN` ②`<run>/approval_token` ③`<run>/approval_allow.json` ④运行时 toolkit_approve。
+- 「没有写权限」多半是工作区围栏（`path escapes the workspace`）；修法：设置页「文件访问范围」切「全局」或 `settings: {allow_outside_workspace: true}`。另有 `WorkspaceEntry` 带 `writable`/`write_error`（`refresh_flags()` 里**真的写一次**才知道）。
+- 下载菜单（右上角 → 二级菜单 4 项：「会话」= 一问一答按右侧索引当前那条，「主题」= 整个会话）：服务端 `GET /api/sessions/{sid}/export?scope=turn|topic&detail=brief|full&turn=N`；新渲染在 `src/html_export.cpp::export_conversation_html`。坑：「轮次」按**用户消息**切，turn=0 = 最新一条，越界 404；简版要清掉工具调用；工具输出不进新文件。
+- 隧道侧载（a2_tunnel/a2_broker）：`tunnel/` 是独立 CMake 工程，父工程的 `tea_tunnel_binaries` 目标**不在 ALL 里** → 要 `--target tea_tunnel_binaries`；嵌套工程不继承父工程的编译器。产物只依赖系统 DLL。⚠️ `_WIN32_WINNT` 只能在两个二进制上 target 级加；Windows 的 SOCKET 是 64 位 → 存进 int 报 overflow。
+- Android：`src/android_jni.cpp` + `android/`；同一个 agent 编成 APK，默认听 0.0.0.0:8383。Shizuku 在真机上跑通。
+- GUI 自动化三条硬规矩：①先抢焦点再打字；②抓屏坐标要标定（PNG 物理像素 2560×1440，view 缩到 1504 宽 → ×1.702）；③用 UIA 验证别靠眼睛猜。
+- appstub（Windows 托盘宿主）：按 JSON 配置拉起并看护子进程。坑：①`add_custom_command(TARGET appstub ...)` 必须写在创建该 target 的目录里；②部署要**优雅停止**旧实例（`taskkill` 不带 /F → WM_CLOSE），否则留**幽灵图标**；③托盘图标要手绘 AND 掩码，`CreateIconIndirect` **不复制**位图（建完不能 DeleteObject）；④图标消失时每 30 秒 `NIM_MODIFY` 探一次，失败就 `NIM_ADD` 补回；⑤appstub 没有自更新，换版本靠 `tools\appstub\scripts\deploy.ps1` 或 `.tea_agent_run\scripts\update_appstub.cmd`（会**连带掐掉 agent 和任务队列**，要挑时机且脱离进程树跑）。测托盘菜单：`build_test_appstub.py` 编副本 + `Invoke-CimMethod` 起 + `show-tray-menu.ps1 -Hwnd <句柄>`（句柄在 appstub.log 的 "the tray icon was added (window …)" 那行）。
+- SWE-bench-Live/Windows 基准（`bench/`）：本机**没有容器运行时** → 官方镜像跑不了，评测改成**原生**跑。`python bench/sweb.py run|eval|report --jobs N [--gold]`。坑：`proxy.golang.org` 连不上 → `GOPROXY=https://goproxy.cn`；Windows split 的测试名被弄坏 → **连 gold patch 都是 0/6**，必须先跑 gold 才知道哪些实例有效。
+- CPython 3.15.2 free-threaded（MinGW）：装在 %LOCALAPPDATA%\Programs\Python\Python315t（用户 PATH 最前 → `python` 指向它）。源码树 `C:\Users\Hetin\build\py315`，MSYS2 在 `C:\Users\Hetin\msys64`。坑：configure 必须 `--host=x86_64-w64-mingw32`；补丁树用 `git merge-file` 三方合并；venv 是 POSIX 布局（bin/、lib/）。
+- MQTT 的 zone（operator 账号）：设备用 `--mqtt_oper_name` 报 operator 账号名，broker 按 `mqtt_accounts` 校验（role=operator 且 enabled），查不到落回 zonekey。**broker 在 Windows 上会误杀空闲会话**（SO_RCVTIMEO 回 WSAETIMEDOUT 被 mbedtls 当致命错误）→ 已加 `read_timed_out()`。回归 `tests/smoke_mqtt_zone.py`。
+- 远端 192.168.3.75（DESKTOP-C7NIEFK，用户 X1C）：tea_a2.exe/a2_tunnel.exe 都在 `C:\Windows`，看护是计划任务 `tea_agent_watchdog`（参数读 `C:\ProgramData\tea_agent\mqtt.conf`）。从那台机连 VPS 的 a2_tunnel 信令 TLS 常失败（握手慢）；远端 shell 用 `python .tea_agent_run\scripts\remote_sh.py http://192.168.3.75:8383 "<powershell>"`，传文件用 `remote_file.py get|put`（**8 KB 上限**，大的改远端 PowerShell 原地 patch + `[IO.File]::Replace`）。
+- **四层记忆模型**（2026-11-28，借鉴 dsh-world 的分层）：设计基线 `docs/memory-design.md`；P0 已落地——新工具 `toolkit_memory_find` / `toolkit_memory_read` / `toolkit_knowledge_open`，一次查完 L1 会话原文、L2 `.tea_agent_run/journal/YYYY-MM-DD.md`、L3 `.tea_agent_run/knowledge/<slug>.md`、L4 `knowledge/index.md`；回归 `tests/smoke_memory_layers.py`（23 项）。结论层（memory.json 的 v1.2 权重基线）不动。**游标记的是命中本身（时间+ref）不是序号**——列表在读的时候还会长。
+- 2026-11-28T12:15:52Z - **四层记忆模型全部落地**（2026-11-28，借鉴 dsh-world 的分层）：设计基线 `docs/memory-design.md`。P0=四层存储 + `toolkit_memory_find`/`toolkit_memory_read`/`toolkit_knowledge_open`（一次查完 L1 会话原文 / L2 `.tea_agent_run/journal/YYYY-MM-DD.md` / L3 `.tea_agent_run/knowledge/<slug>.md` / L4 `knowledge/index.md`）；P0b=**易变块从系统提示词头部挪到上下文尾消息**（role=system，网关不认就折回头部重试）；P0c=压缩只留对话（工具输出不进摘要，摘要后附一行用过的工具）；P1=主题页网页可读/改/删（`/api/workspaces/{id}/knowledge[/slug]`）；P2=日记层（`/api/workspaces/{id}/journal[/date]`，写法写进尾块）。回归：smoke_memory_layers(30) + ui_memory_layers(10) + smoke_memory_weights(45) + e2e(158)。结论层（memory.json 的 v1.2 权重基线）不动。**游标记的是命中本身（时间+ref）不是序号**——列表在读的时候还会长。
+- 2026-11-29T10:07:24Z 改了请求的**消息形状**（尾块方案：多一条尾部 system 消息）→ 既有 mock 按**位置**读消息（messages[-1]、第一条 system）就全错（一次就打红 8 个测试：smoke_exec_fence/queue_spec/task_turn_handle 按位置找用户消息，smoke_agent_doc/system_prompt/todo 取第一条 system 当 agent.md）。**mock 一律按 role 读**：用户消息找 role=="user"，尾块找「最后一条且 role==system」。另：文档里写过的功能要当验收项自查（报告指出我漏了「目录块里的日记日期指针」）；报告在 docs/memory-test-report.md，探针 scripts/probe_memory_request_shape.py、复现 scripts/repro_memory_journal_pointer.py（放 scripts/ 不放 .tea_agent_run/，后者被 gitignore 会丢）。
+- 2026-11-29T15:13Z **写日记页要按当前本地日期重新算文件名**：nightly 触发器（R1，C++ 后台线程，每天 23:00）自动叫醒写日记后，一个跨天的会话（11-28 19:14 开着的）在 11-29 18:07 那轮把「今天的日记页」又写成了 `journal/2026-11-28.md`——尾块没过期（`journal_pointers` 每轮重算 `out.today = local_date_string(now)`，`build_tail_block` 每轮都调），是**沿用了本会话早先叫过的那个文件名**。教训：写页面前用当前本地日期算 `journal/<date>.md`，别沿用同一会话早先的路径；写完确认「今天」那页确实存在。
+- 2026-12-01T15:12Z **nightly 日记触发器漏跑不补**：R1 触发器是 tea_agent 服务端的后台线程（`src/server.cpp` 的 `journal_nightly_loop`/`journal_nightly_check`），到本地 `journal_nightly_hour`（默认 23）就给**当天用过**的工作区发一轮；状态按天记在 `.tea_agent_run/journal_nightly.json` 的 `date` 字段（当天已跑过就跳过，见 `out["skipped"]`）。⚠️ 服务端那个钟点没在位就**没有那一页，而且不补昨天**——`journal/` 里缺一天**不等于**那天没事（2026-11-30 就缺了一页，那天有 11 个 commit 的改动），缺页得去会话轨迹里翻。
+- 2026-12-02T11:53:24Z - **cmd 里 `;` 不是命令分隔符，`&` 也不是「后台」**：`;` 后半句被当成前一条命令的参数（实测 `echo hello ; echo WORLD` → `hello ; echo WORLD`）；`A & B` 是「先 A 再 B」。构建要写成**一条 `&&` 串起来的前台命令 + 输出重定向到日志**，事后读日志确认——否则 toolkit_exec 会回 `(no output)`，看起来像被掐了，其实是我把命令写坏了（2026-12-02 连踩两次）。
+- **构建后运行中的实例怎么交班**：重链接会让旧实例自己发现「二进制变了」→ `server: draining`（拒新轮次）→ 给在跑的轮次最多 600 s → 旧实例退出、新实例接管端口。**已经在跑的轮次不会立刻被掐断**，但新轮次会被拒（比 agent.md 里旧的说法准）。
+- **日记页缺一天先查两件事**：① `agent.log` 里那个钟点有没有 `journal:` 行（每分钟一条的 `journal: no nightly round ...`）；② Windows 事件日志 System id=42/107/1 看机器是不是睡了。2026-11-30 缺页的真正原因是**机器 22:38 休眠到次日 18:48**，服务端整晚不在位，触发器自然没跑（且不补昨天）。
+- 装新版：`python sched/release_deploy.py`（从 GitHub release 下载，按本机 arch/platform 落地 tea_a2 + a2_tunnel，sha256 校验，认不出平台就报错停下）。--dry-run 先看计划；--agent-name 改落地名字（包里叫 tea_a2，systemd 单元要 a2；Windows 还得带 .exe）。换掉运行中的文件靠改名让开（`<名字>.prev-<stamp>`），同 `cmake/free-running-exe.cmake`。release 包里只有三个平台目录：`linux_x86_64/`、`linux_aarch64/`、`win_x86_64/`。
+- 2026-12-02T12:11:03Z - **MQTT 设备名要全名**：broker 上的注册名是 `<mqtt_name>@<ip>-<mac>`（如 `sunkw_wsl2@172.16.1.219-000000000100`）；`mqtt_cli.py wake/stop/status` 只认全名，短名会报 "device is not online"（2026-12-02 踩过）。
+- **起常驻 sidecar 用 `.cmd` 包装**：`Invoke-CimMethod Win32_Process Create` 配 `cmd /c "C:\长路径\exe" --arg ...` 时 **cmd 会剥掉那对引号**，后面的参数跑到引号外面 → 进程一起来就死、日志文件都不生成。改成把命令写进**路径不含空格**的 `.cmd` 再 `cmd.exe /c 那个.cmd` 就好了。⚠️ `Win32_Process Create` 不能重定向输出，要看日志用 `Start-Process -RedirectStandardOutput`（但那样活不过 harness 的进程树清理）。
+- **隧道 carry 的是对端 agent 的 HTTP**（设备侧 sidecar 是 `--role agent --target 127.0.0.1:<agent port>` 拉起来的）→ 隧道口的 `http://127.0.0.1:9931/` 就是那台机器的网页 UI，网页终端用 `/api/shell*` 测。
+- **网页终端的输出是 base64**（`data_b64`），不是明文 → 断言前先 `base64.b64decode`；否则会误判成「终端坏了」。
+- **跨机器判输出别写死英文**：远端可能是中文 locale（`ls` 报「没有那个文件或目录」而不是 "No such file"）→ 按标记/退出码判断，别匹配英文报错串。
+- Windows 的 `timeout` 不是 coreutils 那个（`timeout 25 cmd` 报 "Invalid syntax"）。
+- 2026-12-02T12:29:30Z - **WinHTTP 的接收超时不是「切片」**：`WinHttpSetTimeouts` 的超时一到就**重置连接**，之后这个 request 句柄再问只会得 12019 (CONNECTION_ERROR)；第一次是 12017 (OPERATION_CANCELLED)。所以**不能**用短接收超时去轮询停止标志（1.10.4 这么干过，让所有超过 1 秒才应答的 provider 变成「HTTP 0」）。正确中断方式：另起线程，置位后 `WinHttpCloseHandle(request)`，挂起调用返回 12017（2026-12-02 修复 a32b726）。
+- **「请求失败（HTTP 0）」= 一个字节都没回来**（`llm.cpp`：http_status==0 → transient，「the request never arrived」）。查这个别从 provider 侧查，从传输层查：`agent.log` 里按天统计 `WinHTTP error <code>`，看错误码是哪天开始出现的（对比版本切换时间即可定位回归）。
+- **补丁脚本的截断坑（又踩一次，换了个形式）**：`io.open(path,"wb").write(text)` 先把文件截断再 write，若 write 抛异常（比如传了 str 不是 bytes）文件就是 0 字节。正确顺序：读→在内存改完→`encode()`→再开文件写。踩了先 `git checkout -- <file>` 恢复，别慌。
+- 2026-12-02T12:35:07Z - **`--target tea_agent` 不会更新 `bin/tea_agent.buildinfo`**：它是独立的 ALL 目标 `tea_build_info`（故意不挂 POST_BUILD，否则不重链接时元数据会停在旧 commit）。只编 tea_agent 时 `generated/tea_agent.buildinfo` 是新的、`bin/` 旁边那份还是旧的 → `--version` 说新版本但 buildinfo 说旧版本/旧 commit。**发版前补一次 `cmake --build build-mingw --target tea_build_info`**。判据：`--version` = 编进去的 kVersionString，buildinfo = 这份二进制来自哪个 commit，两者一起看。
+- 2026-12-02T12:40:28Z - **跨机器判文件在不在要看退出码**：`test -e <path>; echo RC=$?`（RC=1 就是没了）。别匹配英文报错串——远端可能中文 locale（`ls` 报「没有那个文件或目录」不是 "No such file"），上轮就是这么误判的（2026-12-02）。
+- **隧道文件传输要两端都算 sha256**：上传后让远端自己 `sha256sum` 一遍，再把文件下回来算一遍，三者一致才算过；只看接口回 200 什么也证明不了。网页终端的输出是 base64（`data_b64`），先解再断言。
+- 2026-12-03T11:17:17Z 2026-12-03 - cmd 里 `if not exist X mkdir X && <后面的命令>`：那个 `&&` 属于 if 的命令体，条件为假时**整串都不执行**（我以为 mkdir 已存在就直接跳过，结果后面的构建根本没跑，还以为构建输出丢了）→ 别把 `if` 和 `&&` 串在一起，先单独建目录再起命令串。
+- 2026-12-03T12:34:51Z 2026-12-03 - **a2_tunnel 的新旧混搭**（1.11.0 的 ssh 改动落在 v1.11.0，不是 v1.10.6；v1.10.4/1.10.5/1.10.6 隧道代码完全相同）：新 a2 + 旧 sidecar（≤1.10.6）**兼容且自动降级**（新 a2 先带 `--a2` 起，旧 sidecar 报 `unknown option '--a2'` → 新 a2 认这个串 → 改用老写法 `--target <a2地址>` 重起，带 a2 不带 ssh，回执 note=sidecar_too_old；老 sidecar 那句措辞自 v1.9.2 起没变，输出仅 3.1 KB 不会被 8 KB 尾缓冲截掉）；旧 a2 + 新 sidecar 兼容（老 a2 总显式给 `--target <地址>`，不进 auto 分支）；但**新 mqtt_cli.py + 旧 a2 不兼容**（新 CLI 每次 wake 都带 target:"auto"，旧 a2 的 do_start 只认「空」或「它自己的地址」→ not_allowed）→ 修法：CLI 在 target=="auto" 时**不带这个字段**（新 a2 把空 target 也读成 auto）。
+- **上游 bug：`--target a2` 在 sidecar 里没有分支** → 落进「当主机名拨」→ 拨主机名 "a2"（split_hostport 无冒号 → port 80）→ 隧道起得来但不载字节。而 MQTT 的 do_start 把 args.target=="a2" 映射成拼写 "a2" 传下去，正好踩中。已修（sidecar 加 `raw=="a2"` 分支 → 用 --a2 指的地址）。探针 `.tea_agent_run/scripts/probe_target_a2.py`（真 broker + 两端 sidecar + 假 a2）可复现：`--target a2` FAIL / `--target auto` ok。
+- 判据：**别用 `git diff v1.10.5..v1.10.6` 推断「这批改动属于哪个版本」** → 用 `git tag --contains <commit>`。
+- cmd 的坑再加两条：`if not exist X mkdir X && <命令串>` 里 `&&` 属于 if 的命令体，条件为假时整串不执行；`for %t in (...) do @(...)` 在 cmd 里会炸 → 循环逻辑写进 .py 文件跑。
+- 2026-12-04T12:24:25Z 验证用的构建走 `build-review`（另一个 MinGW build 目录，同一源码同一编译器，增量编 `--target tea_agent`）：build-mingw 的 exe 就是常驻实例，重链接会把它换新重启、掐掉当前这一轮。测试就用 `build-review\bin\tea_agent.exe`。
+- 2026-12-05T05:18:53Z 2026-12-05: 问 provider「哪种请求形状会被拒 / reasoning_effort 有没有用」的探针存成 `.tea_agent_run/scripts/probe_provider_shapes.py` 和 `probe_reasoning_effort.py`（读 tea home 的 provider.yaml 取 key，不打印 key）；实测 MiniMax 拒「全是 system 消息」的请求、认 low/medium/high/xhigh/max（off 会 400）。改动用 `build-review` 构建，别动常驻的 `build-mingw` 实例。
+- 2026-12-05T06:26:56Z **多行 commit message 走 cmd 会被截断**：`git commit -m "标题\n正文…"` 经 cmd 包装后换行被当命令分隔符 → 正文只剩标题（中文还会被 cmd 当命令报错）。改用 `git commit -F <文件>`（文件用 python 写 UTF-8/LF）；验证用 python 读 `git cat-file commit HEAD`——cmd 直接打印中文行会被吞掉看着像丢内容。
 
 ## 模型配置页（设置页的「模型配置」）
 
