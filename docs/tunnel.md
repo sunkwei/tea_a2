@@ -476,15 +476,8 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
   排查用 `A2_DESKTOP_DEBUG=1`。
 - **截图程序有 15 秒的期限** ✓：一个卡住的工具（它等着一个不会来的窗口）
   不能把整条隧道卡住。
-- **机器不会在被看的时候睡觉或锁屏** ✓：远程桌面的本意就是“有人在看这台机器”，
-  机器若是睡着的屏幕就不再变，锁屏了连截图都拍不到（Windows 把密码桌面放了过来，
-  GDI 只看得见用户自己的桌面）。所以远程桌面起来就把机器“持醒”着：
-  | 平台 | 怎么做 | 注意 |
-  | --- | --- | --- |
-  | Windows | 专用线程里反复调 `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED \| ES_DISPLAY_REQUIRED)` | 请求**只对调用它的那个线程有效**，所以得单独一个线程常驻；别人可以把请求拿走，所以每 20 秒重申请一次 |
-  | Linux | 起一个 `systemd-inhibit --what=idle:sleep sleep infinity` 子进程 | 用 `PR_SET_PDEATHSIG` 让它跟着我们走 —— 価子崩了不能留下一个“永远不睡”的机器 |
-  停掉时把机器“还给它自己”（`ES_CONTINUOUS` / 杀子进程）。做不到的话不是致命的：
-  桌面仍然能用，只是机器可能在你带着眼看的时候进入睡眠。
+- **不强制机器不睡觉** ✗：远程桌面不再把机器“持醒”着。睡觉、熏屏、锁屏都是坐在这台机器前面的那个人的事，不是一个刚好在当它面前看屏幕的程序的事。之前的实现会在远程桌面起来时调 `SetThreadExecutionState`（Windows）或起 `systemd-inhibit --what=idle:sleep`（Linux），把机器拒绝睡觉、拒绝熏屏（以致于不锁屏）——那是在人的背后改人的设置，现在取消。
+  机器若是睡着的，屏幕就不再变，对面看到的是一帧不动的画面；锁屏了又连截图都拍不到。这两种情况都由下一条的“锁屏了就说话”报出来，不用抢替用户做决定。
 - **锁屏了就说话** ✓：对面锁屏时拿不到画面，很容易被当成“屏幕卡住了”。现在设备那边一抬头就报告状态（`locked` +
   `note`），经下隧道的 `kScreenInfo` 消息到控制端，看图页面直接写“对面锁屏了”。
   Windows 侦判定锁屏用两个来源（任一个说“锁了”就算）：
@@ -514,8 +507,8 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | `src/tunnel_screen.{h,cpp}` | 屏幕通道的协议：标签、消息类型、画面的打包、尺寸的 JSON |
 | `src/tunnel_video.{h,cpp}` | H.264 编码（x264）、颜色转换（BT.709 全范围 ✓） |
 | `src/tunnel_desktop.{h,cpp}` | 按平台分发的桌面后端接口 |
-| `src/tunnel_desktop_win.cpp` | Windows：抓屏（GDI）、键鼠注入（SendInput）、保持唤醒（SetThreadExecutionState）、锁屏判断（WTS） |
-| `src/tunnel_desktop_linux.cpp` | Linux/Wayland：合成器工具抓屏 + uinput 注入 + `systemd-inhibit` 保持唤醒 |
+| `src/tunnel_desktop_win.cpp` | Windows：抓屏（GDI）、键鼠注入（SendInput）、锁屏判断（WTS） |
+| `src/tunnel_desktop_linux.cpp` | Linux/Wayland：合成器工具抓屏 + uinput 注入 |
 | `src/tunnel_png.{h,cpp}` | 自带的 PNG 解码器（读截图工具写出来的 PNG，用 miniz） |
 | `src/tunnel_desktop_service.{h,cpp}` | 设备端的服务：抓屏线程、把画面推给通道、接键鼠 |
 | `src/tunnel_control_service.{h,cpp}` | 控制侧的服务：收画面、出画、转发事件、伺服页面 |

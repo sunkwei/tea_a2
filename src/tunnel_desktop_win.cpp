@@ -211,39 +211,9 @@ struct Desktop::Impl {
   VirtualScreen area;
   int max_width = 0;
   int max_height = 0;
-  // The thread that holds the "stay awake" request, and the event that
-  // tells it to stop (see hold_awake).
-  HANDLE awake_thread = nullptr;
-  HANDLE awake_stop = nullptr;
   // Why the screen cannot be shown, in words for the operator.
   std::string unavailable;
 };
-
-/// The thread that asks Windows to keep the machine awake.
-///
-/// SetThreadExecutionState works per thread: the request lasts only as
-/// long as the thread that made it. So it has to be a thread of its own.
-///
-/// ES_CONTINUOUS      the request stays until we say otherwise
-/// ES_SYSTEM_REQUIRED  the machine must not sleep
-/// ES_DISPLAY_REQUIRED  the screen must not go off
-///
-/// The request is asked for again every 20 seconds: another program
-/// (a media player, a presentation) can take it away, and the machine
-/// must not fall asleep under the viewer.
-DWORD WINAPI awake_thread_proc(LPVOID param) {
-  while (true) {
-    ::SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
-    // Wait for the stop event, but not longer than 20 seconds: the
-    // request has to be renewed.
-    if (param != nullptr) ::WaitForSingleObject(param, 20 * 1000);
-    else ::Sleep(20 * 1000);
-    if (param != nullptr && ::WaitForSingleObject(param, 0) == WAIT_OBJECT_0) break;
-  }
-  // Let the machine sleep again when we are done.
-  ::SetThreadExecutionState(ES_CONTINUOUS);
-  return 0;
-}
 
 Desktop::Desktop() : impl_(new Impl()) {}
 Desktop::~Desktop() { stop(); }
@@ -272,49 +242,8 @@ bool Desktop::start(int max_width, int max_height, std::string* err) {
 
 void Desktop::stop() {
   running_ = false;
-  release_awake();
   impl_->scratch.release();
   impl_->scaled.release();
-}
-
-bool Desktop::hold_awake(std::string* err) {
-  if (!running_) {
-    if (err) *err = "the screen is not open";
-    return false;
-  }
-  // The event tells the thread to stop; it is closed in release_awake.
-  HANDLE stop_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (stop_event == nullptr) {
-    if (err) *err = "cannot create the event that ends the awake thread";
-    return false;
-  }
-  HANDLE thread = ::CreateThread(nullptr, 0, awake_thread_proc, stop_event, 0, nullptr);
-  if (thread == nullptr) {
-    ::CloseHandle(stop_event);
-    if (err) *err = "cannot start the thread that keeps the machine awake";
-    return false;
-  }
-  // The request itself is made **in the new thread**: it only counts
-  // for the thread that asked for it, so asking here would be pointless
-  // (it would be gone the moment this function returns).
-  impl_->awake_thread = thread;
-  impl_->awake_stop = stop_event;
-  return true;
-}
-
-void Desktop::release_awake() {
-  // The event is closed **after** the thread is gone: the thread waits on
-  // that handle, and closing it under its feet would be a race.
-  if (impl_->awake_stop != nullptr) ::SetEvent(impl_->awake_stop);
-  if (impl_->awake_thread != nullptr) {
-    ::WaitForSingleObject(impl_->awake_thread, 5000);
-    ::CloseHandle(impl_->awake_thread);
-    impl_->awake_thread = nullptr;
-  }
-  if (impl_->awake_stop != nullptr) {
-    ::CloseHandle(impl_->awake_stop);
-    impl_->awake_stop = nullptr;
-  }
 }
 
 bool Desktop::session_locked() const {

@@ -161,17 +161,6 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
   impl_->keyint_seconds = keyint_seconds > 0 ? keyint_seconds : 10;
   if (!impl_->desktop.start(max_width, max_height, err)) return false;
 
-  // The machine must stay awake while the screen is being watched: a
-  // sleeping machine stops drawing, and a locked one shows its own lock
-  // screen (which GDI cannot photograph at all). Not being able to do
-  // this is not fatal - the desktop still works, it just may fall asleep
-  // under the viewer.
-  std::string awake_why;
-  if (!impl_->desktop.hold_awake(&awake_why)) {
-    std::fprintf(stderr, "desktop: cannot keep the machine awake: %s\n",
-                 awake_why.c_str());
-  }
-
   // The pictures: take one right now so the first request does not wait.
   ScreenFrame frame;
   std::string why;

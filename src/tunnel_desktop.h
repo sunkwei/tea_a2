@@ -56,20 +56,19 @@ class Desktop {
   /// Take one picture.
   bool grab(ScreenFrame* out, std::string* err);
 
-  /// Keep the machine awake: no sleep, no screen off, no lock screen.
+  /// The machine is **not** kept awake: no sleep request, no screen-off
+  /// request, no lock prevention.
   ///
-  /// The whole point of the remote desktop is that somebody is looking at
-  /// this screen from the other side. If the machine sleeps or locks, the
-  /// picture stops changing (Windows locks the session and the screen goes
-  /// to the lock screen, which GDI cannot even photograph). So while the
-  /// desktop is on, the machine must stay awake.
+  /// Sleep, the screen going off and the lock screen belong to the person
+  /// sitting at this machine, not to a program that happens to be looking
+  /// at the screen from the other side. A tool that changes them behind
+  /// their back is a tool that surprises them - and the request would
+  /// outlive the tool anyway (Windows hands the power request to whoever
+  /// asks last).
   ///
-  /// Returns false with a reason when the platform cannot do it - the
-  /// desktop still works, but the machine may fall asleep under it.
-  bool hold_awake(std::string* err);
-
-  /// Give the machine back to its own sleep settings (called on stop()).
-  void release_awake();
+  /// So the desktop simply stops drawing while the machine sleeps, and
+  /// says so: the viewer is told that the screen is locked (see
+  /// session_locked()), instead of being shown a frozen picture.
 
   /// Is the session locked right now? A locked session cannot be
   /// photographed and cannot be driven, so the viewer has to be told

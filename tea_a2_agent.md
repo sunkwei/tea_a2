@@ -3050,45 +3050,25 @@ NV12→H.264 的类型组合，所以第一个版本用 GDI+ 的 JPEG（2 帧/�
   `IWICBitmapEncoder::CreateNewFrame` 两个参数、GDI+ 的扁平 API 在
   `Gdiplus::DllExports` 里、状态码是 `Gdiplus::Ok`。照着 MSDN 写会编不过。
 
-### 远程桌面：为什么必须禁止锁屏、睡眠、关屏（2026-11-15）
+### 远程桌面：为什么不再禁止锁屏、睡眠、关屏（2026-12-05）
 
-用户问了一个问题：“Windows 锁屏了，a2_tunnel 抓屏会有问题吧”——有，
-且不是小问题：**锁屏后 GDI 拿不到画面**（Windows 把密码桌面换了，
-GDI 只看得见用户自己的桌面），**键鼠也送不进去**（输入去了安全桌面）。
-所以服务一起来就把机器“持醒”着：
+旧版本会在远程桌面起来时把机器“持醒”着（Windows：
+`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)`；Linux：
+`systemd-inhibit --what=idle:sleep sleep infinity`）。**现在这部分已经删掉**（1.11.3）。
 
-| 平台 | 怎么做 |
-| --- | --- |
-| Windows | 专用线程反复调 `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED \| ES_DISPLAY_REQUIRED)` |
-| Linux | 起 `systemd-inhibit --what=idle:sleep sleep infinity` 子进程（`PR_SET_PDEATHSIG` 让它跟着走） |
+**为什么删**：睡觉、熏屏、锁屏是**坐在这台机器前面的那个人**的事，
+不是一个刚好在当它面前看屏幕的程序的事。屏幕不变就说“当它睡着”，
+而不是“我们替你决定你不能睡”。把机器拒绝睡觉是在人的背后改人的设置，
+而这个请求本来也不属于远程桌面（Windows 把权力请求给了最后要的那个程序，
+不是持续持有者）。
 
-**几个跟换机器也会遇到的点（都是实测确认的）：
+**删掉之后怎么办**：不需要办。屏幕锁了就是锁了，视频流里的 `locked` + `note`
+已经会告诉对面“对面锁屏了”（见下面“锁屏了就说话”）。机器睡着时屏幕不变，
+对面看到的是一帧不动的画面 —— 这是事实，不需要掩饰。
 
-- **`SetThreadExecutionState` 只对调用它的那个线程有效**：线程一死就失效。
-  所以必须单独一个线程常驻。在主线程里调一次是没用的。
-- **请求会被别人拿走**（媒体播放器、演示程序），所以每 20 秒重申请一次。
-- **停掉时要把机器还回去**：`SetThreadExecutionState(ES_CONTINUOUS)`（不带其他标志）。
-  Linux 那边是杀掉子进程。
-- **锁屏不能只靠“不睡觉”解决**：锁屏是独立的事（用户手动按 Win+L 也会锁）。
-  所以还要**能判断出锁屏并告诉看图的人**，不能让他看一帧不动的画面自己猜。
-
-**Windows 怎么判锁屏**（两个来源，任一个说“锁了”就算）：
-
-1. **会话标志**：`WTSQuerySessionInformation(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
-   WTSSessionInfoEx, ...)` 里的 `SessionFlags`（**0 = 锁了，1 = 没锁**）。
-   注意 **MinGW 的 `wtsapi32.h` 和 MS SDK 的结构体不一样**（MinGW 的是单会话版，
-   MS SDK 的是数组版）——所以字段按**固定偏移**手读：
-   `Level 0 / SessionId 8 / SessionState 12 / SessionFlags 16`。实测过（本机未锁：`flags=0x1`）。
-   还要链 `wtsapi32`（MinGW 里有 `libwtsapi32.a`）。
-2. **输入桌面的名字**：`OpenInputDesktop` + `GetUserObjectInformation(UOI_NAME)`；
-   锁屏时是 `Winlogon`（安全的那个），而不是 `Default`。
-
-**注意 Windows 7 的老错**：MSDN 写明“Windows 7 / Server 2008 R2 上这两个标志的意义是反的”，
-项目目标是 Windows 10，不受影响。
-
-**状态怎么传到看图的人那边**：`ScreenGeometry` 的 JSON 里带 `locked` + `note`，
-设备那边用已经定义好但**从来没用过**的 `kScreenInfo` 消息发出去，
-控制端收到后写进 `/api/control/info`（`locked` / `note`），页面直接写。
+**保留的部分（不是禁止，是判断）**：锁屏判断一律保留 —— Windows 侧的
+`WTSQuerySessionInformation` + 输入桌面名字（`Winlogon` vs `Default`）、Linux 侧的屏幕保护程序列表。
+它们只是“告诉对面锁屏了”，不去意外解锁。
 
 
 ## Linux x86_64 也改成静态链接（2026-11-16）
