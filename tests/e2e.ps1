@@ -850,6 +850,21 @@ try {
     Check "the branch and the parent keep separate transcripts" `
         (($parentStill.messages.Count -eq $parentCount) -and `
          (-not ($parentUsers | Where-Object { $_.content -eq 'branch follow-up' })))
+
+    # ---- the shared dev notes: every section must be reachable from its TOC ----
+    #
+    # tea_a2_agent.md is the cross-machine doc a new session reads first. Its
+    # table of contents is hand-written, so it drifts: a section that is not
+    # listed cannot be found from the map. (The per-workspace agent.md byte
+    # budget is machine-local -- .tea_agent_run/ is gitignored -- so it stays a
+    # local tool: scripts\probe_doc_budget.py)
+    if ($python) {
+        $docProbe = & $python (Join-Path $root 'scripts\probe_doc_budget.py') --shared-only $root 2>&1
+        Check "the shared dev notes have a complete table of contents" ($LASTEXITCODE -eq 0) `
+            (($docProbe -join ' ').Trim())
+    } else {
+        Write-Host "  [skip] the shared-notes check (no python on this machine)" -ForegroundColor Yellow
+    }
 }
 catch {
     Write-Host "`nUNEXPECTED ERROR: $_" -ForegroundColor Red
