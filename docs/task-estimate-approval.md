@@ -47,10 +47,10 @@
 | 任务预算与额度闸门 | `sched/task_server.py:553`、`:1597` | `limits` 四项（迭代/工具/墙钟/token）；额度换算成 `max_total_tokens`；请求只能收紧 |
 | **每个任务已经记了 usage** | `sched/task_server.py:3032` | `usage`（prompt/completion/cached/total）+ `budget_used` + `stop_reason` + `iterations` |
 | 每轮迭代都有用量 | `src/agent.cpp:2045` | `iteration_end` 带 `usage` + `metrics`；`done` 带整轮累计（`src/agent.cpp:2616`） |
-| 「等用户回答」的现成机制 | `sched/task_server.py:3156` | `waiting_confirmation` + `interaction{interaction_id, question, created_at, expires_at}` + `--interaction-timeout` + `POST /api/tasks/{id}/confirm` |
+| 「等用户回答」的现成机制 | `sched/task_server.py:3157` | `waiting_confirmation` + `interaction{interaction_id, question, created_at, expires_at}` + `--interaction-timeout` + `POST /api/tasks/{id}/confirm` |
 | **只有本机操作者能写事件** | `sched/task_server.py:4698` | 带项目钥匙一律 403 —— 审批权限照抄这个先例 |
 | 审计日志 | `sched/task_server.py:1104` | `audit(action, task_id, detail, actor)` |
-| 队列网页 | `sched/task_ui.html` | 任务卡 + 5 秒轮询 + SSE 刷新；已有「开始 / 取消 / 回答…」按钮（`:418` `act()`） |
+| 队列网页 | `sched/task_ui.html` | 任务卡 + 5 秒轮询 + SSE 刷新；已有「开始 / 取消 / 回答…」按钮（`:420` `act()`） |
 
 ### 2.2 真空缺
 
@@ -101,7 +101,7 @@
 一个**工作区角色**，id `budget`，显示名「预算」。切到它，就是给这个工作区打开「先估后批」的模式。
 
 **硬约束（已核实，实现时别踩）**：
-- **角色 id 只能是字母/数字/`-`/`_`/`.`**（`src/role.cpp:95` `valid_role_id`）——**中文不能当 id**。「预算」是**显示名**（YAML 的 `name:` 字段，`src/role.cpp:129`），id 用 `budget`。
+- **角色 id 只能是字母/数字/`-`/`_`/`.`**（`src/role.cpp:95` `valid_role_id`）——**中文不能当 id**。「预算」是**显示名**（YAML 的 `name:` 字段，`src/role.cpp:127`），id 用 `budget`。
 - 角色文件放 `<工作区>/.tea_agent_run/roles/budget.yaml`，队列用 `PUT /api/workspaces/{id}/roles/budget` 写（先解析再落盘，写坏了当场 400）。
 - 角色自带 `limits` → 会被 agent 用来**收紧**回合预算（`src/server.cpp:3129`）。这是「预算」角色能当**硬天花板**的现成机制。
 
