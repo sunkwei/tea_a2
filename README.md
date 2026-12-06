@@ -156,7 +156,7 @@ build/bin/tea_agent --workspace . --open
 | [MCP](docs/mcp.md) | 把别的程序接进来当工具：配置、接口、与 uiautomation-mcp 联调 |
 | [与其他应用对接](docs/integrations.md) | 它调别人（MCP）/ 别人调它（HTTP、级联）/ 别人那边发生事（watcher） |
 | [Router 与 Watchdog](docs/router-watchdog.md) | 触发器入口、跨会话的线索上下文、在外面盯着卡住的任务 |
-| [「预算」角色](docs/task-estimate-approval.md) | **待确认**：切到「预算」角色，任务开工前先估 tokens 与耗时，本机操作者点「确认/否决」后才开工；不做看板、不做金额 |
+| [「预算」角色](docs/task-estimate-approval.md) | **待确认**：切到「预算」角色，消息里可写「在 N 分钟内完成」（不写默认 15 分钟，tokens 不限）；开工前先估耗时，本机操作者点「确认/否决」后才开工 |
 | [扩展层 a2_ext_py](docs/a2_ext_py.md) | 模块（一个 .py 文件）加载后就是 a2 的工具 |
 | [机制层与策略层](docs/mechanism-strategy.md) | a2 当机制层、a2_task 当策略层：职责边界与验收标准 |
 | **改这个仓库** | |
