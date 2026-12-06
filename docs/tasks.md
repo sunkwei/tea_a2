@@ -838,6 +838,25 @@ provider.yaml 的 `task_model:` 说的（没写就是 minimax），也是**真�
 
 完整的对象模型、接口和验收标准见 [Router 与 Watchdog](router-watchdog.md)。
 
+## 往后：任务评估、批准后启动、用量看板
+
+这一页写的是**今天**队列已经怎么做事。有一组新需求还没做，先记在这儿占位，
+免得两边说的不是一件事：
+
+- **事前估算**：现在提交一个任务，**没人能提前知道**它要烧多少 tokens、跑多久。
+  队列里其实已经记下了每个任务的 `usage`（prompt / completion / cached / total）、
+  `budget_used` 和 `stop_reason`，但**网页上一个字都没显示**（`grep -c usage sched/task_ui.html` = 0）。
+- **批准后启动**：现在没有「任务级」的审批闸门。队列里的 `waiting_confirmation`
+  是**模型中途反问等人回答**，不是「开工前要人点头」；`tea_a2_agent.md` 里说的
+  「审批闸门不在本仓库」指的是外层框架的**工具级**审批（`tea_agent/tool_approval.py`）。
+- **用量看板**：把已经在记录里的 usage 摆到页面上，再加一个合计口径。
+- **大段思考**：`reasoning_effort` 旋钮已经有了（模型级、任务级都能设，网页表单也有下拉），
+  缺的是**看得见**——思考多少字、正文多少字。
+
+需求说明、验收标准与**待确认的业务决定**（估算怎么估、谁批准、要不要金额）见
+[任务评估、批准后启动、用量看板](task-estimate-approval.md)。
+那份文档目前状态是**待确认**：Q1~Q6 未答复之前不进入实现。
+
 ---
 
 ← 回到 [README](../README.md) · 命令清单见 [使用手册](tea_a2_manual.md)
