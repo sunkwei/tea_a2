@@ -15,7 +15,10 @@
 #     browser of its own;
 #   * one entry point for humans and for agents, with a summary at the end.
 #
-# Exit code 0 when everything passed, 1 otherwise.
+# Exit code 0 when everything passed, 1 otherwise.  A test that does not
+# apply to this machine (a Windows program, a display nobody has) says so
+# and leaves with 77 - the automake convention for "skipped".  The summary
+# counts those apart from the passes and apart from the failures.
 
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,22 +63,33 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # ---- the tests to run --------------------------------------------------------
+# The same glob on both platforms: every smoke_*.py, every smoke_*.mjs and
+# every browser test.  The Windows runner (scripts/test-all.ps1) walks the
+# same three globs, so neither platform runs a set the other does not.
+# The filter applies to all three kinds, so "test-all.sh ui" runs the
+# browser tests and nothing else.
 LIST=""
 add() { case "$1" in *"$ONLY"*) LIST="$LIST $1";; esac; }
-for f in tests/smoke_*.py; do [ -e "$f" ] && add "$f"; done
+for f in tests/smoke_*.py tests/smoke_*.mjs; do [ -e "$f" ] && add "$f"; done
 UI_LIST=""
 if [ -n "$CHROME" ]; then
-    for f in tests/ui_*.mjs; do [ -e "$f" ] && UI_LIST="$UI_LIST $f"; done
+    for f in tests/ui_*.mjs; do
+        [ -e "$f" ] || continue
+        case "$f" in
+            *"$ONLY"*) UI_LIST="$UI_LIST $f"; LIST="$LIST $f";;
+        esac
+    done
 else
     echo "no chrome found: the browser tests are skipped" >&2
 fi
-LIST="$LIST $UI_LIST"
 if [ -z "$(echo $LIST)" ]; then
     echo "nothing to run (filter: '$ONLY')" >&2
     exit 2
 fi
 
 # ---- one browser for all the browser tests ---------------------------------
+# Only when a browser test is actually on the list: a filtered run without
+# one should not pay for a Chrome it never uses.
 CDP_PORT=""
 if [ -n "$UI_LIST" ]; then
     CDP_PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
@@ -127,7 +141,8 @@ END=$(date +%s)
 # Some of the browser tests wait for a UI state with a fixed sleep; under load
 # that sleep is not enough, and the test then fails for a reason that has
 # nothing to do with the code.
-RETRY=$(awk -F'\t' '$1 != 0 { print $3 }' "$RESULTS")
+# A skip is not a failure: it is not retried either.
+RETRY=$(awk -F'\t' '$1 != 0 && $1 != 77 { print $3 }' "$RESULTS")
 if [ -n "$RETRY" ]; then
     echo ""
     echo "retrying the failed test(s), one at a time: $(echo $RETRY)"
@@ -151,27 +166,35 @@ if [ -n "$RETRY" ]; then
         esac
         rc=$?
         end=$(date +%s)
+        # The first run's row is replaced, not kept: a test that passes on
+        # the retry has passed, and the summary must say so.
+        awk -F'\t' -v n="$name" '$3 != n' "$RESULTS" > "$RESULTS.tmp"
+        mv "$RESULTS.tmp" "$RESULTS"
         if [ "$rc" = "0" ]; then
-            printf '0\t%s\t%s\n' "$((end - start))" "$name" >> "$RESULTS"
             mv "$LOGDIR/$name.retry.log" "$LOGDIR/$name.log"
-            echo "  $name passed on the retry"
-        else
-            printf '%s\t%s\t%s\n' "$rc" "$((end - start))" "$name" >> "$RESULTS"
         fi
+        printf '%s\t%s\t%s\n' "$rc" "$((end - start))" "$name" >> "$RESULTS"
+        [ "$rc" = "0" ] && echo "  $name passed on the retry"
     done
 fi
 
 # ---- summary ----------------------------------------------------------------
 FAILED=0
+SKIPPED=0
 TOTAL=0
 while IFS=$'\t' read -r rc secs name; do
     TOTAL=$((TOTAL + 1))
     note=""
     if [ -f "$LOGDIR/$name.log" ]; then
         note=$(grep -oE '[0-9]+/[0-9]+ checks passed|ALL PASS' "$LOGDIR/$name.log" | tail -1)
+        [ -n "$note" ] || note=$(grep -oE 'skip  \(.*\)' "$LOGDIR/$name.log" | tail -1)
     fi
     if [ "$rc" = "0" ]; then
         printf '  \033[32mok\033[0m   %-38s %4ss  %s\n' "$name" "$secs" "$note"
+    elif [ "$rc" = "77" ]; then
+        # Not applicable to this machine: neither a pass nor a failure.
+        SKIPPED=$((SKIPPED + 1))
+        printf '  \033[33mskip\033[0m %-38s %4ss  %s\n' "$name" "$secs" "$note"
     else
         FAILED=$((FAILED + 1))
         printf '  \033[31mFAIL\033[0m %-38s %4ss\n' "$name" "$secs"
@@ -179,7 +202,11 @@ while IFS=$'\t' read -r rc secs name; do
     fi
 done < "$RESULTS"
 
-printf '\n%d/%d tests passed in %ds  (logs: %s)\n' \
-    "$((TOTAL - FAILED))" "$TOTAL" "$((END - START))" "$LOGDIR"
+# The three counts are kept apart: a test that does not apply to this
+# machine is neither a pass nor a failure.
+printf '\n%d/%d tests passed' "$((TOTAL - FAILED - SKIPPED))" "$TOTAL"
+[ "$SKIPPED" -gt 0 ] && printf ', %d skipped' "$SKIPPED"
+[ "$FAILED" -gt 0 ] && printf ', %d failed' "$FAILED"
+printf ' in %ds  (logs: %s)\n' "$((END - START))" "$LOGDIR"
 [ "$FAILED" = "0" ] || exit 1
 exit 0

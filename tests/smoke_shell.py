@@ -280,16 +280,26 @@ def main():
         # The shell can also end on its own ("exit"): the session has to
         # say so, otherwise the browser would poll a session that will never
         # answer again.
-        status, body = client.post("/api/shell/session/%s/input" % sid, {"data": EXIT_CMD})
+        #
+        # The *second* session gets the exit: the first one stays alive for
+        # the file transfers below.  A session whose shell has ended is
+        # reaped (the reaper drops the finished ones), and then every route
+        # of it answers 404 - so the exit test would take the session away
+        # from the tests that still need it.
+        exit_id = other_id or sid
+        status, body = client.post("/api/shell/session/%s/input" % exit_id, {"data": EXIT_CMD})
         check("the exit command is accepted", status == 200, (status, body))
         ended = False
+        exit_cursor = 0
         deadline = time.time() + 20
         while time.time() < deadline:
-            status, body = client.get("/api/shell/session/%s/output?cursor=%d&wait=500" % (sid, cursor))
+            status, body = client.get(
+                "/api/shell/session/%s/output?cursor=%d&wait=500" % (exit_id, exit_cursor))
             if isinstance(body, dict) and body.get("ended"):
                 ended = True
                 break
-            cursor = body.get("cursor", cursor) if isinstance(body, dict) else cursor
+            if isinstance(body, dict):
+                exit_cursor = body.get("cursor", exit_cursor)
         check("the session reports that the shell is gone", ended, body)
         if isinstance(body, dict):
             check("it reports the exit code", body.get("exit_code") is not None, body)

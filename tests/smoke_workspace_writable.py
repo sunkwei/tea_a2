@@ -66,6 +66,11 @@ def call(port, method, path, body=None, timeout=30):
             return e.code, {}
 
 
+# The shared platform gate: what this platform is, and how a test
+# that does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import deny_writes, skip  # noqa: E402
+
 def main():
     binary = (sys.argv[1] if len(sys.argv) > 1
               else os.path.join(REPO_ROOT, "build-mingw", "bin", "tea_agent.exe"))
@@ -81,13 +86,13 @@ def main():
     os.makedirs(home, exist_ok=True)
     good_ws = os.path.join(tmp, "project")
     os.makedirs(good_ws, exist_ok=True)
-    # A workspace the process may not write to: the account gets a deny ACE on
-    # the directory, exactly what a sandbox around the process does.
+    # A workspace the process may not write to: the account is denied the
+    # write on the directory, exactly what a sandbox around the process
+    # does - a deny ACE on Windows, the permission bits on POSIX.
     locked_ws = os.path.join(tmp, "locked")
     os.makedirs(locked_ws, exist_ok=True)
-    account = "%s\\%s" % (os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", ""))
-    subprocess.run(["icacls", locked_ws, "/deny", "%s:(OI)(CI)(W)" % account],
-                   capture_output=True, text=True)
+    if not deny_writes(locked_ws):
+        skip("this account cannot be denied the write (root?)")
     port = free_port()
 
     proc = subprocess.Popen([binary, "--config", cfg, "--tea-home", home, "--host", "127.0.0.1",

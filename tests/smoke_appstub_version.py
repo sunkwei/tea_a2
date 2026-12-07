@@ -21,6 +21,11 @@ import subprocess
 import sys
 import tempfile
 
+# The shared platform gate: what this platform is, and how a test that does
+# not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import IS_WINDOWS, skip  # noqa: E402
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent")
 
@@ -34,8 +39,6 @@ def check(name, ok, detail=""):
 
 def appstub_path():
     """appstub.exe lives next to tea_agent.exe."""
-    if os.name != "nt":
-        return None
     if not os.path.isfile(EXE):
         return None
     candidate = os.path.join(os.path.dirname(os.path.abspath(EXE)), "appstub.exe")
@@ -43,10 +46,11 @@ def appstub_path():
 
 
 def main():
+    if not IS_WINDOWS:
+        skip("appstub.exe is a Windows program")
     appstub = appstub_path()
     if appstub is None:
-        print("SKIP: no appstub.exe next to %s (Windows only)" % EXE)
-        return 0
+        skip("no appstub.exe next to %s" % EXE)
 
     # What the agent says about itself - the answer the menu has to show.
     probe = subprocess.run([EXE, "--version"], stdout=subprocess.PIPE,

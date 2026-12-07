@@ -71,10 +71,13 @@ def call(port, method, path, body=None, timeout=30):
 
 
 def deny_writes(directory):
-    """The account may not write into `directory` - what a sandbox does."""
-    account = "%s\\%s" % (os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", ""))
-    subprocess.run(["icacls", directory, "/deny", "%s:(OI)(CI)(W)" % account],
-                   capture_output=True, text=True)
+    """The account may not write into `directory` - what a sandbox does.
+
+    Windows denies it with an ACE, POSIX with the permission bits; the
+    shared helper does whichever this platform understands.
+    """
+    if not platform_gate.deny_writes(directory):
+        platform_gate.skip("this account cannot be denied the write (root?)")
 
 
 def safe_list(directory):
@@ -103,6 +106,11 @@ def wait_up(port):
             time.sleep(0.2)
     return False
 
+
+# The shared platform gate: what this platform is, and how a test
+# that does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import platform_gate  # noqa: E402
 
 def main():
     binary = (sys.argv[1] if len(sys.argv) > 1

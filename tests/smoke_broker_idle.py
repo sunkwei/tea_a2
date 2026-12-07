@@ -27,12 +27,37 @@ import tempfile
 import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The shared platform gate: what this platform is, and how a test that
+# does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
 results = []
 
 
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
+
+
+def find_build(argument):
+    """Where the tunnel binaries are (same rule as smoke_broker_addr.py).
+
+    The runner hands over the *binary*, not a build directory, so the
+    directory has to be read back off the path - otherwise the search looks
+    for build/bin/tea_agent/bin/a2_broker and finds nothing, and the test
+    skips even though the broker is right there.
+    """
+    env = os.environ.get("TEA_TUNNEL_BUILD", "")
+    if env:
+        return env
+    if argument:
+        if os.path.isdir(argument):
+            return argument
+        parent = os.path.dirname(os.path.abspath(argument))
+        if os.path.basename(parent) == "bin":
+            return os.path.dirname(parent)
+    return os.path.join(REPO_ROOT, "build")
 
 
 def find_binary(build, name):
@@ -116,13 +141,10 @@ def wait_log(path, pattern, timeout=20.0):
 
 
 def main():
-    build = os.path.join(REPO_ROOT, "build-mingw")
-    if len(sys.argv) > 1:
-        build = sys.argv[1]
+    build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
     if not broker:
-        print("skip  (no a2_broker in %s)" % build)
-        return 0
+        skip("no a2_broker in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-broker-idle-")
     home = os.path.join(work, "home")

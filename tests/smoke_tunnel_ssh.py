@@ -23,6 +23,12 @@ import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# The shared platform gate: what this platform is, and how a test that does
+# not apply to this machine says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
+
+
 # A server that behaves like sshd for the part the tunnel cares about: it
 # speaks first ("SSH-2.0-..."), then echoes. No keys, no crypto - the point is
 # the byte path, not ssh itself.
@@ -138,8 +144,7 @@ def main():
     broker = find_binary(build, "a2_broker")
     sidecar = find_binary(build, "a2_tunnel")
     if not broker or not sidecar:
-        print("skip  (no a2_broker / a2_tunnel in %s)" % build)
-        return 0
+        skip("no a2_broker / a2_tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-ssh-")
     home = os.path.join(work, "home")

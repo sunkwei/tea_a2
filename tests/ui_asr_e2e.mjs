@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
+import { skipAll } from './platform_gate.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -49,15 +50,14 @@ const check = (name, ok, detail) => {
 };
 
 // This test needs the real model and the real runtime. Without them it has
-// nothing to prove, so it SKIPS (exit 0) instead of failing the suite.
+// nothing to prove, so it skips (exit 77) instead of failing the suite.
 //   pip install sherpa-onnx
 //   python3 sched/asr_server.py --download
 const hasModel = fs.existsSync(path.join(MODEL_DIR, 'model.int8.onnx')) &&
                  fs.existsSync(path.join(MODEL_DIR, 'tokens.txt'));
 if (!hasModel) {
-  console.log('SKIP: no SenseVoice model in ' + MODEL_DIR +
-              ' (python3 sched/asr_server.py --download)');
-  process.exit(0);
+  skipAll('no SenseVoice model in ' + MODEL_DIR +
+          ' (python3 sched/asr_server.py --download)');
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tea_asr_e2e_'));
@@ -95,8 +95,7 @@ try {
     await sleep(250);
   }
   if (!asrUp && /sherpa-onnx is not installed/.test(asrLog)) {
-    console.log('SKIP: sherpa-onnx is not installed (pip install sherpa-onnx)');
-    process.exit(0);
+    skipAll('sherpa-onnx is not installed (pip install sherpa-onnx)');
   }
   check('the SenseVoice service comes up with the real model', asrUp, asrLog.slice(-300));
   if (!asrUp) throw new Error('asr service did not start');

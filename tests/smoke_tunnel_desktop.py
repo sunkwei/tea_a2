@@ -33,6 +33,11 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# The shared platform gate: what this platform is, and how a test that
+# does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
+
 CHECKS = []
 
 
@@ -199,8 +204,7 @@ def main():
     broker = find_binary(build, "a2_broker")
     sidecar = find_binary(build, "a2_tunnel")
     if not broker or not sidecar:
-        print("skip  (no a2_broker / a2_tunnel in %s)" % build)
-        return 0
+        skip("no a2_broker / a2_tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-desktop-")
     home = os.path.join(work, "home")
@@ -257,8 +261,7 @@ def main():
             # The screen capture is a Windows thing (GDI). Everywhere else
             # the sidecar says so and stops - that is not a failure, the
             # feature simply does not exist on this platform.
-            print("skip  (no desktop on this platform)")
-            return 0
+            skip("no desktop on this platform")
         check("the desktop side starts the screen service", "the desktop is listening" in text,
               text[-400:])
         # 那行命令是「就绪」的时候才打的，比「桌面起来了」晚一点，所以

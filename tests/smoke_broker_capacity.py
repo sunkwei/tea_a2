@@ -34,6 +34,11 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The shared platform gate: what this platform is, and how a test that
+# does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
 MAGIC_COOKIE = 0x2112A442
 
 ATTR_REQUESTED_TRANSPORT = 0x0019
@@ -210,8 +215,7 @@ def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
     if not broker:
-        print("skip  (no a2_broker in %s)" % build)
-        return 0
+        skip("no a2_broker in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-broker-capacity-")
     home = os.path.join(work, "home")

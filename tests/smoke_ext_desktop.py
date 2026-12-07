@@ -26,13 +26,18 @@ import sys
 import tempfile
 
 REPO_ROOT = osp.dirname(osp.dirname(osp.abspath(__file__)))
+sys.path.insert(0, osp.dirname(osp.abspath(__file__)))
 sys.path.insert(0, osp.join(REPO_ROOT, "sched"))
+
+# The shared platform gate: what this platform is, and how a test that does
+# not apply here says so instead of failing.
+import platform_gate  # noqa: E402
 
 from a2_ext_py.toolkit.loader import Toolkit  # noqa: E402
 from a2_ext_py.toolkit.mcp_server import Server  # noqa: E402
 
 EXAMPLES = osp.join(REPO_ROOT, "sched", "a2_ext_py", "examples")
-IS_LINUX = os.name == "posix" and osp.exists("/dev/uinput")
+IS_LINUX = platform_gate.IS_LINUX
 
 checks = []
 failures = []
@@ -104,39 +109,47 @@ def main():
               image.get("mimeType") == "image/png" and image.get("data"), image.get("mimeType"))
 
     # ---- the Linux helpers -------------------------------------------------
+    if not IS_LINUX:
+        print("skip  the Linux helpers (this is not Linux)")
     if IS_LINUX:
         from a2_ext_py import desktop_linux as linux
 
-        width, height = linux.screen_size()
-        check("the size of the screen is known", width > 0 and height > 0, (width, height))
+        # The screen: only a machine that has one can be asked for its size.
+        # A headless machine (a container, a build machine) has none, and the
+        # helpers raise instead of answering - so say so instead of failing.
+        if platform_gate.has_display():
+            width, height = linux.screen_size()
+            check("the size of the screen is known", width > 0 and height > 0, (width, height))
 
-        # The picture: cut a region out of it and shrink it.
-        with tempfile.TemporaryDirectory() as work:
-            shot = osp.join(work, "shot.png")
-            try:
-                answer = linux.screenshot(path=shot)
-            except Exception as exc:                       # noqa: BLE001
-                answer = {"text": str(exc)}
-            if osp.exists(shot):
-                size = png_header(shot)
-                check("the screenshot is a PNG", size is not None, shot)
-                check("the screenshot has the size of the screen",
-                      size == (width, height), (size, (width, height)))
-                check("the screenshot comes with the text and the picture",
-                      isinstance(answer, dict) and answer.get("image") == shot, answer)
-                # The region and the scaling.
-                region = osp.join(work, "region.png")
-                linux.screenshot(path=region, region="10,20,200,100")
-                check("a region is cut out", png_header(region) == (200, 100),
-                      png_header(region))
-                small = osp.join(work, "small.png")
-                linux.screenshot(path=small, max_width=320)
-                size = png_header(small)
-                check("a small picture keeps the proportion",
-                      size and size[0] == 320 and abs(size[1] - int(320 * height / width)) <= 2,
-                      size)
-            else:
-                print("skip  the screenshot (no picture program on this machine)")
+            # The picture: cut a region out of it and shrink it.
+            with tempfile.TemporaryDirectory() as work:
+                shot = osp.join(work, "shot.png")
+                try:
+                    answer = linux.screenshot(path=shot)
+                except Exception as exc:                       # noqa: BLE001
+                    answer = {"text": str(exc)}
+                if osp.exists(shot):
+                    size = png_header(shot)
+                    check("the screenshot is a PNG", size is not None, shot)
+                    check("the screenshot has the size of the screen",
+                          size == (width, height), (size, (width, height)))
+                    check("the screenshot comes with the text and the picture",
+                          isinstance(answer, dict) and answer.get("image") == shot, answer)
+                    # The region and the scaling.
+                    region = osp.join(work, "region.png")
+                    linux.screenshot(path=region, region="10,20,200,100")
+                    check("a region is cut out", png_header(region) == (200, 100),
+                          png_header(region))
+                    small = osp.join(work, "small.png")
+                    linux.screenshot(path=small, max_width=320)
+                    size = png_header(small)
+                    check("a small picture keeps the proportion",
+                          size and size[0] == 320 and abs(size[1] - int(320 * height / width)) <= 2,
+                          size)
+                else:
+                    print("skip  the screenshot (no picture program on this machine)")
+        else:
+            print("skip  the screen helpers (no display on this machine)")
 
         # The keys: the codes are the ones of the layout of this machine.
         check("the letter a has a key code", linux.resolve_key("a") > 0, linux.resolve_key("a"))
@@ -152,7 +165,9 @@ def main():
               (board.key_for("A") or (0, True))[1] is True, board.key_for("A"))
 
         # ---- the live part -------------------------------------------------
-        if live:
+        if live and not platform_gate.has_uinput():
+            print("skip  the live part (this account may not open /dev/uinput)")
+        elif live:
             # The pointer: moving it to where it already is changes nothing
             # on the screen, but it goes through the whole path.
             answer = linux.mouse(action="move", x=-1, y=-1)

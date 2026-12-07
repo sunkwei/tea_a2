@@ -33,10 +33,18 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
 
 
-def free_port():
+def free_port(host="0.0.0.0"):
+    """A free port, found the way the agent will take it.
+
+    The address matters: on Linux a wildcard bind (0.0.0.0) and a bind on a
+    single address (127.0.0.1) exclude each other, and the exclusion
+    outlives the socket that caused it.  So the port is looked for on the
+    very address the agent is going to listen on - a port found on the
+    loopback cannot be taken by a wildcard bind, and the other way round.
+    """
     s = socket.socket()
     try:
-        s.bind(("127.0.0.1", 0))
+        s.bind((host, 0))
         return s.getsockname()[1]
     finally:
         s.close()
@@ -113,7 +121,7 @@ def run(tmp, host, probe_host=None):
     ws = os.path.join(tmp, "ws_" + tag)
     os.makedirs(home, exist_ok=True)
     os.makedirs(ws, exist_ok=True)
-    port = free_port()
+    port = free_port(host)
     proc = subprocess.Popen(
         [EXE, "--host", host, "--port", str(port), "--tea-home", home, "--workspace", ws,
          "--log-level", "error", "--console-level", "error"],

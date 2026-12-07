@@ -14,7 +14,10 @@
 #     which is otherwise a per-command chore;
 #   * the summary at the end says what passed, so nobody has to scroll.
 #
-# Exit code 0 when everything passed, 1 otherwise.
+# Exit code 0 when everything passed, 1 otherwise.  A test that does not
+# apply to this machine (a Windows program, a display nobody has) says so
+# and leaves with 77 - the automake convention for "skipped".  The summary
+# counts those apart from the passes and apart from the failures.
 
 [CmdletBinding()]
 param(
@@ -40,13 +43,19 @@ if (-not $Exe -or -not (Test-Path (Join-Path $root $Exe))) {
     Write-Host "no binary found; build first (scripts\build-mingw.bat)" -ForegroundColor Red
     exit 2
 }
-$Exe = (Resolve-Path (Join-Path $root $Exe)).Path
+# ProviderPath, not Path: on a UNC path .Path carries the
+# 'Microsoft.PowerShell.Core\FileSystem::' prefix, and the tests that
+# read the path back (find_build and friends) would not recognise it.
+$Exe = (Resolve-Path (Join-Path $root $Exe)).ProviderPath
 Write-Host "binary: $Exe" -ForegroundColor Cyan
 
 # ---- the environment the tests need -----------------------------------------
-# The toolchains write their temporary files through TEMP/TMP, and a locked-down
-# %TEMP% makes gcc fail with "Cannot create temporary file ... Permission denied".
-$tmp = Join-Path $root '.tmp'
+# The tests write their temporary files through TEMP/TMP, and some of them
+# keep a SQLite database there - which needs a filesystem with real locking.
+# A network share (or a repository on one) cannot: the broker then fails
+# with 'database is locked'.  So the temp directory is local to the machine.
+$tmp = Join-Path $env:LOCALAPPDATA 'tea-suite-tmp'
+if (-not $env:LOCALAPPDATA) { $tmp = Join-Path $env:TEMP 'tea-suite-tmp' }
 if (-not (Test-Path $tmp)) { New-Item -ItemType Directory -Force -Path $tmp | Out-Null }
 $env:TEMP = $tmp
 $env:TMP = $tmp
@@ -68,19 +77,31 @@ function Run-Step([string]$name, [scriptblock]$action) {
     Write-Host ""
     Write-Host "== $name ==" -ForegroundColor Cyan
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    # $LASTEXITCODE holds the exit code of the last *native* command, so
+    # a step that is not one (a .ps1 script) would inherit it - a skipped
+    # test would then make the next step look skipped too.  Reset it.
+    $global:LASTEXITCODE = 0
     $out = & $action 2>&1 | Out-String
+    $code = $LASTEXITCODE
     $sw.Stop()
     $bad = @($out -split "`n" | Where-Object { $_ -match '^\s*FAIL\b' -or $_ -match 'CHECKS FAILED' })
     $passed = [regex]::Match($out, '(\d+)/(\d+) checks passed')
     $summary = if ($passed.Success) { "$($passed.Groups[1].Value)/$($passed.Groups[2].Value) checks" }
                elseif ($out -match 'ALL PASS') { 'all passed' }
                else { '' }
+    # 77 is the skip code: the test does not apply to this machine.  That is
+    # neither a pass nor a failure, and the summary says so.
+    if ($code -eq 77) {
+        $script:results += [pscustomobject]@{ name = $name; ok = $true; skipped = $true; note = 'skipped'; seconds = [int]$sw.Elapsed.TotalSeconds }
+        Write-Host "  skipped ($([int]$sw.Elapsed.TotalSeconds)s) $name" -ForegroundColor Yellow
+        return
+    }
     if ($bad.Count -gt 0) {
-        $script:results += [pscustomobject]@{ name = $name; ok = $false; note = $summary; seconds = [int]$sw.Elapsed.TotalSeconds }
+        $script:results += [pscustomobject]@{ name = $name; ok = $false; skipped = $false; note = $summary; seconds = [int]$sw.Elapsed.TotalSeconds }
         Write-Host "  FAILED ($([int]$sw.Elapsed.TotalSeconds)s) $summary" -ForegroundColor Red
         $bad | Select-Object -First 8 | ForEach-Object { Write-Host "    $($_.Trim())" -ForegroundColor Red }
     } else {
-        $script:results += [pscustomobject]@{ name = $name; ok = $true; note = $summary; seconds = [int]$sw.Elapsed.TotalSeconds }
+        $script:results += [pscustomobject]@{ name = $name; ok = $true; skipped = $false; note = $summary; seconds = [int]$sw.Elapsed.TotalSeconds }
         Write-Host "  ok ($([int]$sw.Elapsed.TotalSeconds)s) $summary" -ForegroundColor Green
     }
 }
@@ -90,31 +111,22 @@ Run-Step 'end-to-end (tests/e2e.ps1)' {
     & pwsh -NoProfile -File (Join-Path $root 'tests\e2e.ps1') -Exe $Exe
 }
 
+# The same globs the Linux runner walks (scripts/test-all.sh): every
+# smoke_*.py, every smoke_*.mjs and every browser test.  A hand-written
+# list goes stale - it did, and it named a test that no longer exists.
 if (-not $SkipPython) {
-    $smokes = @('smoke_config_quickstart.py', 'smoke_concurrency.py', 'smoke_task_runner.py',
-                 'smoke_artifacts.py', 'smoke_task_server.py', 'smoke_appstub_version.py',
-                 'smoke_agent_doc.py', 'smoke_prompt_queue.py', 'smoke_system_prompt.py',
-                 'smoke_todo.py', 'smoke_tool_images.py', 'smoke_usage_cache.py',
-                 'smoke_provider_usage.py', 'smoke_console_level.py', 'smoke_vision.py',
-                 'smoke_web_tools.py', 'smoke_run_archive.py', 'smoke_multi_session.py',
-                 'smoke_export_html.py', 'smoke_destroy.py', 'smoke_merge_work_area.py',
-                 'smoke_workspace_writable.py', 'smoke_workspace_add_warning.py')
-    foreach ($s in $smokes) {
-        if ($Only -and $s -notlike "*$Only*") { continue }
-        Run-Step $s { & python (Join-Path $root "tests\$s") $Exe }
+    foreach ($s in (Get-ChildItem (Join-Path $root 'tests') -Filter 'smoke_*.py' | Sort-Object Name)) {
+        if ($Only -and $s.Name -notlike "*$Only*") { continue }
+        Run-Step $s.Name { & python $s.FullName $Exe }
+    }
+    # The node-only tests: the VT engine of the web terminal, the turn that
+    # outlives the connection.  No browser, no account.
+    foreach ($m in (Get-ChildItem (Join-Path $root 'tests') -Filter 'smoke_*.mjs' | Sort-Object Name)) {
+        if ($Only -and $m.Name -notlike "*$Only*") { continue }
+        Run-Step $m.Name { & node $m.FullName $Exe }
     }
 }
 
-# The VT engine of the web terminal: node only, no browser and no server.
-Run-Step 'smoke_term_vt.mjs' {
-    & node (Join-Path $root 'tests\smoke_term_vt.mjs')
-}
-
-# The desktop tunnel (--role desktop / --role control): needs the tunnel
-# binaries, and skips itself when they are not built.
-Run-Step 'smoke_tunnel_desktop.py' {
-    & python (Join-Path $root 'tests\smoke_tunnel_desktop.py') $Exe
-}
 Run-Step 'windows autostart (tests/autostart.ps1)' {
     & pwsh -NoProfile -File (Join-Path $root 'tests\autostart.ps1') -Exe $Exe
 }
@@ -124,21 +136,9 @@ Run-Step 'relink while running (tests/relink-while-running.ps1)' {
 
 if (-not $SkipUi) {
     if ($hasChrome) {
-        $ui = @('ui_setup_quickstart.mjs', 'ui_setup_flow.mjs', 'ui_system_prompt.mjs',
-                 'ui_provider_reset.mjs', 'ui_workspace_access.mjs', 'ui_metrics_layout.mjs',
-                 'ui_tab_blink.mjs',
-                 'ui_sidebar.mjs', 'ui_status.mjs', 'ui_todo.mjs', 'ui_queue.mjs',
-                 'ui_task_form.mjs',
-                 'ui_turn_index.mjs', 'ui_stream_guard.mjs', 'ui_stream_resume.mjs',
-                 'ui_second_client.mjs', 'ui_two_clients.mjs', 'ui_workspace_add.mjs',
-                 'ui_workspace_delete.mjs',
-                 'ui_agent_doc.mjs', 'ui_tool_images.mjs', 'ui_artifacts.mjs',
-                 'ui_crumbs.mjs', 'ui_destroy.mjs', 'ui_files_download.mjs',
-                 'ui_restart_reconnect.mjs',
-                 'ui_session_export.mjs')
-        foreach ($u in $ui) {
-            if ($Only -and $u -notlike "*$Only*") { continue }
-            Run-Step $u { & node (Join-Path $root "tests\$u") $Exe }
+        foreach ($u in (Get-ChildItem (Join-Path $root 'tests') -Filter 'ui_*.mjs' | Sort-Object Name)) {
+            if ($Only -and $u.Name -notlike "*$Only*") { continue }
+            Run-Step $u.Name { & node $u.FullName $Exe }
         }
     } else {
         Write-Host ""
@@ -149,10 +149,15 @@ if (-not $SkipUi) {
 # ---- summary -----------------------------------------------------------------
 Write-Host ""
 $failed = @($results | Where-Object { -not $_.ok })
+$skipped = @($results | Where-Object { $_.skipped })
 $color = if ($failed.Count -eq 0) { 'Green' } else { 'Red' }
-Write-Host ("{0}/{1} steps passed" -f ($results.Count - $failed.Count), $results.Count) -ForegroundColor $color
+Write-Host ("{0}/{1} steps passed" -f ($results.Count - $failed.Count - $skipped.Count), $results.Count) -ForegroundColor $color
+if ($skipped.Count -gt 0) {
+    Write-Host ("{0} skipped (not applicable to this machine)" -f $skipped.Count) -ForegroundColor Yellow
+}
 $results | ForEach-Object {
-    Write-Host ("  {0,-5} {1,-46} {2,4}s {3}" -f $(if ($_.ok) { 'ok' } else { 'FAIL' }), $_.name, $_.seconds, $_.note)
+    $mark = if ($_.skipped) { 'skip' } elseif ($_.ok) { 'ok' } else { 'FAIL' }
+    Write-Host ("  {0,-5} {1,-46} {2,4}s {3}" -f $mark, $_.name, $_.seconds, $_.note)
 }
 if ($failed.Count -gt 0) { exit 1 }
 exit 0

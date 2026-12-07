@@ -32,6 +32,11 @@ import urllib.request
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
+
+# The shared platform gate: what this platform is, and how a test that
+# does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
 from mqtt_cli import MqttClient, MqttError  # noqa: E402  (the CLI's own client)
 
 results = []
@@ -192,8 +197,7 @@ def main():
     agent = find_binary(build, "tea_agent")
     broker = find_binary(build, "a2_broker")
     if not agent or not broker:
-        print("skip  (no tea_agent / a2_broker in %s)" % build)
-        return 0
+        skip("no tea_agent / a2_broker in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-mqtt-multi-")
     home = os.path.join(work, "home")

@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
+import { skipAll } from './platform_gate.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -61,8 +62,7 @@ const waitFor = async (fn, timeout = 25000, step = 250) => {
 };
 
 if (!fs.existsSync(BROKER) || !fs.existsSync(SIDECAR)) {
-  console.log('skip  (no a2_broker / a2_tunnel in ' + BUILD + ')');
-  process.exit(0);
+  skipAll('no a2_broker / a2_tunnel in ' + BUILD);
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tea_tunneldesk_'));
@@ -128,8 +128,7 @@ try {
   text = await waitForLog(desktop.log,
     'the desktop is listening|there is no desktop on this platform', 30000);
   if (/there is no desktop on this platform/.test(text)) {
-    console.log('skip  (no desktop on this platform)');
-    process.exit(0);
+    skipAll('no desktop on this platform');
   }
   check('the desktop side starts', /the desktop is listening/.test(text), text.slice(-300));
   const session = (text.match(/a2_tunnel --role control --session ([0-9a-f]+)/) || [])[1];

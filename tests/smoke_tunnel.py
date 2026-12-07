@@ -31,6 +31,12 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The shared platform gate: what this platform is, and how a test that does
+# not apply to this machine says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
+
 FAKE_A2 = """
 import http.server, socketserver, sys
 port = int(sys.argv[1])
@@ -125,8 +131,7 @@ def main():
     broker = find_binary(build, "a2_broker")
     sidecar = find_binary(build, "a2_tunnel")
     if not broker or not sidecar:
-        print("skip  (no a2_broker / a2_tunnel in %s)" % build)
-        return 0
+        skip("no a2_broker / a2_tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-")
     home = os.path.join(work, "home")

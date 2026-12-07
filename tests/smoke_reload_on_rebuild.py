@@ -24,6 +24,11 @@ import sys
 import tempfile
 import time
 
+# The shared platform gate: what this platform is, and how a test that does
+# not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import IS_WINDOWS, skip  # noqa: E402
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent.exe")
 
@@ -80,19 +85,38 @@ def port_holder_pid(home):
 
 
 def alive(pid):
+    """Does this pid name a running process?
+
+    Windows needs the Win32 call: os.kill(pid, 0) is not a probe there, it
+    terminates the process - so the check would kill the very instance it
+    is asked about (and raise SystemError besides).
+    """
     if pid <= 0:
         return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return kernel32.GetLastError() == 5  # access denied: it exists
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) \
+                and code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
     try:
-        os.kill(pid, 0)
+        os.kill(int(pid), 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def main():
-    if os.name != "nt":
-        print("SKIP: the reload-on-rebuild handover is Windows only")
-        return 0
+    if not IS_WINDOWS:
+        skip("the reload-on-rebuild handover is Windows only")
     if not os.path.isfile(EXE):
         print("no agent binary: %s" % EXE)
         return 2

@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
+import { skipAll } from './platform_gate.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -61,8 +62,7 @@ const waitFor = async (fn, timeout = 25000, step = 250) => {
 };
 
 if (!fs.existsSync(BROKER) || !fs.existsSync(SIDECAR)) {
-  console.log('skip  (no a2_broker / a2_tunnel in ' + BUILD + ')');
-  process.exit(0);
+  skipAll('no a2_broker / a2_tunnel in ' + BUILD);
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tea_tunnelterm_'));

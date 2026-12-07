@@ -34,6 +34,11 @@ import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
+
+# The shared platform gate: what this platform is, and how a test that
+# does not apply here says so instead of failing.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_gate import skip  # noqa: E402
 from mqtt_cli import MqttClient  # noqa: E402  (the CLI's own client)
 
 results = []
@@ -114,8 +119,7 @@ def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
     if not broker:
-        print("skip  (no a2_broker in %s)" % build)
-        return 0
+        skip("no a2_broker in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-broker-handshake-")
     home = os.path.join(work, "home")

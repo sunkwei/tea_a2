@@ -10,7 +10,7 @@
 //   node tests/ui_workspace_add.mjs [path-to-tea_agent-binary]
 //
 // Requires google-chrome (or CHROME_BIN) and node >= 18.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
+import { allowWrites, denyWrites } from './platform_gate.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -270,30 +271,35 @@ try {
   // request.
   const locked = path.join(tmp, 'locked');
   fs.mkdirSync(locked, { recursive: true });
-  const account = process.env.USERDOMAIN + '\\' + process.env.USERNAME;
-  const icacls = (dir, args) => {
-    try { execFileSync('icacls', [dir].concat(args), { stdio: 'ignore' }); } catch {}
-  };
-  icacls(locked, ['/deny', account + ':(OI)(CI)(W)']);
-  const ro = await postJson(agentPort, '/api/workspaces', { path: locked, name: 'locked' });
-  const roBody = JSON.parse(ro.body || '{}');
-  check('a read-only workspace is added', ro.status === 200, 'HTTP ' + ro.status);
-  check('the response says it is not writable', roBody.writable === false, ro.body.slice(0, 200));
-  check('the response explains why', !!roBody.write_error, ro.body.slice(0, 200));
-  check('the response warns about it',
-    !!(roBody.warning && roBody.warning.indexOf('cannot be written to') >= 0), roBody.warning);
+  // The workspace must be unwritable for this account: a deny ACE on
+  // Windows, the permission bits on POSIX.  If the platform will not do it
+  // (root ignores the permission bits), the checks below cannot mean
+  // anything - say so instead of failing them.
+  const canDeny = denyWrites(locked);
+  if (!canDeny) console.log('skip  (this account cannot be denied the write (root?))');
+  if (canDeny) {
+    const ro = await postJson(agentPort, '/api/workspaces', { path: locked, name: 'locked' });
+    const roBody = JSON.parse(ro.body || '{}');
+    check('a read-only workspace is added', ro.status === 200, 'HTTP ' + ro.status);
+    check('the response says it is not writable', roBody.writable === false, ro.body.slice(0, 200));
+    check('the response explains why', !!roBody.write_error, ro.body.slice(0, 200));
+    check('the response warns about it',
+      !!(roBody.warning && roBody.warning.indexOf('cannot be written to') >= 0), roBody.warning);
+  }
   // Reload, so the menu is drawn from the fresh list.
   await send('Page.navigate', { url: `http://127.0.0.1:${agentPort}/` });
   await sleep(1600);
-  const roMenu = await evalJs(`(function(){
-    document.getElementById('ws-chip').click();
-    var d = document.getElementById('ws-dropdown');
-    return Array.from(d.children).map(function (c) { return c.textContent.trim(); });
-  })()`);
-  check('the menu marks the read-only workspace',
-    (roMenu || []).some((t) => t.indexOf('只读') >= 0), (roMenu || []).join(' | '));
-  await evalJs(`document.getElementById('ws-chip').click(); true`);
-  icacls(locked, ['/remove:d', account]);   // take the deny away again
+  if (canDeny) {
+    const roMenu = await evalJs(`(function(){
+      document.getElementById('ws-chip').click();
+      var d = document.getElementById('ws-dropdown');
+      return Array.from(d.children).map(function (c) { return c.textContent.trim(); });
+    })()`);
+    check('the menu marks the read-only workspace',
+      (roMenu || []).some((t) => t.indexOf('只读') >= 0), (roMenu || []).join(' | '));
+    await evalJs(`document.getElementById('ws-chip').click(); true`);
+  }
+  allowWrites(locked);   // take the deny away again
 } catch (e) {
   console.error('harness error:', e.message);
   results.push({ name: 'harness', ok: false });
