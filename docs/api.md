@@ -728,6 +728,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `error` | `message` / `detail`，外加 `request`（被拒请求的规模：`messages` / `tool_calls` / `bytes`，修过结构时还有 `repaired`） |
 | `ping` | 空闲心跳（15s），用于判断链路存活 |
 | `resync` | 回放缓冲溢出：重新拉一次 `/api/sessions/{sid}`，再从 `oldest_seq` 接着收 |
+| `subagent` | 这一轮把任务拆给了子 agent（`toolkit_subagent`）：`phase` 说明走到哪一步了——`plan`（拆好了：`tasks[]` 带 `index`/`title`/`mode`/`prompt`，另有 `pool` 与 `goal`）、`start`（一个子任务开跑：`index`/`title`/`mode`/`session_id`）、`tool`（子任务里的一次工具调用：`index`/`name`/`ok`/`elapsed_ms`）、`result`（一个子任务结束：`index`/`ok`/`cancelled`/`elapsed_ms`/`chars`/`artifacts[]`）、`done`（全结束：`ok_count`/`total`/`failed`/`elapsed_ms`）。**子任务的正文流不转发**（几个子 agent 的 token 灌进同一个气泡没法读），要看正文去它自己的会话。这些事件**不会**把父轮次判成结束：父轮次还是看 `done` |
 
 每帧都带一个从 1 递增的 `seq`（`ping` 除外），断线重连靠它对齐。
 
@@ -1085,6 +1086,47 @@ firefox，可停止此页面」。内置 UI 现在按三条规则做：
 同一段 320 条 delta 的流（`tests/ui_render_perf.mjs`）：整块重建从 **324 次降到 4 次**，
 样式与布局时间从 ~420ms 降到 ~170ms。
 
+### 子 agent：一轮里并行干几件事（`toolkit_subagent`）
+
+模型手里有整段对话，「这个任务该不该拆」它自己最清楚。所以**不是内核偷偷把简单任务摊成
+四个**，而是模型自己决定调不调 `toolkit_subagent`：
+
+```jsonc
+{"goal": "整个任务，一两句话",              // 必填
+ "tasks": [                                 // 可选：模型已经想好的「闭包」子任务
+   {"title": "查清楚 X 在哪儿实现", "prompt": "……", "mode": "ro"},
+   {"title": "改掉 Y", "prompt": "……", "mode": "rw"}]}
+```
+
+规矩四条：
+
+1. **闭包**：每个子任务的 prompt 写清楚做什么、在哪儿做、做成什么样。子 agent **看不到**
+   这段对话，所以它得能独立做完。
+2. **`mode`**：`ro` = 只读（可以跟别的只读任务并排跑）；`rw` = 会写文件或跑会改东西的命令
+   （**独占**跑：它跑的时候没有别的子任务在跑，它在跑的时候也不许别人起）。拿不准就标
+   `rw`——只读的任务标成 `rw` 只是多占一个位置，会写的任务标成 `ro` 就写不了。
+3. **不给 `tasks` 就拆一次**：内核自己调一次模型把任务拆开。模型判断「这其实是一件事」时
+   会交回「你自己做」，父模型就照常自己干。
+4. **子 agent 不能再套娃**：子轮次看不到 `toolkit_subagent` 这个工具，工具本身也拒。
+
+子 agent **继承父轮次的 provider 与 model**（本版不支持给子任务换模型），用**自己的会话**
+（`subagent: <title>`，事后能翻）与自己的轨迹文件。父模型最后拿到的是一份排好序的清单
+（每份结果标了来自哪个子任务、成功的还是失败的），**汇总由父模型做**——它手里有用户原话和
+前面所有上下文，再单独发一次汇总请求只会更贵。
+
+池的大小与上限按工作区覆盖：
+
+```yaml
+settings:
+  subagent_pool_size: 4              # 池子里最多几个子 agent 同时跑；0 = 不提供这个工具
+  subagent_max_tasks: 6              # 一次最多拆几步
+  subagent_task_max_iterations: 60   # 一个子任务最多几次模型调用（0 = 用机器的 ceilings）
+  subagent_max_result_chars: 8000    # 交给父模型时单个结果截到多少字符
+```
+
+子任务花掉的 token **算父轮次的**（`done` 事件带 `subagent_tokens`）——一轮通过池子买来的
+一百次模型调用不能看起来像没花钱。过程走 SSE 的 `subagent` 事件（见上面的事件表）。
+
 ### 轨迹：每一轮「实际做了什么」的审计记录
 
 会话记录（`/api/sessions/{sid}`）回答「说了什么」，轨迹回答「做了什么」：每一次模型
@@ -1156,6 +1198,14 @@ trajectory: pruned 1 turn(s) from s_9f8e7d.jsonl (kept 1 turn(s), 629 bytes; lim
 上面那几个上限只管**一个文件**。整个工作区的历史（会话记录 + 轨迹）是唯一只增不减的
 东西：会话记录其实比轨迹还大（一场长对话动辄几 MB），而它**本来一个上限都没有**。
 所以另有一套「按整个 run_dir 算」的留存设置，写在同一份 `settings.yaml` 里：
+
+```yaml
+settings:
+  subagent_pool_size: 4              # 池子里最多几个子 agent 同时跑；0 = 不提供这个工具
+  subagent_max_tasks: 6              # 一次最多拆几步
+  subagent_task_max_iterations: 60   # 一个子任务最多几次模型调用（0 = 用机器的 ceilings）
+  subagent_max_result_chars: 8000    # 交给父模型时单个结果截到多少字符
+```
 
 ```yaml
 settings:

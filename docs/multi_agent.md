@@ -331,3 +331,132 @@ ro；rw 只有在**没有任何子任务在跑**时才起，且一次只起一�
 
 > 网页上的轨迹仍然是**按会话**的（`web/app.js` 的轨迹面板）：子 agent 的过程在这个面板里看，
 > 不是在它的轨迹里。
+
+## 十二、机制层：内核自带的 subagent 池（本分支 `feat/subagent-mechanism`）
+
+前面十一节说的都是**策略层**的做法：扩展层/队列在 a2 外面把一个大任务拆开、分别调
+`POST /api/chat`、再调一次模型汇总。这一节是同一件事**下沉到内核**：不装扩展、不排队，
+一轮对话里就能用。
+
+### 12.1 形状
+
+内核新增一个工具 `toolkit_subagent`：
+
+```jsonc
+{"goal": "整个任务，一两句话",            // 必填
+ "tasks": [                              // 可选：模型已经想好的「闭包」子任务
+   {"title": "查清楚 X 在哪儿实现", "prompt": "……", "mode": "ro"},
+   {"title": "改掉 Y", "prompt": "……", "mode": "rw"}]}
+```
+
+**为什么是工具而不是自动拦一刀**：调用它的模型手里有完整的对话上下文，判断「这个任务该不该
+拆」是它最擅长的；内核不猜。所以「评估复杂度」发生在模型决定调不调这个工具上，而不是内核偷
+偷把一个简单任务摊成四个。
+
+`tasks` 不传时内核自己拆一次（见 12.2），这样「把这件事办完」也能直接扔进来。
+
+### 12.2 分解（`tasks` 未给时）
+
+一次 `llm_chat`，system 用与 `sched/planning.py` 同一套口径（**闭包**：每个子任务能独立做完，
+prompt 写清楚做什么/在哪儿做/做成什么样，不依赖对话上下文；`mode` 只读 `ro` / 会写 `rw`，
+没把握标 `rw`；不超过 `subagent_max_tasks` 个），输出 `{"title","steps":[{"title","prompt","mode"}]}`。
+模型判断**不值得拆**时返回空 `steps`，工具直接把「这是一件事，你自己做」交回去，父模型照常自己干。
+
+> 词是英文的（运行期输出用英文），语义与队列那版一致，但**不共用代码**：一个是 C++，一个是
+> Python，共用的只有规则本身。队列的回归（`tests/smoke_plan_parallel.py`）不受影响。
+
+### 12.3 投递与并行
+
+- 池大小 `subagent_pool_size`（默认 **4**，0 = 关掉这个工具）；一次调用起 `min(N, 任务数)` 个
+  工作线程，谁空谁拿下一个任务。
+- **并发规则与队列一致**（R2）：`ro` 与 `ro` 可以同时跑；`rw` 独占——它跑的时候没有别的子任务
+  在跑，它在跑的时候也不许别人起。理由是同一个：工作区是一份，两个会写的任务同时改一个文件，
+  谁赢取决于时序。
+- 每个子任务 = **一次真正的轮次**（`Agent::run_turn`，与父轮次同一个入口）：
+  - 自己的 `Session`（`create_session`，标题 `subagent: <title>`），所以它有独立的轨迹文件、
+    独立的产物清单，事后能翻；会话带 `subagent_parent`（父会话 id），**子会话不进「别的会话的
+    近期对话」块**（`recent_conversation` 跳过它）——子任务是干活，不是人话会话，把它引用回父
+    轮次等于把父自己刚写的闭包提示词又抄了一遍喂回去；反过来，子轮次的提示词尾部也排除父会话，
+    闭包才是闭包；
+  - 自己的 `Workspace`（父对象的拷贝，`allowed_roots` 各算各的，不会互相踩）；
+  - **继承**父轮次的 provider/model（本版不支持给子任务换模型）、`allow_paths`、exec 围栏、
+    `a2_chain`、父轮次的 persona（前面再加一段「你是 N 个子 agent 之一，只做自己这部分，
+    做完就收」）；
+  - **不继承**父会话的对话内容：子任务的 prompt 必须是闭包，这是规则不是建议；
+  - **拿不到** `toolkit_subagent` 本身（否则一个子任务能无限套娃）。
+- 预算：每个子任务 `subagent_task_max_iterations`（默认 60）次迭代，墙钟取**父轮次剩余的
+  时间盒**（父轮次到点，子任务跟着停）；父轮次被取消（`cancel`）时子任务立刻停。
+- `ro` 子任务跑在**只读角色**下：`read_only = true`（文件工具的写/删/移被工具层拒绝）+ 显式
+  工具清单（不含 `toolkit_exec`、`toolkit_memory`、`toolkit_agent_doc`——命令能写任何东西，
+  那两个会改共享状态）。`rw` 子任务继承父轮次的角色（可能更严，永远不会更松）。
+
+### 12.4 收集与合并
+
+子任务结束后，内核按**提交顺序**把它们的结果拼成一份清单交给父模型：
+
+```text
+subagent pool: 4 tasks, 4 done (3 ok, 1 failed), 42.1s
+
+## [1] 查清楚 X 在哪儿实现 (ro) — ok, 12.3s
+<子任务的结论，按 subagent_max_result_chars 截断>
+
+## [2] 改掉 Y (rw) — FAILED: <错误>
+...
+```
+
+**汇总由父模型做，内核不再调一次模型**：这里与队列那版（`AGGREGATE_SYSTEM`）不同，原因是
+父模型就在这一轮里，它手里有用户原话和前面所有上下文——再发一次汇总请求只会更贵、更容易
+丢细节。内核负责的是「收集」，把四份结果排好、标清成败和来源。
+
+**生成物**：子任务写出来的文件登记进**父会话**的产物清单（`record_artifact`，工具名记
+`toolkit_subagent`），所以界面上的「本轮产出」是父轮次的，点开就是四个子任务做的东西；
+被 `artifact_is_build_noise` / `.tea_agent_run/` 过滤掉的照旧不出现。
+
+### 12.5 事件（子 agent 过程可见）
+
+子轮次自己的事件（`tool_call`/`tool_result`/`content_delta`/`done`……）**绝不能原样冒泡**：
+服务端的 `ChatTurn::observe_event` 把 `done`/`error`/`stopped`/`budget` 当作**父轮次**的终态，
+一个子任务跑完就会把父轮次判成结束。所以全部改名：
+
+| 事件 | 字段 | 何时 |
+| --- | --- | --- |
+| `subagent` phase=`plan` | `tasks:[{index,title,mode,prompt}]`、`pool` | 任务定了（拆完或收到） |
+| `subagent` phase=`start` | `index`、`title`、`mode`、`session_id` | 子轮次开跑 |
+| `subagent` phase=`tool` | `index`、`name`、`ok`、`elapsed_ms` | 子任务的一次工具调用结束 |
+| `subagent` phase=`result` | `index`、`ok`、`cancelled`、`elapsed_ms`、`chars`、`artifacts` | 子轮次结束 |
+| `subagent` phase=`done` | `ok`、`total`、`ok_count`、`failed`、`elapsed_ms` | 全部结束 |
+
+网页上是一块「子 agent」面板（标题 + `ro`/`rw` + 状态点 + 秒数），跟着 SSE 走，与 todo 面板
+同一套写法：一句话一条，不打断正在生成的回答。**不转发子任务的正文流**（四个子 agent 的 token
+同时往一个气泡里灌没法读）；要读正文去它自己的会话。
+
+### 12.6 配置
+
+```yaml
+subagent_pool_size: 4              # 池子里最多几个子 agent 同时跑；0 = 不提供这个工具
+subagent_max_tasks: 6              # 一次最多拆几步（与 sched/planning.py 的 MAX_STEPS 同义）
+subagent_task_max_iterations: 60   # 一个子任务最多几次模型调用（0 = 用机器的 ceilings）
+subagent_max_result_chars: 8000    # 交给父模型时单个结果截到多少字符
+```
+
+都在 `settings.yaml`，工作区可以按工作区覆盖（与其它设置同一套分层）。默认值下**这个工具是开着的**；
+不想要就 `subagent_pool_size: 0`，工具不再出现在模型看到的清单里。
+
+### 12.7 与队列版的边界
+
+| | 机制层（本节） | 策略层（第十节） |
+| --- | --- | --- |
+| 谁拆 | 调用工具的模型；或内核拆一次 | 扩展/队列拆一次 |
+| 跑在哪 | 父轮次内部（同一个进程、同一个请求） | 各自的 `POST /api/chat`，各自的轮次 |
+| 汇总 | 父模型（它就在这一轮里） | 再调一次模型 |
+| 看得见吗 | SSE 的 `subagent` 事件 + 各自的会话 | 「并行中的轮次」面板 + 各自的会话 |
+| 适合 | 一轮对话里就该办完的复杂任务 | 跑几十分钟、要跨请求/跨机器的大活 |
+
+两者**不互斥**：队列可以把一个子任务交给一个开着 subagent 的 agent 去跑。
+
+### 12.8 回归
+
+`tests/smoke_subagent.py`：假 provider 用**闸门**证明并行（两个子任务的请求必须同时在飞，
+否则 5 秒超时失败），并钉住——`ro` 子任务拿不到 `toolkit_exec`、内核拆分（`tasks` 未给）走
+一次规划调用、子任务会话真的落了盘、产物并进父会话、SSE 里有 `subagent` 事件而**没有**把父
+轮次提前判成结束、`subagent_pool_size: 1` 时两个任务串行、`0` 时工具不出现。
