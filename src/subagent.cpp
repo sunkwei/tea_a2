@@ -541,23 +541,68 @@ ToolResult tool_subagent(const nlohmann::json& arguments, const ToolContext& ctx
         "\n\nAnswer with your result only: no preamble, no summary of what you were asked, and no "
         "questions. If you could not finish, say what is missing.";
 
+    // The child's own id: every event it produces carries it, so the browser
+    // can tell which subtask a line belongs to (and can open that subtask's
+    // own session afterwards).
+    const std::string child_session_id = child_session.info.id;
+
     // The child's own events must not reach the parent's stream under their
     // own names: "done" would end the parent's turn (the server reads it as
-    // the turn's own ending). Only the tool activity is forwarded, renamed.
-    EventEmitter child_emit = [ctx, index](const nlohmann::json& event) {
+    // the turn's own ending). Everything the child says is forwarded, but
+    // **renamed and wrapped**: the parent sees `type=subagent` events that
+    // carry the child's index, so its own bubble is never mixed up with the
+    // child's words, and a child's "done" never ends the parent's turn.
+    EventEmitter child_emit = [ctx, index, child_session_id](const nlohmann::json& event) {
       if (!ctx.emit) return;
       const std::string type = event.value("type", std::string());
-      if (type != "tool_call" && type != "tool_start" && type != "tool_result") return;
       nlohmann::json out = nlohmann::json::object();
       out["type"] = "subagent";
-      out["phase"] = "tool";
       out["index"] = index;
-      out["name"] = event.value("name", std::string());
-      if (type == "tool_result") {
-        out["ok"] = event.value("ok", false);
-        out["elapsed_ms"] = event.value("elapsed_ms", static_cast<long long>(0));
+      out["session_id"] = child_session_id;
+      if (type == "content_delta" || type == "reasoning_delta") {
+        // The child's own words: the drawer in the Web UI shows them live.
+        out["phase"] = "delta";
+        out["kind"] = (type == "reasoning_delta") ? "reasoning" : "content";
+        out["text"] = event.value("text", std::string());
+        (*ctx.emit)(out);
+        return;
       }
-      (*ctx.emit)(out);
+      if (type == "tool_call" || type == "tool_start" || type == "tool_result") {
+        out["phase"] = "tool";
+        // Which step of the call this is: the browser draws a line per call
+        // and marks it done when the result comes back.
+        out["stage"] =
+            (type == "tool_call") ? "call" : (type == "tool_start" ? "start" : "result");
+        out["name"] = event.value("name", std::string());
+        out["id"] = event.value("id", std::string());
+        if (type == "tool_call") {
+          // The arguments, cut short: the drawer says what the child asked
+          // for, not the whole (possibly huge) payload.
+          const nlohmann::json args = event.value("arguments", nlohmann::json::object());
+          out["args"] = truncate_utf8(args.dump(), 300);
+        }
+        if (type == "tool_result") {
+          out["ok"] = event.value("ok", false);
+          out["elapsed_ms"] = event.value("elapsed_ms", static_cast<long long>(0));
+        }
+        (*ctx.emit)(out);
+        return;
+      }
+      if (type == "done" || type == "stopped") {
+        // The child's own ending. Renamed: under its own name it would look
+        // like the parent's turn had ended.
+        out["phase"] = "final";
+        out["cancelled"] = (type == "stopped");
+        out["content"] = event.value("content", std::string());
+        (*ctx.emit)(out);
+        return;
+      }
+      if (type == "error") {
+        out["phase"] = "error";
+        out["message"] = event.value("message", std::string());
+        (*ctx.emit)(out);
+        return;
+      }
     };
 
     TurnResult child_result;

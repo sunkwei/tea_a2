@@ -13,6 +13,11 @@ model owns the decision to use it. What this pins:
   * a writing subtask may run beside the others, but only one writing subtask
     runs at a time (`rw` is exclusive);
   * the subtask's own session really lands on disk (its transcript is there);
+  * the subtask's **own words** (content / thinking / tool calls) reach the
+    parent's event stream, wrapped as `type=subagent` and tagged with the
+    subtask's index - so the Web UI can show a subtask's live session;
+  * those forwarded events never end the parent's turn: the child's `done`
+    arrives renamed (`phase=final`), not as a `done` of its own;
   * the files a subtask produced are merged into the **parent** session;
   * the parent's answer is asked for **after** the pool is done, and the
     subtask events never end the parent's turn (no `done`/`error`/`stopped`
@@ -534,6 +539,35 @@ providers:
         check("the parent's budget counts the pool's tokens",
               used.get("total_tokens", 0) >= (dones[0].get("subagent_tokens") or 0),
               (used.get("total_tokens"), dones[0].get("subagent_tokens") if dones else None))
+
+        # the subtask's own words reach the parent's stream, wrapped and
+        # tagged with the subtask's index
+        deltas = subagent_events(events, "delta")
+        check("the subtasks' own words were forwarded",
+              len(deltas) > 0, len(deltas))
+        check("every forwarded word carries its subtask's index",
+              all(isinstance(e.get("index"), int) for e in deltas),
+              [e.get("index") for e in deltas])
+        check("every forwarded word carries the subtask's session id",
+              all(e.get("session_id") for e in deltas),
+              [e.get("session_id") for e in deltas])
+        check("the forwarded words say what the subtasks answered",
+              any("CHILD-RESULT-T1" in (e.get("text") or "") for e in deltas),
+              [e.get("text") for e in deltas][:6])
+        finals = subagent_events(events, "final")
+        check("the subtasks' own ending arrived renamed (phase=final)",
+              len(finals) == 2, len(finals))
+        check("the subtasks' ending did not end the parent's turn",
+              len([e for e in events if e.get("type") == "done"]) == 1,
+              [e.get("type") for e in events])
+        tool_evs = subagent_events(events, "tool")
+        check("the subtasks' tool calls were forwarded with their stage",
+              any(e.get("stage") == "call" for e in tool_evs) and
+              any(e.get("stage") == "result" for e in tool_evs),
+              [(e.get("stage"), e.get("name")) for e in tool_evs][:6])
+        check("the forwarded tool calls name the tool",
+              all(e.get("name") for e in tool_evs),
+              [(e.get("stage"), e.get("name")) for e in tool_evs][:6])
 
         # ================================================================
         # 2. a writing subtask: its file lands in the parent's session

@@ -422,13 +422,20 @@ subagent pool: 4 tasks, 4 done (3 ok, 1 failed), 42.1s
 | --- | --- | --- |
 | `subagent` phase=`plan` | `tasks:[{index,title,mode,prompt}]`、`pool` | 任务定了（拆完或收到） |
 | `subagent` phase=`start` | `index`、`title`、`mode`、`session_id` | 子轮次开跑 |
-| `subagent` phase=`tool` | `index`、`name`、`ok`、`elapsed_ms` | 子任务的一次工具调用结束 |
+| `subagent` phase=`delta` | `index`、`session_id`、`kind`（`content`/`reasoning`）、`text` | 子任务自己吐出的一个字 |
+| `subagent` phase=`tool` | `index`、`name`、`stage`（`call`/`start`/`result`）、`ok`、`elapsed_ms` | 子任务的一次工具调用 |
+| `subagent` phase=`final` | `index`、`content`、`cancelled` | 子轮次自己收尾（它的 `done` 改名而来） |
 | `subagent` phase=`result` | `index`、`ok`、`cancelled`、`elapsed_ms`、`chars`、`artifacts` | 子轮次结束 |
 | `subagent` phase=`done` | `ok`、`total`、`ok_count`、`failed`、`elapsed_ms` | 全部结束 |
 
 网页上是一块「子 agent」面板（标题 + `ro`/`rw` + 状态点 + 秒数），跟着 SSE 走，与 todo 面板
-同一套写法：一句话一条，不打断正在生成的回答。**不转发子任务的正文流**（四个子 agent 的 token
-同时往一个气泡里灌没法读）；要读正文去它自己的会话。
+同一套写法：一句话一条，不打断正在生成的回答。
+
+**点子 agent 那一行会打开它的「实时会话」**：一个从右边盖过来的抽屉，里面是它这一轮自己的
+正文、思考（折起来）和工具调用。父轮次照跑——它的气泡、滚动位置、输入框都原样留在下面，
+「← 返回主会话」把抽屉关掉。子任务的话是**转发**过来的（`phase=delta`/`tool`/`final`，
+都带 `index` 与 `session_id`），所以不用另开一条通道；子任务结束后它自己的完整会话仍然
+落在它那个会话文件里，随时能翻。
 
 ### 12.6 配置
 
@@ -459,4 +466,5 @@ subagent_max_result_chars: 8000    # 交给父模型时单个结果截到多少�
 `tests/smoke_subagent.py`：假 provider 用**闸门**证明并行（两个子任务的请求必须同时在飞，
 否则 5 秒超时失败），并钉住——`ro` 子任务拿不到 `toolkit_exec`、内核拆分（`tasks` 未给）走
 一次规划调用、子任务会话真的落了盘、产物并进父会话、SSE 里有 `subagent` 事件而**没有**把父
-轮次提前判成结束、`subagent_pool_size: 1` 时两个任务串行、`0` 时工具不出现。
+轮次提前判成结束、子任务自己的话转发到了父流（带 `index`/`session_id`，收尾改名 `final`）、
+`subagent_pool_size: 1` 时两个任务串行、`0` 时工具不出现。

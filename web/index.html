@@ -624,6 +624,18 @@
      fixed + body 级：放进 #view-chat 会被 .chat-scroll 的滚动容器裁掉。
      由 app.js 的 parallelSync() 按需显示，没有进行中的轮次时整块隐藏。 -->
 <div class="pz-hot hidden" id="parallel-hot" aria-label="并行中的轮次"></div>
+<!-- 子 agent 的实时会话抽屉：点子 agent 那一行打开，看它这一轮自己说了什么。
+     fixed + body 级：盖在对话上面，父轮次照跑（气泡、滚动位置、输入框都不动），
+     「返回主会话」把它关掉。 -->
+<div class="subagent-drawer hidden" id="subagent-drawer" role="dialog" aria-modal="false"
+     aria-label="子 agent 的实时会话">
+  <div class="subagent-drawer-head">
+    <span class="subagent-drawer-title" id="subagent-drawer-title"></span>
+    <span class="subagent-drawer-meta" id="subagent-drawer-meta"></span>
+    <button class="subagent-drawer-back" id="subagent-drawer-back" type="button">← 返回主会话</button>
+  </div>
+  <div class="subagent-drawer-body" id="subagent-drawer-body"></div>
+</div>
 <div class="pz-pop hidden" id="parallel-pop" role="dialog" aria-label="并行中的轮次"></div>
 <!-- 跳转索引的悬停提示：fixed 定位，避免被索引条的滚动容器裁掉 -->
 <div class="turn-tip hidden" id="turn-tip" role="tooltip"></div>

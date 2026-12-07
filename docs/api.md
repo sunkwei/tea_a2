@@ -728,7 +728,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `error` | `message` / `detail`，外加 `request`（被拒请求的规模：`messages` / `tool_calls` / `bytes`，修过结构时还有 `repaired`） |
 | `ping` | 空闲心跳（15s），用于判断链路存活 |
 | `resync` | 回放缓冲溢出：重新拉一次 `/api/sessions/{sid}`，再从 `oldest_seq` 接着收 |
-| `subagent` | 这一轮把任务拆给了子 agent（`toolkit_subagent`）：`phase` 说明走到哪一步了——`plan`（拆好了：`tasks[]` 带 `index`/`title`/`mode`/`prompt`，另有 `pool` 与 `goal`）、`start`（一个子任务开跑：`index`/`title`/`mode`/`session_id`）、`tool`（子任务里的一次工具调用：`index`/`name`/`ok`/`elapsed_ms`）、`result`（一个子任务结束：`index`/`ok`/`cancelled`/`elapsed_ms`/`chars`/`artifacts[]`）、`done`（全结束：`ok_count`/`total`/`failed`/`elapsed_ms`）。**子任务的正文流不转发**（几个子 agent 的 token 灌进同一个气泡没法读），要看正文去它自己的会话。这些事件**不会**把父轮次判成结束：父轮次还是看 `done` |
+| `subagent` | 这一轮把任务拆给了子 agent（`toolkit_subagent`）：`phase` 说明走到哪一步了——`plan`（拆好了：`tasks[]` 带 `index`/`title`/`mode`/`prompt`，另有 `pool` 与 `goal`）、`start`（一个子任务开跑：`index`/`title`/`mode`/`session_id`）、`delta`（**子任务自己的一个字**：`index`/`session_id`/`kind`（`content`/`reasoning`）/`text`）、`tool`（子任务里的一次工具调用：`index`/`name`/`stage`（`call`/`start`/`result`）/`ok`/`elapsed_ms`）、`final`（子任务自己收尾：`index`/`content`/`cancelled`）、`result`（一个子任务结束：`index`/`ok`/`cancelled`/`elapsed_ms`/`chars`/`artifacts[]`）、`done`（全结束：`ok_count`/`total`/`failed`/`elapsed_ms`）。子任务说的话**转发**（包成 `type=subagent`，带 `index` 与 `session_id`），网页上点子 agent 那一行就能看它的实时会话。这些事件**不会**把父轮次判成结束：子任务自己的 `done` 改名成 `final`，父轮次还是看 `done` |
 
 每帧都带一个从 1 递增的 `seq`（`ping` 除外），断线重连靠它对齐。
 

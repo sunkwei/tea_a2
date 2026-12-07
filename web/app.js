@@ -84,6 +84,9 @@
     /// 这一轮被拆开的子任务（toolkit_subagent）。内核发 subagent 事件，这里
     /// 按 phase 更新每个子任务的状态：标题 + ro/rw + 状态点 + 秒数。
     subagents: [],
+    /// 抽屉里正在看的那个子任务（state.subagents 的下标）；-1 = 没打开。
+    /// 打开时父轮次照跑：它的气泡、滚动位置、输入框都原样留在下面。
+    subagentOpen: -1,
     /// 本会话产出的文件（工具写出的文档、生成的图表/视频等）。agent 每发现一个新
     /// 文件就发一个 artifacts 事件；这里按 turn 分组，只在这一轮的**最终回答**下面
     /// 列出下载链接。
@@ -1724,6 +1727,10 @@
     return null;
   }
   /// 一个 subagent 事件：按 phase 更新对应子任务的状态。
+  ///
+  /// 事件都带着子任务的 index（还有它自己的会话 id），所以这里按 index 找
+  /// 那一条，把它的状态、正文、思考、工具调用都攒起来。攒下来的东西就是
+  /// 「点开卡片看到的实时会话」——父轮次的 SSE 里转发过来的，不用另开通道。
   function setSubagents(ev) {
     if (ev.phase === 'plan') {
       // 任务定了：先把清单铺出来，每个都还是「未开始」。
@@ -1736,12 +1743,60 @@
           status: 'pending',
           elapsed_ms: 0,
           chars: 0,
-          session_id: ''
+          session_id: '',
+          // 子任务自己说的话（正文 / 思考）和它的工具调用。
+          content: '',
+          reasoning: '',
+          tools: [],
+          error: ''
         };
       });
     } else if (ev.phase === 'start') {
       var one = subagentByIndex(ev.index);
       if (one) { one.status = 'running'; one.session_id = ev.session_id || ''; }
+    } else if (ev.phase === 'delta') {
+      // 子任务自己的一个字（一段思考）。攒起来：展开时能逐字看到它在干什么。
+      var d = subagentByIndex(ev.index);
+      if (d) {
+        if (ev.kind === 'reasoning') d.reasoning += (ev.text || '');
+        else d.content += (ev.text || '');
+        if (state.subagentOpen === ev.index) scheduleSubagentRender();
+      }
+    } else if (ev.phase === 'tool') {
+      // 一次工具调用：先记下调用（stage=call），结果回来时（stage=result）
+      // 把这一行标成成功或失败。
+      var tl = subagentByIndex(ev.index);
+      if (tl) {
+        if (!tl.tools) tl.tools = [];
+        if (ev.stage === 'call') {
+          tl.tools.push({
+            name: ev.name || '', args: ev.args || '', id: ev.id || '',
+            ok: null, elapsed_ms: 0
+          });
+        } else if (ev.stage === 'result') {
+          var hit = null;
+          for (var i = tl.tools.length - 1; i >= 0; i--) {
+            if (ev.id && tl.tools[i].id === ev.id) { hit = tl.tools[i]; break; }
+          }
+          if (!hit) hit = tl.tools[tl.tools.length - 1];
+          if (hit) {
+            hit.ok = ev.ok !== false;
+            hit.elapsed_ms = ev.elapsed_ms || 0;
+          }
+        }
+        if (state.subagentOpen === ev.index) scheduleSubagentRender();
+      }
+    } else if (ev.phase === 'final') {
+      // 子任务自己收尾了（转发过来的 done/stopped 改名而来）。
+      var f = subagentByIndex(ev.index);
+      if (f) {
+        if (ev.content && !f.content) f.content = ev.content;
+        if (ev.cancelled) f.status = 'cancelled';
+        if (state.subagentOpen === ev.index) scheduleSubagentRender();
+      }
+    } else if (ev.phase === 'error') {
+      var er = subagentByIndex(ev.index);
+      if (er) er.error = ev.message || '子任务出错';
     } else if (ev.phase === 'result') {
       var r = subagentByIndex(ev.index);
       if (r) {
@@ -1749,6 +1804,7 @@
         r.elapsed_ms = ev.elapsed_ms || 0;
         r.chars = ev.chars || 0;
         r.artifacts = ev.artifacts || [];
+        if (state.subagentOpen === ev.index) scheduleSubagentRender();
       }
     } else if (ev.phase === 'done') {
       // 池子空了：还没报结果的（没跑起来的）算没跑成。
@@ -1792,10 +1848,106 @@
       else if (t.status === 'cancelled') tip += '：被取消';
       else if (t.status === 'running') tip += '：进行中';
       else if (t.status === 'skipped') tip += '：没跑起来';
+      tip += '（点开看它这一轮在说什么）';
       li.title = tip;
+      // 点开就是它这一轮的实时会话：正文、思考、工具调用都在里面。
+      li.onclick = function () { openSubagent(t.index); };
       list.appendChild(li);
     });
   }
+
+  /* ---------- 子 agent 的实时会话（抽屉） ----------
+     点子 agent 那一行，抽屉从右边滑出来，盖在对话上面：父轮次还在跑，
+     它的气泡、滚动位置、输入框都原样留在下面，回来时一点没动。
+     「返回主会话」把它关掉。 */
+  var subagentRenderTimer = null;
+  function scheduleSubagentRender() {
+    if (subagentRenderTimer) return;
+    // 正文是逐字来的：重画 markdown 太频繁，攒 80ms 一次就够了。
+    subagentRenderTimer = setTimeout(function () {
+      subagentRenderTimer = null;
+      renderSubagentDrawer();
+    }, 80);
+  }
+  function openSubagent(index) {
+    var one = subagentByIndex(index);
+    if (!one) return;
+    state.subagentOpen = index;
+    renderSubagentDrawer();
+    var box = $('subagent-drawer');
+    if (box) box.classList.remove('hidden');
+  }
+  function closeSubagent() {
+    state.subagentOpen = -1;
+    if (subagentRenderTimer) { clearTimeout(subagentRenderTimer); subagentRenderTimer = null; }
+    var box = $('subagent-drawer');
+    if (box) box.classList.add('hidden');
+  }
+  function renderSubagentDrawer() {
+    var box = $('subagent-drawer');
+    if (!box) return;
+    var idx = state.subagentOpen;
+    if (idx < 0) { box.classList.add('hidden'); return; }
+    var one = subagentByIndex(idx);
+    if (!one) { closeSubagent(); return; }
+    var title = $('subagent-drawer-title');
+    if (title) title.textContent = one.title || ('子任务 ' + (idx + 1));
+    var meta = $('subagent-drawer-meta');
+    if (meta) {
+      var bits = [one.mode === 'ro' ? '只读' : '读写'];
+      if (one.status === 'running') bits.push('进行中');
+      else if (one.status === 'done') bits.push('完成');
+      else if (one.status === 'failed') bits.push('失败');
+      else if (one.status === 'cancelled') bits.push('被取消');
+      if (one.elapsed_ms) bits.push((one.elapsed_ms / 1000).toFixed(1) + 's');
+      if (one.session_id) bits.push(one.session_id);
+      meta.textContent = bits.join(' · ');
+    }
+    var body = $('subagent-drawer-body');
+    if (!body) return;
+    var stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+    clear(body);
+    if (one.error) body.appendChild(el('div', 'subagent-drawer-error', one.error));
+    // 工具调用：它在前面做了什么，比正文更能说明它在忙什么。
+    if (one.tools && one.tools.length) {
+      var tl = el('div', 'subagent-drawer-tools');
+      one.tools.forEach(function (t) {
+        var row = el('div', 'subagent-drawer-tool' +
+          (t.ok === false ? ' bad' : (t.ok ? ' ok' : '')));
+        row.appendChild(el('span', 'subagent-drawer-tool-name', t.name || '?'));
+        if (t.args) row.appendChild(el('span', 'subagent-drawer-tool-args', t.args));
+        if (t.ok !== null && t.ok !== undefined) {
+          row.appendChild(el('span', 'subagent-drawer-tool-state',
+            t.ok ? '\u2713' : '\u2715'));
+        }
+        if (t.elapsed_ms) {
+          row.appendChild(el('span', 'subagent-drawer-tool-time',
+            (t.elapsed_ms / 1000).toFixed(1) + 's'));
+        }
+        tl.appendChild(row);
+      });
+      body.appendChild(tl);
+    }
+    // 思考：折起来，要看再点开。
+    if (one.reasoning) {
+      var det = el('details', 'subagent-drawer-reason');
+      det.appendChild(el('summary', null, '思考过程'));
+      det.appendChild(el('pre', 'subagent-drawer-pre', one.reasoning));
+      body.appendChild(det);
+    }
+    // 正文：它自己的回答（父模型最后拿到的那份结论）。
+    var text = one.content || '';
+    if (!text) {
+      body.appendChild(el('div', 'subagent-drawer-empty',
+        one.status === 'running' ? '（正在跑，还没说话）' : '（它没有留下正文）'));
+    } else {
+      var md = el('div', 'subagent-drawer-md');
+      md.innerHTML = renderMarkdown(text);
+      body.appendChild(md);
+    }
+    if (stick) body.scrollTop = body.scrollHeight;
+  }
+
 
   /// 勾掉上一轮留下的一个步骤：这一步把计划接了回来（用户接管了它），
   /// 下一轮就接着这份计划做。
@@ -2523,6 +2675,7 @@
       state.stats = emptyStats();                 // 新一轮：指标栏先清空，等 metrics 到达再填
       state.liveTokens = 0; state.liveStartAt = 0;
       state.subagents = [];                        // 子任务是这一轮的：新一轮重新开始
+      closeSubagent();
       renderSubagents();
       state.turnSteps = 0; state.turnStartAt = Date.now();
       // 这一轮是从哪条排队消息起来的（交接）？那条已经生效了，排队条上划掉。
@@ -3453,7 +3606,7 @@
           state.messages = d.messages || [];
           state.live = null; state.liveNode = null; state.liveView = null;
           state.streamError = null; state.ended = false; state.stickBottom = true;
-          state.subagents = []; renderSubagents();
+          state.subagents = []; closeSubagent(); renderSubagents();
           clearQueue();
           state.trajectory = []; state.trajFull = {}; state.lastTrajectoryId = null;
           clearForkPoint(true);          // 分叉已经落地：别让它影响再下一条
@@ -5021,6 +5174,7 @@
       state.artifacts = d.artifacts || [];
       state.live = null; state.streamError = null;
       state.subagents = [];                 // 子 agent 是上一轮的事：换会话就别留着
+      closeSubagent();
       renderSubagents();
       state.recovered = null;                       // 下面 maybeAttach 会带来真的那份
       state.stickBottom = true;                     // 打开会话默认落在最新一条
@@ -8295,6 +8449,9 @@
 
   /* ---------- 13) 事件绑定与初始化 ---------- */
   function bind() {
+    // 子 agent 的实时会话：点「返回主会话」关掉抽屉，
+    // 父轮次照跑（它的气泡、滚动位置、输入框都没动）。
+    $('subagent-drawer-back').onclick = function () { closeSubagent(); };
     Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) {
       b.onclick = function () { showView(b.dataset.view); };
     });
@@ -8740,6 +8897,7 @@
         toggleSidebar();
       }
       if (e.key === 'Escape') {                                          // Esc 关闭浮层
+        if (state.subagentOpen >= 0) { closeSubagent(); return; }       // 先关子 agent 抽屉
         if (closeImageViewer()) return;                                  // 先关图片查看器
         if (state.fork) clearForkPoint();                                // 先撤掉分叉点
         closeDropdowns();
