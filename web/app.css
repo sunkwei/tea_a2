@@ -740,6 +740,45 @@ button{font-family:inherit}
 .todo-item.done{color:var(--dsw-alias-label-caption)}
 .todo-item.done .todo-mark{color:var(--dsw-alias-state-success-primary)}
 .todo-item.done .todo-text{text-decoration:line-through}
+/* ---------- 子 agent（toolkit_subagent，贴在输入框上方） ----------
+   一轮里被拆开的子任务，一行一个：状态点 + 标题 + ro/rw + 秒数。
+   跟任务面板同一套写法：不打断正在生成的回答，正文流不转发。 */
+.subagent-panel{
+  margin-bottom:8px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);
+  background:var(--dsw-alias-bg-layer-1);overflow:hidden;
+}
+.subagent-head{
+  display:flex;align-items:center;gap:8px;padding:7px 10px;
+  color:var(--dsw-alias-label-secondary);font-size:12px;
+}
+.subagent-title{font-weight:600;color:var(--dsw-alias-label-primary)}
+.subagent-count{
+  font:11px/16px var(--ds-font-family-code);color:var(--dsw-alias-label-caption);
+  border:.5px solid var(--dsw-alias-border-l2);border-radius:9px;padding:0 6px;
+}
+.subagent-list{
+  list-style:none;margin:0;padding:2px 4px 8px;display:flex;flex-direction:column;gap:1px;
+  max-height:34vh;overflow:auto;
+}
+.subagent-item{
+  display:flex;gap:8px;align-items:baseline;padding:4px 6px;border-radius:6px;
+  font-size:13px;line-height:19px;color:var(--dsw-alias-label-secondary);
+}
+.subagent-mark{flex:0 0 auto;width:14px;text-align:center;font-size:11px;
+  color:var(--dsw-alias-label-caption);line-height:19px}
+.subagent-text{flex:1 1 auto;word-break:break-word}
+.subagent-mode{
+  flex:0 0 auto;font:10px/14px var(--ds-font-family-code);color:var(--dsw-alias-label-caption);
+  border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:0 5px;
+}
+.subagent-time{flex:0 0 auto;font:11px/16px var(--ds-font-family-code);
+  color:var(--dsw-alias-label-caption)}
+.subagent-item.running{color:var(--dsw-alias-label-primary)}
+.subagent-item.running .subagent-mark{color:var(--dsw-alias-brand-primary)}
+.subagent-item.done .subagent-mark{color:var(--dsw-alias-state-success-primary)}
+.subagent-item.failed .subagent-mark,.subagent-item.cancelled .subagent-mark{
+  color:var(--dsw-alias-state-danger-primary)}
+
 /* 上一轮留下的步骤：计划已关掉，这几行只说明「还剩什么」，下一轮会接着做。 */
 .todo-left{
   display:flex;gap:8px;align-items:flex-start;padding:6px 8px 8px;font-size:12px;line-height:18px;

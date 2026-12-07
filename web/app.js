@@ -81,6 +81,9 @@
     todos: [], todoDone: 0, todoTotal: 0, todoCollapsed: false,
     /// 上一轮结束时没做完的步骤（计划已关掉，下一轮会接着做）。
     todoCarry: [],
+    /// 这一轮被拆开的子任务（toolkit_subagent）。内核发 subagent 事件，这里
+    /// 按 phase 更新每个子任务的状态：标题 + ro/rw + 状态点 + 秒数。
+    subagents: [],
     /// 本会话产出的文件（工具写出的文档、生成的图表/视频等）。agent 每发现一个新
     /// 文件就发一个 artifacts 事件；这里按 turn 分组，只在这一轮的**最终回答**下面
     /// 列出下载链接。
@@ -1709,6 +1712,91 @@
     }
   }
 
+  /* ---------- 子 agent（toolkit_subagent） ----------
+     一轮里被拆开的子任务：每个一行，标题 + ro/rw + 状态点 + 秒数。
+     数据来自内核的 subagent 事件（phase=plan/start/tool/result/done），
+     跟着 SSE 走，不打断正在生成的回答。正文流不转发（四个子 agent 的
+     token 同时灌一个气泡没法读），要看正文去它自己的会话。 */
+  function subagentByIndex(index) {
+    for (var i = 0; i < state.subagents.length; i++) {
+      if (state.subagents[i].index === index) return state.subagents[i];
+    }
+    return null;
+  }
+  /// 一个 subagent 事件：按 phase 更新对应子任务的状态。
+  function setSubagents(ev) {
+    if (ev.phase === 'plan') {
+      // 任务定了：先把清单铺出来，每个都还是「未开始」。
+      var list = ev.tasks || [];
+      state.subagents = list.map(function (t) {
+        return {
+          index: t.index,
+          title: t.title || '',
+          mode: t.mode || 'rw',
+          status: 'pending',
+          elapsed_ms: 0,
+          chars: 0,
+          session_id: ''
+        };
+      });
+    } else if (ev.phase === 'start') {
+      var one = subagentByIndex(ev.index);
+      if (one) { one.status = 'running'; one.session_id = ev.session_id || ''; }
+    } else if (ev.phase === 'result') {
+      var r = subagentByIndex(ev.index);
+      if (r) {
+        r.status = ev.cancelled ? 'cancelled' : (ev.ok ? 'done' : 'failed');
+        r.elapsed_ms = ev.elapsed_ms || 0;
+        r.chars = ev.chars || 0;
+        r.artifacts = ev.artifacts || [];
+      }
+    } else if (ev.phase === 'done') {
+      // 池子空了：还没报结果的（没跑起来的）算没跑成。
+      state.subagents.forEach(function (t) {
+        if (t.status === 'pending' || t.status === 'running') t.status = 'skipped';
+      });
+    }
+    renderSubagents();
+  }
+  function renderSubagents() {
+    var panel = $('subagent-panel');
+    if (!panel) return;
+    panel.classList.toggle('hidden', !state.subagents.length);
+    if (!state.subagents.length) return;
+    var done = 0;
+    state.subagents.forEach(function (t) {
+      if (t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') done++;
+    });
+    var count = $('subagent-count');
+    if (count) count.textContent = done + '/' + state.subagents.length;
+    var list = $('subagent-list');
+    if (!list) return;
+    clear(list);
+    state.subagents.forEach(function (t) {
+      var li = el('li', 'subagent-item ' + (t.status || 'pending'));
+      var mark = el('span', 'subagent-mark',
+        t.status === 'done' ? '\u2713' :
+        (t.status === 'failed' ? '\u2715' :
+        (t.status === 'running' ? '\u25cf' :
+        (t.status === 'cancelled' ? '\u2013' : '\u25cb'))));
+      mark.setAttribute('aria-hidden', 'true');
+      li.appendChild(mark);
+      li.appendChild(el('span', 'subagent-text', t.title));
+      li.appendChild(el('span', 'subagent-mode', t.mode === 'ro' ? 'ro' : 'rw'));
+      if (t.elapsed_ms) {
+        li.appendChild(el('span', 'subagent-time', (t.elapsed_ms / 1000).toFixed(1) + 's'));
+      }
+      var tip = t.title + '（' + (t.mode === 'ro' ? '只读' : '读写') + '）';
+      if (t.status === 'done') tip += '：完成';
+      else if (t.status === 'failed') tip += '：失败';
+      else if (t.status === 'cancelled') tip += '：被取消';
+      else if (t.status === 'running') tip += '：进行中';
+      else if (t.status === 'skipped') tip += '：没跑起来';
+      li.title = tip;
+      list.appendChild(li);
+    });
+  }
+
   /// 勾掉上一轮留下的一个步骤：这一步把计划接了回来（用户接管了它），
   /// 下一轮就接着这份计划做。
   function toggleCarry(index) {
@@ -2434,6 +2522,8 @@
       }
       state.stats = emptyStats();                 // 新一轮：指标栏先清空，等 metrics 到达再填
       state.liveTokens = 0; state.liveStartAt = 0;
+      state.subagents = [];                        // 子任务是这一轮的：新一轮重新开始
+      renderSubagents();
       state.turnSteps = 0; state.turnStartAt = Date.now();
       // 这一轮是从哪条排队消息起来的（交接）？那条已经生效了，排队条上划掉。
       if (ev.queue_id) {
@@ -2448,6 +2538,11 @@
     if (ev.type === 'artifacts') {
       // agent 产出了文件：立刻把下载链接补到这一轮的回答下面。
       setArtifacts(ev.items, ev.truncated);
+      return;
+    }
+    if (ev.type === 'subagent') {
+      // 子 agent 的过程：拆出来的每个子任务一行，跟着 SSE 走。
+      setSubagents(ev);
       return;
     }
     if (ev.type === 'todo') {
@@ -3358,6 +3453,7 @@
           state.messages = d.messages || [];
           state.live = null; state.liveNode = null; state.liveView = null;
           state.streamError = null; state.ended = false; state.stickBottom = true;
+          state.subagents = []; renderSubagents();
           clearQueue();
           state.trajectory = []; state.trajFull = {}; state.lastTrajectoryId = null;
           clearForkPoint(true);          // 分叉已经落地：别让它影响再下一条
@@ -4924,6 +5020,8 @@
       setTodos(d.todos || []);
       state.artifacts = d.artifacts || [];
       state.live = null; state.streamError = null;
+      state.subagents = [];                 // 子 agent 是上一轮的事：换会话就别留着
+      renderSubagents();
       state.recovered = null;                       // 下面 maybeAttach 会带来真的那份
       state.stickBottom = true;                     // 打开会话默认落在最新一条
       clearQueue();

@@ -192,6 +192,16 @@
                       title="丢掉这些步骤，不再继续">丢掉</button>
             </div>
           </div>
+          <!-- 子 agent（toolkit_subagent）：这一轮被拆开的子任务，一行一个
+               （标题 + ro/rw + 状态点 + 秒数）。由 SSE 的 subagent 事件实时更新，
+               不打断正在生成的回答；正文流不转发，要看正文去子任务自己的会话。 -->
+          <div class="subagent-panel hidden" id="subagent-panel">
+            <div class="subagent-head">
+              <span class="subagent-title">子 agent</span>
+              <span class="subagent-count" id="subagent-count"></span>
+            </div>
+            <ol class="subagent-list" id="subagent-list"></ol>
+          </div>
           <div class="composer">
             <div class="composer-body">
               <!-- 选中的分叉点：下一条消息会开一个新会话（当前会话不动）；点 × 取消 -->
