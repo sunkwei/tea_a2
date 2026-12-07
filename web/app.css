@@ -811,6 +811,13 @@ button{font-family:inherit}
   font-size:12px;padding:2px 9px;cursor:pointer;white-space:nowrap;
 }
 .subagent-drawer-back:hover{background:var(--dsw-alias-interactive-bg-hover)}
+/* 「打开完整会话」：抽屉是这一轮的实时镜像，子任务自己那一整段对话在它自己的会话里。 */
+.subagent-drawer-open{
+  flex:0 0 auto;border:.5px solid var(--dsw-alias-border-l1);border-radius:4px;
+  background:transparent;color:var(--dsw-alias-label-secondary);
+  font-size:12px;padding:2px 9px;cursor:pointer;white-space:nowrap;
+}
+.subagent-drawer-open:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .subagent-drawer-body{
   flex:1 1 auto;min-height:0;overflow:auto;padding:12px 14px 20px;
 }
@@ -848,6 +855,15 @@ button{font-family:inherit}
   font-size:12px;color:var(--dsw-alias-label-tertiary);
 }
 .subagent-drawer-md{font-size:13px;line-height:20px}
+/* 子任务自己的会话顶上那条：它记得是哪个父会话派它出来的，回得去。 */
+.subagent-parent-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.subagent-parent-text{flex:1 1 auto;min-width:0}
+.subagent-parent-back{
+  flex:0 0 auto;border:0;background:transparent;color:var(--dsw-alias-brand-primary);
+  cursor:pointer;font-size:12px;line-height:1.6;padding:2px 8px;border-radius:var(--dsw-radius-sm);
+  white-space:nowrap;
+}
+.subagent-parent-back:hover{background:var(--dsw-alias-interactive-bg-hover)}
 
 /* 上一轮留下的步骤：计划已关掉，这几行只说明「还剩什么」，下一轮会接着做。 */
 .todo-left{

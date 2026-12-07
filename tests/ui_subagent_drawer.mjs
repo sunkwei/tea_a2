@@ -241,6 +241,23 @@ providers:
   const streaming = await evalJs('window.teaState.streaming === true');
   check('the parent turn keeps running under the drawer', streaming === true);
 
+  // ---- 「打开完整会话」: the subtask's own session, in a new tab ----------
+  // The drawer is this round's live mirror; the whole conversation lives in
+  // the subtask's own session.  It opens in a NEW tab on purpose: the
+  // parent's turn is still running under the drawer and this tab must keep
+  // watching it.
+  const childSid = (d && (d.meta.match(/s_[0-9a-f]+/) || [''])[0]) || '';
+  check('the drawer names the subtask\'s session', !!childSid, d && d.meta);
+  await evalJs(`(function(){
+    window.__opened = null;
+    window.open = function (u) { window.__opened = u; return {}; };
+    return true;
+  })()`);
+  await evalJs(`document.getElementById('subagent-drawer-open').click(); true`);
+  const openedUrl = await evalJs('window.__opened || ""');
+  check('the drawer opens the subtask\'s session in a new tab',
+    openedUrl.indexOf('?s=') >= 0 && openedUrl.indexOf(childSid) >= 0, openedUrl);
+
   // ---- 「← 返回主会话」: back to the parent --------------------------------
   const before = await evalJs('(document.getElementById("chat-scroll") || {}).scrollTop || 0');
   await evalJs(`document.getElementById('subagent-drawer-back').click(); true`);

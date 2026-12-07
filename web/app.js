@@ -1754,6 +1754,8 @@
     } else if (ev.phase === 'start') {
       var one = subagentByIndex(ev.index);
       if (one) { one.status = 'running'; one.session_id = ev.session_id || ''; }
+      // 会话 id 是这一条才到的，抽屉里的「打开完整会话」等它：重画一次。
+      if (state.subagentOpen === ev.index) scheduleSubagentRender();
     } else if (ev.phase === 'delta') {
       // 子任务自己的一个字（一段思考）。攒起来：展开时能逐字看到它在干什么。
       var d = subagentByIndex(ev.index);
@@ -1902,6 +1904,24 @@
       if (one.elapsed_ms) bits.push((one.elapsed_ms / 1000).toFixed(1) + 's');
       if (one.session_id) bits.push(one.session_id);
       meta.textContent = bits.join(' · ');
+    }
+    // 抽屉是这一轮的实时镜像；子任务自己那一整段对话（闭包提示词、它的回答、
+    // 它的轨迹）在它自己的会话里。给一条过去的路。
+    var openBtn = $('subagent-drawer-open');
+    if (openBtn) {
+      openBtn.classList.toggle('hidden', !one.session_id);
+      openBtn.onclick = function () {
+        if (!one.session_id) return;
+        // 故意开新标签页：父轮次还在抽屉底下跑，这个标签页得留着看它。子任务
+        // 自己的会话在那边打开（?s=<id> 就是页面本来就认的深链）。弹窗被拦
+        // 就退回当前标签页。
+        var w = null;
+        try {
+          w = window.open(window.location.pathname + '?' + TOPIC_PARAM + '=' +
+                          encodeURIComponent(one.session_id), '_blank');
+        } catch (e) { w = null; }
+        if (!w) openSession(one.session_id);
+      };
     }
     var body = $('subagent-drawer-body');
     if (!body) return;
@@ -2179,6 +2199,23 @@
     var lastAssistant = -1;
     for (var k = state.messages.length - 1; k >= 0; k--) {
       if (state.messages[k] && state.messages[k].role === 'assistant') { lastAssistant = k; break; }
+    }
+    // 子任务自己的会话：内核给它建了真会话，并把派它出来的父会话记在
+    // subagent_parent 里。没有这条，用户进得去却回不来——会话列表是一份
+    // 平铺的列表，看不出谁是谁的子任务。
+    var parentId = state.session && state.session.subagent_parent;
+    if (parentId) {
+      var parent = null;
+      for (var pi = 0; pi < (state.sessions || []).length; pi++) {
+        if (state.sessions[pi].id === parentId) { parent = state.sessions[pi]; break; }
+      }
+      var pnote = el('div', 'msg-notice subagent-parent-notice');
+      pnote.appendChild(el('span', 'subagent-parent-text',
+        '这是子任务的会话' + (parent && parent.title ? '：' + parent.title : '')));
+      pnote.appendChild(btn('subagent-parent-back', '← 返回父会话', function () {
+        openSession(parentId);
+      }));
+      box.appendChild(pnote);
     }
     if (state.summaryUpto > 0) {
       // 早期消息已经折进摘要：模型看到的是摘要，这里还是全文，标一行免得误会。
