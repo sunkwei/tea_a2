@@ -1339,7 +1339,12 @@ curl -s -X PUT http://127.0.0.1:8383/api/providers/deepseek/models \
 值不合法（`temperature: 5`、`top_p: 3`、`top_k: -1`、重复的模型名、把模型全删光）
 会得到 400，**文件一个字都不会动**。
 
-> 思考强度只有在这个模型自己声明了 `supports_reasoning: true`、而且强度不是
+> **模型级的 `auto` 是「跟随全局设置」，不是「一定不发这个字段」**：模型级写了
+> `auto`（或留空）就落到全局那层（`<tea_home>/tea_agent.yaml` 的
+> `settings.reasoning_effort`；agent 轮次还叠加工作区 `.tea_agent_run/settings.yaml`），
+> 全局那层也是 `auto` 时这个字段才真的不上线，由 provider 用它自己的默认。
+>
+> 另外思考强度只有在这个模型自己声明了 `supports_reasoning: true`、而且强度不是
 > `auto` 的时候，才会真的进到请求里（`reasoning_effort` 字段）。一个不会思考的
 > 模型不该被要求思考，而一个不认识的字段会让网关回 400。
 
@@ -1533,6 +1538,10 @@ curl -s -X POST $B/api/llm/chat -H 'Content-Type: application/json' \
 **优先级**：请求体 > 机器设置（`tea_agent.yaml` 的 `settings:`）> 模型自己的配置
 （`provider.yaml` 的 `models:` 块）。**没人设的旋钮不会出现在请求里**——网关不认识某个
 字段会回 400。
+
+> **`reasoning_effort` 是唯一的例外**：它是**模型级优先**（模型自己配的值胜过全局设置），
+> 且模型级写 `auto` 表示「跟随全局」，不是「不发这个字段」。其余旋钮都是全局设置优先、
+> 模型配置兜底。
 
 **`null` 是「清掉」**：请求体里写 `"temperature": null`，这个字段就离开请求了，
 哪怕模型配置里设了它。

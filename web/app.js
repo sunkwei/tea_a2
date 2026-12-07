@@ -7059,7 +7059,7 @@
   // 思考强度的候选值。服务端也会给一份（/api/providers 的 reasoning_efforts），
   // 那边是唯一的真相；这里的标签只是给人看的。
   var MODEL_EFFORTS = [
-    ['auto', '自动（不发这个字段）'],
+    ['auto', '自动（跟随全局设置）'],
     ['none', '关闭思考（none）'],
     ['off', '关闭思考（off）'],
     ['minimal', '最低'],
@@ -7286,7 +7286,16 @@
         if (topP.input.value !== '') parts.push('top_p ' + topP.input.value);
         if (topK.input.value !== '') parts.push('top_k ' + topK.input.value);
         sum.textContent = parts.join(' · ');
-        effortHint.textContent = reasoning.checked ? '' : '没勾「思考」，这个值不会发给 provider';
+        // 模型级的 auto 是「跟随全局设置」，不是「一定不发这个字段」——
+        // 全局那层设成 high 时，这个模型就会真的把 high 发出去。
+        var ev = effort.value.trim();
+        if (!reasoning.checked) {
+          effortHint.textContent = '没勾「思考」，这个值不会发给 provider';
+        } else if (!ev || ev === 'auto') {
+          effortHint.textContent = 'auto = 跟随全局设置；全局那层也是 auto 时才不发这个字段';
+        } else {
+          effortHint.textContent = '';
+        }
         effortHint.classList.toggle('warn', !reasoning.checked);
       }
       entry.refresh = refresh;

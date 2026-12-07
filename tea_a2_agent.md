@@ -4281,3 +4281,42 @@ exclude_session_ids`）。顺带把「子任务不能套娃」也钉住。
 
 写 mock 时踩的一个坑：**「最后一条消息是 tool」不等于「工具结果回来了」**——内核在上下文末尾会追加
 一条 system 消息（尾块），所以判据得是「**存在** role==tool 的消息」。
+
+
+## 思考强度这条链：`auto` 到底算什么（2026-12-07）
+
+被问「模型配了 `reasoning_effort: auto`，会用 default 还是 high」——追代码发现**两个都不是**：
+`auto` 不是某个强度值，是**这个字段根本不上线**（`src/llm.cpp:759`：`send_reasoning_effort`
+为假或值为 `auto` 时，请求体里没有 `reasoning_effort`）。取值表 `kEfforts` 里也**根本没有
+`default`**（auto/none/off/minimal/low/medium/high/xhigh/max）。
+
+但底下埋着一个真尾巴：**模型级的 `auto` ≠ 不上线**，它先回落到全局那层
+（`src/llm.cpp:568-569`）。整条链（假网关实测钉死）：
+
+| 层 | 语义 |
+| --- | --- |
+| 请求级（`/api/llm/chat` 请求体 / 本轮 knob） | `auto` 或 null = **无条件不发**，压过下面两层 |
+| 模型级（`provider.yaml` 的 `models:`） | **模型级优先**（唯一如此的旋钮，其余都是全局优先）；`auto` = 跟随全局 |
+| 全局级（`tea_agent.yaml` 的 `settings:`；agent 轮次还叠加工作区 `settings.yaml`） | 全局也是 `auto` 才真的不上线 |
+
+另有一道闸：模型没声明 `supports_reasoning: true` 时，**模型级**配的值也不发（不会思考的模型
+不该被要求思考，不认识的字段会让网关回 400）；**请求级不管这道闸**——调用方知道自己的网关
+（`off` 照发）。这也解释了「改 provider.yaml 不等于生效」的一部分。
+
+**体感上"像 high"是网关自己的默认档**，不是 tea_a2 选的：12-05 实测 MiniMax 同一道难题，
+不带字段 reasoning 5212 tokens，而 `low` 745、`medium` 1913 ⇒ 隐式默认比 `medium` 重得多。
+今天重建探针又测出更硬的一条：**MiniMax 收到 `reasoning_effort: "auto"` 直接回 400**
+（`invalid reasoning_effort: "auto"`），`off` 也 400 → `auto` 绝对不能上线。
+
+**改掉的是「说错了」（行为本身没错）**：模型配置页把 `auto` 标成「自动（不发这个字段）」——
+它其实是「跟随全局设置」，全局那层设成 high 时这个模型就会真的发 high 出去；`docs/api.md`
+同样漏了回落规则，且旋钮优先级那句把 effort 也算成"全局优先"（它恰恰是唯一的模型级优先）。
+两处都改准了。
+
+**新增 `tests/smoke_effort_chain.py`**（14 项全绿）：原来只有 `smoke_llm_knobs` 钉了请求级
+`auto`，模型级→全局的回落、`supports_reasoning` 闸、工作区级那条路**都没有回归兜底**。
+
+**自己的坑**：给新探针起名 `probe_reasoning_effort.py`，**覆盖了 12-05 已有的同名脚本**
+（`.tea_agent_run/` 不在 git 里 → 覆盖了就是没了，找不到原件）→ 按开发笔记重建了一份等价的、
+改名 `probe_provider_effort.py`；自己的离线探针改名 `probe_effort_chain.py`。
+**`.tea_agent_run/scripts/` 里的脚本不在 git 里 ⇒ 起名先看目录。**
