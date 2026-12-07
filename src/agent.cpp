@@ -726,6 +726,11 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
     const Settings& recent_settings = workspace.settings();
     RecentQuery recent_query;
     recent_query.exclude_session_id = session.info.id;
+    // A subtask must not see the conversation it was split out of: its prompt
+    // is closed, so it does not get the parent's turns quoted back at it.
+    if (!session.info.subagent_parent.empty()) {
+      recent_query.exclude_session_ids.push_back(session.info.subagent_parent);
+    }
     recent_query.max_days = recent_settings.memory_recent_days;
     recent_query.max_turns = recent_settings.memory_recent_turns;
     recent_query.max_chars =
@@ -1530,6 +1535,19 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     tools_json = kept;
   }
   if (model_info && !model_info->supports_tools) tools_json = nlohmann::json::array();
+  // The subagent pool is a setting, not a fact: with the pool off the tool is
+  // not offered at all. A subtask never sees it either - a task that
+  // multiplies itself into a dozen model calls is not what the caller asked
+  // for (the tool refuses such a call as well).
+  if (st.subagent_pool_size <= 0 || options.subagent_depth > 0) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (std::size_t i = 0; i < tools_json.size(); ++i) {
+      const std::string name = tools_json[i]["function"]["name"].get<std::string>();
+      if (name == "toolkit_subagent") continue;
+      kept.push_back(tools_json[i]);
+    }
+    tools_json = kept;
+  }
   // The picture tools are only meaningful for a model that can see:
   // advertising them to a text-only model would buy a tool call that can only
   // fail.
@@ -1573,12 +1591,17 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
   // What the turn used of its budget.
   int budget_tool_calls = 0;
   bool budget_stopped = false;
+  // The tokens a subagent pool spent on this turn's behalf. They are this
+  // turn's spend: the ceiling has to see them, or a turn could buy itself a
+  // hundred model calls through the pool and still look cheap.
+  long long subagent_tokens = 0;
   // The tokens this turn spent: the provider's own numbers when it reports
   // them, the local estimate otherwise (the estimate counts the prompt of the
   // largest request plus the generated text).
   auto tokens_used = [&]() -> long long {
-    if (out.usage.present) return out.usage.total_tokens;
-    return out.context_tokens + out.output_tokens;
+    const long long own = out.usage.present ? out.usage.total_tokens
+                                             : (out.context_tokens + out.output_tokens);
+    return own + subagent_tokens;
   };
   // 同样的结果连着来：模型在原地打转。判据要**调用和结果都一样**才成立——
   // 同一个命令每次都回来新东西（等构建、等服务起来）是在轮询，不是打转。
@@ -2107,6 +2130,12 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
       // past the end of the budget must not keep the turn alive.
       tool_ctx.deadline_ms = budget_deadline_ms;
       tool_ctx.a2_chain = options.a2_chain;
+      // What a tool needs to start turns of its own: the turn's own options
+      // (persona, tool allowlist, grants), where this turn's events go, and
+      // the agent that runs the turns (toolkit_subagent).
+      tool_ctx.turn_options = &options;
+      tool_ctx.emit = &emit_user;
+      tool_ctx.agent = this;
       const int timeout_ms = tools_->timeout_ms(call.name, call.arguments, tool_ctx);
 
       const int64_t tool_started = now_ms();
@@ -2194,6 +2223,14 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
         ++budget_tool_calls;
       }
 
+      // What the tool spent on model calls of its own (a subagent pool runs
+      // turns of its own): it belongs to this turn's budget.
+      if (tool_result.meta.is_object() && tool_result.meta.contains("usage") &&
+          tool_result.meta["usage"].is_object()) {
+        const nlohmann::json& spent = tool_result.meta["usage"];
+        subagent_tokens += spent.value("total_tokens", static_cast<long long>(0));
+      }
+
       // Images the tool produced: encode once, then hand them to the follow-up
       // user message below. A model without vision keeps the text result but
       // never gets an image it cannot read.
@@ -2250,6 +2287,17 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
           if (file_op == "move" && meta.contains("dest") && meta["dest"].is_string()) {
             changed |= workspace.record_artifact(
                 session, meta["dest"].get<std::string>(), call.name, turn_number);
+          }
+          // The files a subagent pool's children produced. They are listed by
+          // the pool (it ran the children, it knows what they wrote), and they
+          // belong to THIS turn: the user asked for them here.
+          if (meta.contains("artifacts") && meta["artifacts"].is_array()) {
+            const nlohmann::json& made = meta["artifacts"];
+            for (std::size_t k = 0; k < made.size(); ++k) {
+              if (!made[k].is_string()) continue;
+              changed |= workspace.record_artifact(session, made[k].get<std::string>(), call.name,
+                                                   turn_number);
+            }
           }
           const std::string command =
               meta.contains("command") && meta["command"].is_string()
@@ -2624,6 +2672,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     }
     event["elapsed_ms"] = out.elapsed_ms;
     event["usage"] = usage_json(out.usage);
+    if (subagent_tokens > 0) event["subagent_tokens"] = subagent_tokens;
     // Why the turn ended: "" (the model finished), "budget" (a ceiling was
     // reached), "repeated_output" (the model went in circles). The caller
     // needs this to tell "the work is done" from "we ran out of room".

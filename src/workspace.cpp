@@ -1019,6 +1019,10 @@ std::vector<SessionInfo> Workspace::list_sessions() const {
         }
         auto turn_it = j.find("fork_turn");
         if (turn_it != j.end() && turn_it->is_number()) s.fork_turn = turn_it->get<int>();
+        auto sub_it = j.find("subagent_parent");
+        if (sub_it != j.end() && sub_it->is_string()) {
+          s.subagent_parent = sub_it->get<std::string>();
+        }
         if (s.title.empty()) s.title = "会话 " + s.id;
         if (s.updated_at.empty()) s.updated_at = files[i].mtime;
         if (s.created_at.empty()) s.created_at = s.updated_at;
@@ -1062,6 +1066,10 @@ bool Workspace::load_session(const std::string& id, Session* out, std::string* e
   }
   auto turn_it = j.find("fork_turn");
   if (turn_it != j.end() && turn_it->is_number()) out->info.fork_turn = turn_it->get<int>();
+  auto sub_it = j.find("subagent_parent");
+  if (sub_it != j.end() && sub_it->is_string()) {
+    out->info.subagent_parent = sub_it->get<std::string>();
+  }
   auto summary_it = j.find("summary");
   if (summary_it != j.end() && summary_it->is_string()) {
     out->summary = summary_it->get<std::string>();
@@ -1117,6 +1125,9 @@ bool Workspace::save_session(const Session& session, std::string* err) const {
   j["updated_at"] = session.info.updated_at;
   if (!session.info.forked_from.empty()) j["forked_from"] = session.info.forked_from;
   if (session.info.fork_turn > 0) j["fork_turn"] = session.info.fork_turn;
+  if (!session.info.subagent_parent.empty()) {
+    j["subagent_parent"] = session.info.subagent_parent;
+  }
   nlohmann::json msgs = nlohmann::json::array();
   for (std::size_t i = 0; i < session.messages.size(); ++i) {
     msgs.push_back(session.messages[i].to_store());
@@ -1288,7 +1299,8 @@ bool Workspace::save_todos(const std::string& session_id, const std::vector<Todo
   return write_file_atomic(index_path, dump_json(list, 2) + "\n", err);
 }
 
-bool Workspace::create_session(const std::string& title, Session* out, std::string* err) const {
+bool Workspace::create_session(const std::string& title, Session* out, std::string* err,
+                               const std::string& subagent_parent) const {
   StateLock lock(state_mutex());
   Session s;
   s.info.id = make_id("s_");
@@ -1296,6 +1308,7 @@ bool Workspace::create_session(const std::string& title, Session* out, std::stri
   s.info.created_at = now_iso8601();
   s.info.updated_at = s.info.created_at;
   s.info.message_count = 0;
+  s.info.subagent_parent = subagent_parent;
   if (!save_session(s, err)) return false;
   *out = s;
   return true;
@@ -4541,6 +4554,21 @@ RecentConversation Workspace::recent_conversation(const RecentQuery& query) cons
     const SessionInfo& info = sessions[s];
     if (!query.exclude_session_id.empty() && info.id == query.exclude_session_id) continue;
     if (!nightly.session_id.empty() && info.id == nightly.session_id) continue;
+    // A subtask is a piece of work, not a conversation with a person: quoting
+    // it back into another turn would hand the model a copy of the very
+    // prompt it wrote (and the child's whole transcript on top of it).
+    if (!info.subagent_parent.empty()) continue;
+    // More conversations to leave out (the parent of a subtask, for one).
+    {
+      bool excluded = false;
+      for (std::size_t k = 0; k < query.exclude_session_ids.size(); ++k) {
+        if (query.exclude_session_ids[k] == info.id) {
+          excluded = true;
+          break;
+        }
+      }
+      if (excluded) continue;
+    }
     const int64_t updated = memory_iso_ms(info.updated_at);
     // list_sessions() is ordered newest first: once a session was last touched
     // before the window, no session after it can be inside it either.

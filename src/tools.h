@@ -11,6 +11,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,11 @@
 namespace tea {
 
 class McpRegistry;
+class Agent;
+/// The options of the turn a tool call belongs to. Defined in agent.h; a
+/// tool that starts turns of its own (toolkit_subagent) needs them, and a
+/// pointer is enough here - tools.h must not include agent.h.
+struct TurnOptions;
 
 struct ToolDef {
   std::string name;
@@ -102,6 +108,16 @@ struct ToolContext {
   /// back with it and a loop is recognised instead of repeated. Empty => the
   /// turn is not part of a cascade; the tool then only knows this instance.
   std::string a2_chain;
+  /// The turn this call belongs to: its persona, its tool allowlist, its
+  /// grants. Null outside a turn (a direct tool call, say) - a tool that
+  /// starts turns of its own then refuses.
+  const TurnOptions* turn_options = nullptr;
+  /// Where this turn's events go. The subagent pool renames what its
+  /// children emit: a child's "done" must not end the parent's turn.
+  const std::function<void(const nlohmann::json&)>* emit = nullptr;
+  /// The agent that runs this turn. toolkit_subagent starts the children
+  /// through it (the pool is a property of the turn, not of the registry).
+  Agent* agent = nullptr;
 };
 
 class ToolRegistry {

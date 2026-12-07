@@ -256,6 +256,16 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (yhas(node, "max_identical_outputs"))
     s.max_identical_outputs =
         static_cast<int>(yint(node, "max_identical_outputs", s.max_identical_outputs));
+  if (yhas(node, "subagent_pool_size"))
+    s.subagent_pool_size = static_cast<int>(yint(node, "subagent_pool_size", s.subagent_pool_size));
+  if (yhas(node, "subagent_max_tasks"))
+    s.subagent_max_tasks = static_cast<int>(yint(node, "subagent_max_tasks", s.subagent_max_tasks));
+  if (yhas(node, "subagent_task_max_iterations"))
+    s.subagent_task_max_iterations = static_cast<int>(
+        yint(node, "subagent_task_max_iterations", s.subagent_task_max_iterations));
+  if (yhas(node, "subagent_max_result_chars"))
+    s.subagent_max_result_chars = static_cast<int>(
+        yint(node, "subagent_max_result_chars", s.subagent_max_result_chars));
   if (yhas(node, "max_tool_output")) s.max_tool_output = yint(node, "max_tool_output", s.max_tool_output);
   if (yhas(node, "max_assistant_content"))
     s.max_assistant_content = yint(node, "max_assistant_content", s.max_assistant_content);
@@ -364,6 +374,10 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (s.max_total_tokens < 0) s.max_total_tokens = 0;
   // The repetition guard: 0 = off, 1 = the first repeat stops the turn.
   if (s.max_identical_outputs < 0) s.max_identical_outputs = 0;
+  if (s.subagent_pool_size < 0) s.subagent_pool_size = 0;
+  if (s.subagent_max_tasks < 1) s.subagent_max_tasks = 1;
+  if (s.subagent_task_max_iterations < 0) s.subagent_task_max_iterations = 0;
+  if (s.subagent_max_result_chars < 200) s.subagent_max_result_chars = 200;
   if (s.trajectory_step_max_bytes < 0) s.trajectory_step_max_bytes = 0;
   if (s.trajectory_step_max_bytes > 1024 * 1024) s.trajectory_step_max_bytes = 1024 * 1024;
   if (s.trajectory_max_turns < 1) s.trajectory_max_turns = 1;

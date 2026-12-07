@@ -242,6 +242,19 @@ struct Settings {
   /// 结果在变的调用（等构建、等服务起来）不算——那是在等，不是在打转。
   int max_identical_outputs = 3;
 
+  // ---- the subagent pool (toolkit_subagent) ------------------------------
+  // A turn can hand one task to a pool of subagents that work in parallel
+  // (docs/multi_agent.md §12). These are the machine's ceilings for it.
+  /// How many subagents may run at the same time. 0 => the tool is not
+  /// offered to the model at all.
+  int subagent_pool_size = 4;
+  /// One delegation may split into at most this many subtasks.
+  int subagent_max_tasks = 6;
+  /// Model iterations one subtask may spend (0 => the machine's ceiling).
+  int subagent_task_max_iterations = 60;
+  /// How much of one subtask's answer is handed to the parent model, in
+  /// characters (the rest stays in the subtask's own session).
+  int subagent_max_result_chars = 8000;
   int64_t max_tool_output = 131072;
   int64_t max_assistant_content = 131072;
   int keep_turns = 10;

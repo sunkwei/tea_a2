@@ -163,6 +163,15 @@ struct SessionInfo {
   /// the sidebar can say where the branch came from.
   std::string forked_from;
   int fork_turn = 0;
+  /// The session that delegated this one, when this session is a subtask of a
+  /// subagent pool (docs/multi_agent.md §12). Empty for an ordinary session.
+  ///
+  /// It does two things: it keeps the lineage visible, and it keeps the
+  /// subtask out of the "other conversations" block (see
+  /// `Workspace::recent_conversation`) - a subtask is a piece of work, not a
+  /// conversation with a person, and quoting it back into the parent's prompt
+  /// would hand the parent a copy of the very prompt it wrote.
+  std::string subagent_parent;
 
   nlohmann::json to_json() const;
   static SessionInfo from_json(const nlohmann::json& j);

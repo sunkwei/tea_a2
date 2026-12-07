@@ -586,6 +586,7 @@ nlohmann::json SessionInfo::to_json() const {
   }
   if (!forked_from.empty()) j["forked_from"] = forked_from;
   if (fork_turn > 0) j["fork_turn"] = fork_turn;
+  if (!subagent_parent.empty()) j["subagent_parent"] = subagent_parent;
   return j;
 }
 
@@ -610,6 +611,7 @@ SessionInfo SessionInfo::from_json(const nlohmann::json& j) {
   s.forked_from = str_of("forked_from");
   auto turn_it = j.find("fork_turn");
   if (turn_it != j.end() && turn_it->is_number()) s.fork_turn = turn_it->get<int>();
+  s.subagent_parent = str_of("subagent_parent");
   return s;
 }
 

@@ -448,6 +448,7 @@ set(TEA_SOURCES
   src/mqtt_client.cpp
   src/mqtt_tunnel.cpp
   src/tools.cpp
+  src/subagent.cpp
   src/workspace.cpp
   src/workspace_bundle.cpp
   src/role.cpp

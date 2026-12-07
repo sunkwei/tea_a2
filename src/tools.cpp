@@ -14,6 +14,7 @@
 
 #include "command.h"
 #include "http.h"
+#include "subagent.h"
 #include "log.h"
 #include "mcp.h"
 #include "util.h"
@@ -2902,6 +2903,56 @@ ToolRegistry::ToolRegistry() {
     })JSON");
     defs_.push_back(def);
   }
+  {
+    ToolDef def;
+    def.name = "toolkit_subagent";
+    def.description =
+        "Hand a complex task to a pool of subagents that work on it in parallel, then get their "
+        "results back. Use it when the task really splits into independent parts that can be "
+        "finished side by side (several files to survey, several questions to answer, several "
+        "changes to make in different places) - not for a single step, and not for parts that "
+        "depend on each other. Each subtask is closed: its prompt says what to do, where and "
+        "what a finished result looks like, because the subagent does not see this conversation. "
+        "Mark a subtask \"ro\" when it only reads (it may then run beside the others) and "
+        "\"rw\" when it writes files or runs commands that change something (it runs alone). "
+        "Give the whole task in 'goal' and, if you already know how to split it, the subtasks in "
+        "'tasks'; without 'tasks' the task is split once for you. The results come back "
+        "together and you write the answer to the user.";
+    def.parameters = nlohmann::json::parse(R"JSON({
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string",
+          "description": "The whole task in one or two sentences: what has to be true when it is done. The subtasks themselves are closed, so they do not need this text, but the reader of the final answer does."
+        },
+        "tasks": {
+          "type": "array",
+          "description": "The subtasks to run, in the order they should be reported. Omit it to have the task split once for you.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "A short name for this part, used to attribute the conclusions to it."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "The whole instruction for this part: what to do, where (paths, commands) and what a finished result looks like. It must stand on its own - the subagent cannot see this conversation."
+              },
+              "mode": {
+                "type": "string",
+                "enum": ["ro", "rw"],
+                "description": "\"ro\" = it only reads (it may run beside the other read-only parts); \"rw\" = it writes files or runs commands that change something (it runs alone). Default \"rw\"."
+              }
+            },
+            "required": ["prompt"]
+          }
+        }
+      },
+      "required": ["goal"]
+    })JSON");
+    defs_.push_back(def);
+  }
 #ifdef TEA_AGENT_ANDROID
   {
     ToolDef def;
@@ -3078,6 +3129,17 @@ int ToolRegistry::timeout_ms(const std::string& name, const nlohmann::json& argu
   if (name == "toolkit_fleet") {
     return 900000;  // a fleet job on many devices is not a web request
   }
+  if (name == "toolkit_subagent") {
+    // The pool has no deadline of its own: the parent's wall clock is the
+    // ceiling for the whole delegation, and each subtask gets what is left
+    // of it. What is shown here is the parent's remaining time, so the UI
+    // can say how long this may still run.
+    if (ctx.deadline_ms > 0) {
+      const long long left = ctx.deadline_ms - now_ms();
+      return left > 1000 ? static_cast<int>(left) : 1000;
+    }
+    return 0;
+  }
   if (name == "toolkit_phone") {
     // The GPS fix and the screen capture take their time.
     return 60000;
@@ -3110,6 +3172,7 @@ ToolResult ToolRegistry::execute(const std::string& name, const nlohmann::json& 
     else if (name == "toolkit_search") result = tool_search(arguments, ctx);
     else if (name == "toolkit_fetch") result = tool_fetch(arguments, ctx);
     else if (name == "toolkit_fleet") result = tool_fleet(arguments, ctx);
+    else if (name == "toolkit_subagent") result = tool_subagent(arguments, ctx);
 #ifdef TEA_AGENT_ANDROID
     else if (name == "toolkit_phone") result = tool_phone(arguments, ctx);
 #endif

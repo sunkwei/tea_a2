@@ -93,6 +93,12 @@ struct TurnOptions {
   /// instance that finds itself in it refuses the request as a loop. Empty =>
   /// the turn is not part of a cascade (the tools use this instance's id).
   std::string a2_chain;
+  /// How deep in a subagent pool this turn runs. 0 = an ordinary turn, 1 = a
+  /// subtask of one delegation, 2 = a subtask of a subtask (which the pool
+  /// does not allow). A turn at depth > 0 may not start subagents of its own:
+  /// a task that multiplies itself into a dozen model calls is not what the
+  /// caller asked for.
+  int subagent_depth = 0;
   /// Per-turn overrides of the model knobs (`reasoning_effort`, `temperature`,
   /// `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `seed`,
   /// `max_tokens`), in the same shape the request body uses. They win over the

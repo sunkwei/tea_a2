@@ -333,6 +333,10 @@ struct RecentTurn {
 /// and confuse the "which conversation am I in" question.
 struct RecentQuery {
   std::string exclude_session_id;  ///< this conversation
+  /// More conversations to leave out. A subagent pool's subtask leaves out the
+  /// conversation it was split out of: its prompt is closed, so it must not
+  /// see the parent turn (see `SessionInfo::subagent_parent`).
+  std::vector<std::string> exclude_session_ids;
   std::string from;                ///< ISO-8601 UTC, inclusive; empty => `max_days` back
   std::string to;                  ///< ISO-8601 UTC, exclusive; empty => now
   int max_days = 7;                ///< the window when `from` is empty
@@ -590,7 +594,14 @@ class Workspace {
   /// off, a script writing the list) may have changed it meanwhile.
   bool load_todos(const std::string& session_id, std::vector<TodoItem>* out,
                   std::string* err) const;
-  bool create_session(const std::string& title, Session* out, std::string* err) const;
+  /// Create a new session and write it to disk.
+  ///
+  /// `subagent_parent` names the session this one was delegated from (a
+  /// subtask of a subagent pool, see docs/multi_agent.md §12). It keeps the
+  /// lineage visible and keeps the subtask out of the "other conversations"
+  /// block: a subtask is work, not a conversation with a person.
+  bool create_session(const std::string& title, Session* out, std::string* err,
+                      const std::string& subagent_parent = std::string()) const;
   bool delete_session(const std::string& id, std::string* err) const;
   /// Clean the history of this workspace: drop what is too old, gzip what is
   /// cold, and - when the run_dir is over its budget - drop the oldest
