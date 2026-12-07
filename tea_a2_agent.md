@@ -4217,3 +4217,67 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
 agent.md/todo 一起），它每次压缩都变，放头部等于每次压缩都清零一次缓存。
 判据用请求体的**头部哈希**（`tests/smoke_memory_tail_block.py` 就是这么钉的），
 不是 provider 的 `cache_read`——后者 mock provider 根本不返回。
+
+## 机制层 subagent：池、闭包子任务、`rw` 独占（2026-12-07）
+
+分支 `feat/subagent-mechanism`（基线 536136c = origin/main）。§10/§11 的多 agent 在**策略/扩展层**
+（`sched/`），这一版做的是**内核里的一等公民**：模型自己决定拆，内核只管并行与收口。
+
+### 形状：工具，不是内核偷偷摊开
+
+新增工具 `toolkit_subagent`（`src/subagent.cpp`）。**该不该拆由调用它的模型判断**——它手里有完整
+对话，「这个任务能不能并行」它最擅长；内核不猜。工具收 `goal`（整体任务）+ 可选 `tasks`
+（模型已经想好的闭包子任务）；不给 `tasks` 就内核自己拆一次（一次 `llm_chat`，`stream=false`，
+输出 `{"title","steps":[{"title","prompt","mode"}]}`）。
+
+**闭包是硬要求**：子任务的 prompt 必须写清做什么/在哪儿做/做成什么样，因为子 agent **看不到**
+这段对话。子 agent 继承父轮次的 provider/model/`allow_paths`/exec 围栏/persona，**拿不到**
+`toolkit_subagent` 本身（`TurnOptions::subagent_depth` + 工具清单收窄 + 工具本身再拒一次）——
+套娃不是调用者要的。
+
+### 池：`ro` 并行、`rw` 独占
+
+`Pool`（`src/subagent.cpp`）：池大小 `subagent_pool_size`（默认 4，**0 = 工具根本不上模型的桌**，
+`src/agent.cpp` 里从 tools_json 里剔掉）。规则与队列版一致（`sched/planning.py` 的 `check_modes`）：
+`ro` 与 `ro` 可以同时跑；**`rw` 独占**——它跑的时候没有别的子任务在跑，它在跑的时候也不许别人起。
+理由是同一个：工作区是一份，两个会写的任务同时改一个文件，谁赢取决于时序。
+
+`ro` 子任务跑在**只读角色**下：`read_only=true`（文件工具的写/删/移被工具层拒）+ 显式
+`options.tools` 白名单（没有 `toolkit_exec`/`toolkit_memory`/`toolkit_agent_doc`——命令能写任何
+东西，那两个会改共享状态）。**`Role.tools` 只是提示不是强制**，强制必须走 `options.tools`
+（`src/agent.cpp` 的 `tool_allowed_by`）。
+
+### 子轮次的事件绝不能叫 done/error/stopped
+
+服务端 `ChatTurn::observe_event` 把 `done`/`error`/`stopped`/`budget` 当作**父轮次**的终态——
+子任务跑完就把父轮次判成结束了。所以子事件全部改名成 `type="subagent"` + `phase`
+（`plan`/`start`/`tool`/`result`/`done`），子轮次自己的 `done` 被丢掉。网页上是一块「子 agent」
+面板（标题 + ro/rw + 状态点 + 秒数），跟着 SSE 走；**不转发子任务的正文流**（几个子 agent 的
+token 灌一个气泡没法读），要看正文去它自己的会话。
+
+### 父轮次的钱袋子要看得见子 agent 花的
+
+子轮次是**真的轮次**（同一个 `Agent::run_turn`），花的是父轮次的钱。所以池把子轮次的 usage 挂在
+工具结果上（`meta["usage"]`），父轮次把它加进 `tokens_used()`——一轮通过池子买来的一百次模型
+调用不能看起来像没花钱。子任务写出的文件也并进**父会话**的产物清单（`meta["artifacts"]`）。
+
+### 真坑：子会话被「别的会话的近期对话」引用回父上下文
+
+`build_tail_block` 有一段「别的会话的近期对话」（`Workspace::recent_conversation`）。子任务用的是
+**同一个工作区**里的独立会话，于是**父轮次第二轮请求的提示词里出现了子任务的闭包提示词**——
+父模型自己写的提示词被抄回来喂给它自己；反方向也一样（子轮次引用到父会话的对话，「闭包」就漏了）。
+smoke 测试里表现为「父请求被误判成子请求」，一连串用例连锁塌。
+
+修法：`SessionInfo` 加 `subagent_parent`（父会话 id，随会话落盘），`recent_conversation` **跳过
+带它的会话**（子任务是干活，不是人话会话）；子轮次的尾块再把父会话排除掉（`RecentQuery::
+exclude_session_ids`）。顺带把「子任务不能套娃」也钉住。
+
+### 回归
+
+`tests/smoke_subagent.py` 39 项，假 provider 用**闸门**证明并行（两个子任务的请求必须同时在飞，
+否则 5 秒超时失败），并钉住：只读子任务拿不到 `toolkit_exec`、内核拆分走一次规划调用、子任务会话
+真的落了盘、产物并进父会话、SSE 里有 `subagent` 事件而**没有**把父轮次提前判成结束、父预算累计、
+`subagent_pool_size: 1` 串行、`0` 时工具不出现。
+
+写 mock 时踩的一个坑：**「最后一条消息是 tool」不等于「工具结果回来了」**——内核在上下文末尾会追加
+一条 system 消息（尾块），所以判据得是「**存在** role==tool 的消息」。
