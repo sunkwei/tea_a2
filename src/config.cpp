@@ -18,11 +18,22 @@ namespace tea {
 /// a gateway that does not know the field never sees it.
 ///
 /// "none" and "off" both mean "do not think", but they are not the same
-/// spelling: a gateway picks one. Xiaomi's MiMo answers 400 to "off" and
-/// wants "none" - so both are offered and the value goes on the wire as it
-/// is (the caller knows their gateway, tea_a2 does not).
+/// spelling: a gateway picks one. Measured against the gateways we know
+/// (2026-12-08): DeepSeek wants "none" and answers 400 to "off"
+/// ("unknown variant `off`, expected one of `none`, `minimal`, `low`,
+/// `medium`, `high`, `xhigh`, `ultra`, `max`"); Xiaomi's MiMo answers 400 to
+/// "off" as well. So "none" is the spelling that works - but some models
+/// refuse it too (MiniMax's M3.1/M4 answer 400: "requires adaptive
+/// thinking"), and for those no spelling of this field turns thinking off.
+/// The value goes on the wire as it is (the caller knows their gateway,
+/// tea_a2 does not).
+///
+/// "ultra" is DeepSeek's own level (above "xhigh"); it is not part of the
+/// OpenAI set, so it used to be missing from this list even though the
+/// gateway accepted it.
 const char* const kReasoningEfforts[] = {
-    "auto", "none", "off", "minimal", "low", "medium", "high", "xhigh", "max"};
+    "auto", "none", "off", "minimal", "low", "medium", "high", "xhigh",
+    "ultra", "max"};
 const int kReasoningEffortCount =
     static_cast<int>(sizeof(kReasoningEfforts) / sizeof(kReasoningEfforts[0]));
 

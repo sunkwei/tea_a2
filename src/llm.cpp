@@ -25,7 +25,7 @@ namespace {
 /// "none" is the spelling for "do not think" on gateways that answer 400 to
 /// "off" (Xiaomi's MiMo: none / low / medium / high).
 const char* const kEfforts[] = {"auto", "none", "off", "minimal", "low", "medium",
-                                "high", "xhigh", "max"};
+                                "high", "xhigh", "ultra", "max"};
 const int kEffortCount = static_cast<int>(sizeof(kEfforts) / sizeof(kEfforts[0]));
 
 
@@ -845,7 +845,7 @@ bool apply_knob_overrides(ChatRequest* req, const nlohmann::json& body,
         }
         if (!known) {
           LOG_WARN("llm: unusual reasoning_effort '", effort,
-                   "' (known: auto/off/minimal/low/medium/high/xhigh/max) - "
+                   "' (known: auto/off/minimal/low/medium/high/xhigh/ultra/max) - "
                    "it goes on the wire unchanged");
         }
       }

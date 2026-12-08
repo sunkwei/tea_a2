@@ -189,7 +189,7 @@ provider 卡片上的「**模型配置**」按钮打开一个对话框：这个 
 |---|---|---|
 | `max_context_tokens` | 上下文窗口 | 按 128000 估 |
 | `max_output_tokens` | 单次输出上限 | 用 provider 的默认 |
-| `reasoning_effort` | 思考强度：`none` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | `auto`：**不发这个字段** |
+| `reasoning_effort` | 思考强度：`none` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `ultra` / `max` | `auto`：**不发这个字段** |
 | `temperature` | 采样温度（0–2） | 不带这个字段 |
 | `top_p` | 核采样（0–1） | 不带这个字段 |
 | `top_k` | 只取前 k 个（vLLM / Ollama 一类网关） | 不带这个字段 |
@@ -205,10 +205,23 @@ provider 卡片上的「**模型配置**」按钮打开一个对话框：这个 
 - **`auto` 的思考强度同样不发。** 只有模型自己声明了 `supports_reasoning: true`，
   而且强度不是 `auto` 时，`reasoning_effort` 才会真的进到请求里——一个不会思考的
   模型不该被要求思考。
-- **「不思考」有两种拼法，网关只认一种。** `none` 和 `off` 都表示不思考，但值是
-  原样上线的：小米 MiMo 只认 `none`（写 `off` 会 400：`reasoning_effort must be
-  one of 'none', 'low', 'medium' or 'high'`），DeepSeek 一类认 `off`。写错了会
-  报错，不会被悄悄忽略。
+- **「不思考」的拼法要问那个网关。** `none` 和 `off` 都表示不思考，但值是原样上线的，
+  网关认哪个就写哪个。**实测（2026-12-08，对着真网关打）**：
+  - **DeepSeek 认 `none`**，写 `off` 直接 400：*unknown variant `off`, expected one of
+    `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `ultra`, `max`*。
+  - **MiniMax 也认 `none`**（`off` 同样 400：*invalid reasoning_effort: "off" (allowed:
+    low, medium, high, xhigh, max)*）。
+  - 小米 MiMo 也只认 `none`（写 `off` 会 400：*reasoning_effort must be one of
+    'none', 'low', 'medium' or 'high'*）。
+
+  写错了会**报错**，不会被悄悄忽略。⚠️ **`none` 也不是万能的**：MiniMax 的 M3.1-Flash
+  与 M4 要的是 *adaptive thinking*，给 `none` 一样 400（*requires adaptive thinking*）——
+  **那两个模型关不掉思考**，只能换模型。
+- **有些网关的「关思考」不走 `reasoning_effort`。** MiniMax 有自己的字段：写
+  `extra_body: {thinking: {type: disabled}}`，**M3 认这个**（实测思考从 366 字降到 0）；
+  但 M3.1-Flash / M4 认不了（一样 400），它们就是要思考。
+- **`ultra` 是 DeepSeek 自己的档位**（在 `xhigh` 之上），不是 OpenAI 那套，但网关认，
+  所以界面的候选值里也有它。
 - **容量可以写 `128K` / `1M`。** 界面两种都认，文件里存的是数字。
 - **第一个模型是这个 provider 的默认模型。** 对话框里的「设为默认」把它挪到第一位。
 - **改一个字段不会抹掉别的。** 请求里没带的字段保持文件里的原值；带 `null` 的字段

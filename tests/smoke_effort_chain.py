@@ -137,6 +137,11 @@ providers:
         supports_tools: true
         supports_reasoning: false
         reasoning_effort: %s
+      ultra_model:
+        max_context_tokens: 32768
+        supports_tools: true
+        supports_reasoning: true
+        reasoning_effort: %s
 """
 
 
@@ -147,7 +152,7 @@ def start_server(binary, tmp, mock_port, tag, machine_effort, workspace_effort):
     # auto_model 用机器级/工作区级的值；low_model 与 noreason_model 各钉一个值，
     # 用来分辨「模型级优先」和「supports_reasoning 闸」。
     with open(os.path.join(home, "provider.yaml"), "w", encoding="utf-8") as f:
-        f.write(PROVIDER_YAML % (mock_port, "auto", "low", "high"))
+        f.write(PROVIDER_YAML % (mock_port, "auto", "low", "high", "ultra"))
     if machine_effort:
         with open(os.path.join(home, "tea_agent.yaml"), "w", encoding="utf-8") as f:
             f.write("settings:\n  reasoning_effort: %s\n" % machine_effort)
@@ -251,6 +256,18 @@ def main():
         r = ask_llm(port, {"model": "noreason_model", "prompt": "hi"})
         check("a model without supports_reasoning is not asked to think",
               r["wire"] == "<absent>", r)
+
+        # 网关自己的档位（DeepSeek 的 ultra）原样上线——它不在 OpenAI 那套里，
+        # 但网关认，所以不能当「拼错了」丢掉（2026-12-08 实测）。
+        r = ask_llm(port, {"model": "ultra_model", "prompt": "hi"})
+        check("a gateway-specific level goes on the wire unchanged",
+              r["wire"] == "ultra", r)
+
+        # 设置页的候选值里有 ultra（前端照这份列表画下拉）
+        _, prov = call(port, "GET", "/api/providers")
+        offered = (prov or {}).get("reasoning_efforts") or []
+        check("the settings page is offered ultra",
+              "ultra" in offered, offered)
         stop(proc)
 
         # ---- 2) 全局设了 high：模型级 auto 跟到 high ------------------

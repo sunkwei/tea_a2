@@ -7416,13 +7416,14 @@
   // 那边是唯一的真相；这里的标签只是给人看的。
   var MODEL_EFFORTS = [
     ['auto', '自动（跟随全局设置）'],
-    ['none', '关闭思考（none）'],
-    ['off', '关闭思考（off）'],
+    ['none', '关闭思考（none）——多数网关认这个'],
+    ['off', '关闭思考（off）——实测 DeepSeek / MiniMax 收到它都 400'],
     ['minimal', '最低'],
     ['low', '低'],
     ['medium', '中'],
     ['high', '高'],
     ['xhigh', '很高'],
+    ['ultra', '超高（ultra，DeepSeek 自己的档位）'],
     ['max', '最高']
   ];
   var MODEL_EFFORT_LABELS = {};
@@ -7495,8 +7496,15 @@
     var PRESETS = [
       { id: 'think', name: '全力思考', desc: '打开思考能力，思考强度设为「高」', apply: function (m) {
           m.reasoning.checked = true; m.effort.value = 'high'; } },
-      { id: 'nothink', name: '关闭思考', desc: '思考强度设为「关闭」', apply: function (m) {
-          m.reasoning.checked = false; m.effort.value = 'off'; } },
+      // 「关闭思考」= **要求**网关别想，所以强度写 none（实测 DeepSeek 认 none，
+      // 认 off 会 400）。而且「思考」那一格必须**勾着**——不勾的话 tea_2 压根不会
+      // 把这个字段发出去（模型级的值受 supports_reasoning 闸门约束），网关于是按
+      // 自己的默认来，照样思考。原来的写法（取消勾选 + 填 off）两处都落空：
+      // 字段没上线，而 off 这个拼法 DeepSeek / MiniMax 都不认。
+      // 这个预设只对**认 none 的网关**管用：MiniMax 的 M3.1/M4 强制思考（给 none
+      // 也 400），M3 不认这个字段（要 extra_body 的 thinking:disabled）。
+      { id: 'nothink', name: '关闭思考', desc: '强度设为 none，要求网关别想（网关不认会报错）', apply: function (m) {
+          m.reasoning.checked = true; m.effort.value = 'none'; } },
       { id: 'text', name: '纯文本', desc: '不看图', apply: function (m) {
           m.vision.checked = false; } },
       { id: 'stable', name: '采样：稳定', desc: 'temperature 0.2 / top_p 0.9', apply: function (m) {
@@ -7649,10 +7657,14 @@
           effortHint.textContent = '没勾「思考」，这个值不会发给 provider';
         } else if (!ev || ev === 'auto') {
           effortHint.textContent = 'auto = 跟随全局设置；全局那层也是 auto 时才不发这个字段';
+        } else if (ev === 'none' || ev === 'off') {
+          effortHint.textContent = '「不思考」要网关认这个拼法：实测 DeepSeek 认 none'
+            + '（写 off 会 400）；MiniMax 的 M3.1/M4 强制思考（给 none 也 400），'
+            + 'M3 要 extra_body 的 thinking:disabled';
         } else {
           effortHint.textContent = '';
         }
-        effortHint.classList.toggle('warn', !reasoning.checked);
+        effortHint.classList.toggle('warn', !reasoning.checked || ev === 'none' || ev === 'off');
       }
       entry.refresh = refresh;
 

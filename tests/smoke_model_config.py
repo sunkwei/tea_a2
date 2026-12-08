@@ -217,11 +217,13 @@ def main():
               info.get("has_top_k") is False and
               info.get("has_seed") is False, info)
         # "none" is in the list: a gateway that wants "none" for "do not
-        # think" (Xiaomi's MiMo) has to be able to say so.
+        # think" (Xiaomi's MiMo) has to be able to say so. "ultra" is
+        # DeepSeek's own level - not part of the OpenAI set, but the gateway
+        # accepts it (measured 2026-12-08), so it has to be offered too.
         check("the reasoning levels are offered",
               body.get("reasoning_efforts") == ["auto", "none", "off", "minimal",
                                                 "low", "medium", "high", "xhigh",
-                                                "max"],
+                                                "ultra", "max"],
               body.get("reasoning_efforts"))
         mini = providers.get("acme", {}).get("model_info", {}).get("acme-mini", {})
         check("a sampling knob that WAS set is readable",

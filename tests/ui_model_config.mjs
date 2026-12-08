@@ -318,6 +318,51 @@ try {
     acme2 && acme2.models[0] === 'acme-new', JSON.stringify(acme2 && acme2.models));
   check('the removed model is gone from the running agent too',
     acme2 && acme2.models.indexOf('acme-mini') < 0, JSON.stringify(acme2 && acme2.models));
+
+  // The 「关闭思考」 preset must actually reach the provider.
+  //
+  // It used to be a no-op in two ways at once: it cleared the 「思考」 capability
+  // flag (and a model-level effort is only sent when that flag is on - the gate
+  // is in llm.cpp), and it wrote "off", which DeepSeek and MiniMax both answer
+  // with a 400. So it turned thinking off nowhere. Now it writes "none" and
+  // keeps the flag on, so the value goes on the wire.
+  await evalJs(`(function(){
+    var card = document.querySelectorAll('#settings-providers .prov')[0];
+    var bs = card.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) {
+      if (bs[i].textContent.indexOf('模型配置') >= 0) { bs[i].click(); return true; }
+    }
+    return false;
+  })()`);
+  await sleep(1200);
+  await evalJs(`(function(){
+    var bs = document.querySelectorAll('#dialog .mcfg-presets .btn');
+    for (var i = 0; i < bs.length; i++) {
+      if (bs[i].textContent.indexOf('关闭思考') >= 0) { bs[i].click(); return true; }
+    }
+    return false;
+  })()`);
+  await sleep(400);
+  const preset = await evalJs(`(function(){
+    var rows = document.querySelectorAll('#dialog .mcfg-row');
+    var out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var texts = rows[i].querySelectorAll('.mcfg-text');
+      var caps = rows[i].querySelectorAll('.mcfg-caps input');
+      out.push({
+        effort: texts.length ? texts[0].value : '',
+        // the capability flags are tools / reasoning / vision, in that order
+        reasoning: caps.length > 1 ? caps[1].checked : null
+      });
+    }
+    return out;
+  })()`);
+  check('the 「关闭思考」 preset asks the provider not to think',
+    (preset || []).length > 0 && preset.every((r) => r.effort === 'none'),
+    JSON.stringify(preset));
+  check('...and keeps the 「思考」 flag on, so the value is actually sent',
+    (preset || []).length > 0 && preset.every((r) => r.reasoning === true),
+    JSON.stringify(preset));
 } catch (e) {
   check('no exception', false, e && e.stack ? e.stack : String(e));
 } finally {
