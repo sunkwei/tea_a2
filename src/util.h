@@ -72,6 +72,10 @@ std::string join(const std::vector<std::string>& parts, const std::string& sep);
 
 /// Truncate to at most `max_bytes` without splitting a UTF-8 sequence.
 std::string truncate_utf8(const std::string& s, size_t max_bytes, bool* truncated = nullptr);
+
+/// The **last** max_bytes of `s` (the tail), cut on a UTF-8 character boundary.
+/// The counterpart of truncate_utf8(), which keeps the head.
+std::string truncate_utf8_tail(const std::string& s, size_t max_bytes);
 /// Drop a trailing incomplete UTF-8 sequence (and, with `head`, a leading one).
 /// A file cut in the middle of a multi-byte character would make the whole
 /// tool result invalid UTF-8 - and the JSON layer refuses to serialise that,

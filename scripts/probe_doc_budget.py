@@ -39,6 +39,10 @@ import unicodedata
 # The prompt budget for agent.md. Keep in sync with src/agent.cpp:
 #   constexpr std::size_t kAgentDocPromptBytes = 6000;
 AGENT_PROMPT_BYTES = 6000
+# How the prompt budget is split when agent.md is too long: the head (the
+# index) and the tail (the newest entries) both survive (src/agent.cpp).
+AGENT_DOC_HEAD_BYTES = 4000
+AGENT_DOC_TAIL_BYTES = 1600
 
 AGENT_DOC = os.path.join(".tea_agent_run", "agent.md")
 SHARED_DOC = "tea_a2_agent.md"
@@ -66,25 +70,33 @@ def probe_agent_doc(root):
 
     raw = open(path, "rb").read()
     size = len(raw)
-    visible = min(size, AGENT_PROMPT_BYTES)
+    head_bytes, tail_bytes = AGENT_DOC_HEAD_BYTES, AGENT_DOC_TAIL_BYTES
     print("agent.md      : %d B on disk" % size)
     print("  prompt cap  : %d B (src/agent.cpp, kAgentDocPromptBytes)" % AGENT_PROMPT_BYTES)
-    print("  reaches the prompt : %d B (%.0f%%)" % (visible, 100.0 * visible / size))
+    print("  split       : head %d B + tail %d B (the middle is dropped)"
+          % (head_bytes, tail_bytes))
 
     if size <= AGENT_PROMPT_BYTES:
+        print("  reaches the prompt : %d B (%.0f%%) -- the whole file"
+              % (size, 100.0 * size / size))
         print("  OK -- the whole file is injected")
         return True
 
+    visible = head_bytes + tail_bytes
+    print("  reaches the prompt : %d B (%.0f%%)"
+          % (visible, 100.0 * visible / size))
     print("  OVER BUDGET -- %d B (%.0f%%) never reaches the model"
           % (size - visible, 100.0 * (size - visible) / size))
-    tail = raw[AGENT_PROMPT_BYTES:].decode("utf-8", errors="ignore")
-    cut = [l.strip() for l in tail.split("\n") if l.strip().startswith("- ")]
-    print("  entries below the cut: %d" % len(cut))
+    # The head keeps the index; the tail keeps the newest entries (op=append
+    # writes at the end). The middle is what the model cannot see.
+    middle = raw[head_bytes:size - tail_bytes].decode("utf-8", errors="ignore")
+    cut = [l.strip() for l in middle.split("\n") if l.strip().startswith("- ")]
+    print("  entries in the dropped middle: %d" % len(cut))
     for line in cut[:5]:
         print("     - %s" % line[:96])
-    print("  -> the cut keeps the HEAD, so these are the entries the model")
-    print("     cannot see. Move project-level knowledge to %s and keep" % SHARED_DOC)
-    print("     only machine-specific facts here.")
+    print("  -> the head (the index) and the tail (the newest entries) both")
+    print("     survive; only the middle is cut. Keep this file an INDEX and")
+    print("     point at %s / workspace memory for the detail." % SHARED_DOC)
     return False
 
 

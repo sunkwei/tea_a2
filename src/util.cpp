@@ -366,6 +366,16 @@ std::string truncate_utf8(const std::string& s, size_t max_bytes, bool* truncate
   return s.substr(0, cut);
 }
 
+std::string truncate_utf8_tail(const std::string& s, size_t max_bytes) {
+  if (s.size() <= max_bytes) return s;
+  size_t cut = s.size() - max_bytes;
+  // The first bytes of the tail may be the continuation of a character that
+  // started before the cut - move forward to the next lead byte so the tail
+  // is whole characters (the continuation bytes are 10xxxxxx).
+  while (cut < s.size() && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) ++cut;
+  return s.substr(cut);
+}
+
 void trim_utf8_edges(std::string* s, bool head) {
   if (!s || s->empty()) return;
   // How many bytes the character at the edge needs.

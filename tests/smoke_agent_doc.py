@@ -139,6 +139,14 @@ class MockProvider(BaseHTTPRequestHandler):
                             "call_replace")
         elif "SCENARIO=scripts" in last_user:
             self._tool_call("toolkit_agent_doc", {"op": "scripts"}, "call_scripts")
+        elif "SCENARIO=bigdoc" in last_user:
+            # Long enough that the injected copy has to be cut. The three
+            # markers tell us which part of the file survived.
+            self._tool_call("toolkit_agent_doc",
+                            {"op": "append",
+                             "text": "HEAD_FILLER " * 400 + " MIDDLE_ONLY_MARKER " +
+                                     "TAIL_FILLER " * 200 + " TAIL_ONLY_MARKER"},
+                            "call_bigdoc")
         elif "SCENARIO=overflow" in last_user:
             self._tool_call("toolkit_agent_doc",
                             {"op": "append", "text": "X" * (40 * 1024)},
@@ -342,6 +350,22 @@ providers:
         text = open(doc_path, encoding="utf-8").read()
         check("the rewritten document is what was written",
               "rewritten by the test" in text and "pytest needs" not in text, text)
+
+        # ---- over budget: the head AND the tail both reach the prompt ------
+        # op=append writes at the END of the file, so a cut that keeps only the
+        # head would hide every entry the model had just written.
+        events = run_turn(agent_port, wid, "bigdoc")
+        r = tool_results(events).get("toolkit_agent_doc")
+        check("the big append succeeds", r is not None and r.get("ok"), r)
+        size = os.path.getsize(doc_path)
+        check("the file is over the prompt budget", size > 6000, size)
+        cut_prompt = system_prompt(MockProvider.records[-1])
+        check("the head of agent.md reaches the prompt",
+              "## Pitfalls" in cut_prompt, cut_prompt[:200])
+        check("the newest entry (the tail) reaches the prompt too",
+              "TAIL_ONLY_MARKER" in cut_prompt, cut_prompt[-300:])
+        check("only the middle is dropped",
+              "MIDDLE_ONLY_MARKER" not in cut_prompt, cut_prompt[:200])
 
         # ---- the size cap is enforced, not silently ignored -----------------
         events = run_turn(agent_port, wid, "overflow")

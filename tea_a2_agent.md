@@ -460,11 +460,13 @@ turn ended」）。
 | 层 | 放什么 | 怎么进来 |
 | --- | --- | --- |
 | 工作区记忆 | 本机特有、跨会话要用的结论 | 按权重注入 |
-| `agent.md` | 本机特有、每轮都要用的（命令、坑） | 每轮注入，**上限 6000 字节** |
+| `agent.md` | 一份**索引**：每轮都要用的（命令、坑）+ 细节在哪 | 每轮注入，**上限 6000 字节**，超出时头尾都留 |
 | 本文件 | 项目级约定（跨机器共享） | 在 git 里，按需读 |
 | `journal/` | 过程记录（今天做了什么） | 按天一页，按需读 |
 
-- **agent.md 只放本机特有的事，且必须小于 6000 字节**：每轮注入上下文只取前 6000 字节，超出从**尾部**截断（`src/agent.cpp` 的 `kAgentDocPromptBytes`）。被砍掉的恰恰是最新、最该被看见的那几条——本机 2026-12-05 之前就是这样：`agent.md` 26 KB，实际只有 23% 进过上下文，当天上午写下的「多行 commit message 会被 cmd 截断」在字节 25986 处，模型根本没看见。
+- **agent.md 是一份索引，不是一份文档**：一行一条，写清「是什么」+「**细节在哪**」（文件、小节标题、记忆条目）。细节写在被指向的地方；写进 `agent.md` 的段落每轮都要注入一次，等于每轮付钱。指针指向的落点就那几处：本文件（项目级）、workspace memory（本机/部署/通道的事实）、`.tea_agent_run/journal/YYYY-MM-DD.md`（今天做了什么）、`.tea_agent_run/scripts/`（脚本，只记路径）。
+- **注入预算是 6000 字节**（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出时**头尾都留、中段省略**（2026-12-08 改的）。以前只留头，而 `op=append` 写在文件末尾 ⇒ 新写的条目第一条就消失：本机 2026-12-05 之前 `agent.md` 26 KB，实际只有 23% 进过上下文，当天上午写下的「多行 commit message 会被 cmd 截断」在字节 25986 处，模型根本没看见。索引化之后文件停在 6 KB 以内，全文都进得去。
+- **磁盘上限 32 KB**（`src/workspace.cpp` 的 `kAgentDocMaxBytes`），超了 `op=append` 直接报错并要求 `op=replace` 合并，别静默把 prompt 撑大。
 - **项目级约定只存一份**，就在本文件；各工作区的 `agent.md` 只留指针，别各存一份。
 - **本文件的目录要覆盖全部章节**：以前目录只列了 75 节里的 15 节，80% 的内容从目录进不去。
 
@@ -516,6 +518,37 @@ turn ended」）。
 - 2026-12-04T12:24:25Z 验证用的构建走 `build-review`（另一个 MinGW build 目录，同一源码同一编译器，增量编 `--target tea_agent`）：build-mingw 的 exe 就是常驻实例，重链接会把它换新重启、掐掉当前这一轮。测试就用 `build-review\bin\tea_agent.exe`。
 - 2026-12-05T05:18:53Z 2026-12-05: 问 provider「哪种请求形状会被拒 / reasoning_effort 有没有用」的探针存成 `.tea_agent_run/scripts/probe_provider_shapes.py` 和 `probe_reasoning_effort.py`（读 tea home 的 provider.yaml 取 key，不打印 key）；实测 MiniMax 拒「全是 system 消息」的请求、认 low/medium/high/xhigh/max（off 会 400）。改动用 `build-review` 构建，别动常驻的 `build-mingw` 实例。
 - 2026-12-05T06:26:56Z **多行 commit message 走 cmd 会被截断**：`git commit -m "标题\n正文…"` 经 cmd 包装后换行被当命令分隔符 → 正文只剩标题（中文还会被 cmd 当命令报错）。改用 `git commit -F <文件>`（文件用 python 写 UTF-8/LF）；验证用 python 读 `git cat-file commit HEAD`——cmd 直接打印中文行会被吞掉看着像丢内容。
+
+#### 搬回来的项目级条目（2026-12-08 从各工作区的 agent.md 归位）
+
+`agent.md` 改成索引之后，这些条目在这里各存一份。agent.md 只留指针。
+
+- 交叉编译必须 `-DCMAKE_SYSTEM_NAME`（preset），只换编译器不算交叉编译。
+- MinGW：必须用 `x86_64-w64-mingw32-g++-posix`（win32 线程模型版 GCC 12 的 `<mutex>` 是空的）；
+- aarch64：Linaro 6.5 静态版会炸（pthread_cond_wait）；用 Arm GNU 11.3 静态版（strip 用
+- `position:fixed` 的提示框别用 `left`+`max-width`，用 `right`+固定 `width`。深色模式颜色必须是 `:root` 变量。
+- 进 JSON 的文本先 `sanitize_utf8()`；provider 给的字节解析前先清洗；`dump_json()` 用 error_handler=replace；
+- **程序运行期输出用英文**（用户 2026-11-09 要求）：中文只留文档和注释。
+- **改了 printf 的占位符要数一遍**（1.2.5 修的就是这个）。
+- 打包 zip 要**在暂存目录里打**，只 strip 暂存副本，先清 `__pycache__`；发版前 `rm -rf release/tmp`。
+- ⚠️ **远端装自动升级的脚本必须 `chmod +x`**：少了它 systemd 报 `ExecMainStatus=203`（exec 失败），
+- **远端 ssh 用 `bash -c '<整条命令>'` 执行** → `pkill -f "xxx"` 会匹配到**自己那条命令行**并杀掉会话
+- **本机 rsync 3.2.7 没有 `--retries/--retry`**（只有 `--partial`/`--timeout`）→ 重试用 shell 循环。
+- 后台起的服务会随 shell 死 → `setsid nohup … &`；但**服务要用 systemd 托管**。
+- **别在自己身上 restart 自己**：`a2.service`（8383）就是跑着当前这轮的进程，重启 = 掐掉自己（exit 143）。
+- **部署别先 stop**：先 `GET /api/chat/turns` 查有没有在跑的轮次 → `mv` 新二进制上去（原子替换，
+- 队列的 API 统一信封 `{code,message,request_id,data}`；客户端先问 health 里的 `version`。
+- `py36_compat.py` 会重写 `from http.server import …ThreadingHTTPServer` 的导入写法 → 新文件按它的规范形式写。
+- **远端偶尔有别的会话推的提交** → 推之前先 `git fetch` + `git rebase origin/main`，别硬推。
+- **broker 的中继端口池必须在 49152-65535**（否则启动直接报错退出）⇒ 写测试时别拿临时端口当 relay 池。
+- **「端口能连上」不能当 broker 的就绪判据**：本机临时端口区被一堆进程占着监听 → 改成等 broker 自己
+- **a2_tunnel 客户端本地端口被占时会打印 `cannot listen on 127.0.0.1:<port>` 但继续跑**，
+- 进程名被截断到 15 字符；`git stash push -u` 会把未跟踪文件也收进去。
+- **重链接正在运行的二进制不会 ETXTBSY**（ld 先 unlink）→ 旧进程跑旧 inode，新二进制要重启才生效。
+- ⚠️ **别整个 sched/ 覆盖**到远端：远端的 sched 可能**比仓库新**（也可能更旧 —— 要 diff 单个文件再传）。
+- ⚠️ **旧的二进制不认 `--print-registration`** → 它会**直接起服务**占住 8383 并把 broker 上的注册顶掉。
+- ⚠️ `docs/diagrams/` 被 `.git/info/exclude` 排除（配图放 `docs/images/tunnel/`）。
+- ⚠️ **改了带 `#ifdef _WIN32` 的代码，四个平台都要编一遍**。
 
 ## 模型配置页（设置页的「模型配置」）
 

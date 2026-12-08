@@ -2738,6 +2738,9 @@ ToolRegistry::ToolRegistry() {
         "durable, project-specific knowledge belongs: pitfalls you hit, non-obvious build/test "
         "commands, scripts you wrote under .tea_agent_run/scripts/, conventions to follow next "
         "time. Not for user preferences or one-off task state - use toolkit_memory for those. "
+        "Keep it an INDEX, not a document: one line per topic - a short description and WHERE THE "
+        "DETAIL LIVES (a file, a section heading, a memory note). A paragraph written here is "
+        "injected into every turn; the detail belongs in the place you point at. "
         "op=read returns the document; op=append adds one dated entry; op=replace rewrites the "
         "whole document (use it to merge/drop stale entries when appending complains about the "
         "size limit); op=scripts lists reusable scripts. 读取/维护工作区经验文件 agent.md。";

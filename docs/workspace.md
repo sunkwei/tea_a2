@@ -119,6 +119,10 @@ bool write_file_atomic(const std::string& path, const std::string& data, std::st
 
 - **有上限**：文件 32 KB，注入 prompt 的那部分再截到 6 KB。超过上限时 `op=append` 直接报错并
   要求用 `op=replace` 合并/删除过期条目，绝不静默把 prompt 撑大。
+- **截断留头也留尾**：注入副本超预算时，头部（索引）与尾部（最新的条目）都保留，中段省略——
+  `op=append` 写在文件末尾，只留头的话新写的条目反而第一条就消失。
+- **它是索引，不是文档**：一行一条，写清「是什么」+「细节在哪」（文件、小节、记忆条目）。
+  细节写在被指向的地方；写在这里的段落每轮都要付钱。
 - **可人工维护**：内置 UI 的「记忆」页上方就是它的编辑框（带未保存提示与还原），
   `GET/PUT /api/workspaces/{id}/agent-doc` 也能直接读写；文件本身就是纯 Markdown，
   用编辑器改也行。

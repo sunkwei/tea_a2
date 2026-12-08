@@ -58,6 +58,35 @@ constexpr std::size_t kSystemPromptMaxBytes = 64u * 1024u;
 /// the model and the human editing it; the guidance block above them explains
 /// what belongs here (and what belongs in memory.json instead).
 const char* const kAgentDocTemplate =
+    "# agent.md - workspace experience (an index)\n"
+    "\n"
+    "Maintained with `toolkit_agent_doc`; edited by hand is fine too.\n"
+    "\n"
+    "It is an INDEX, not a document: one line per topic - a short description and\n"
+    "**where the detail lives** (a file, a section, a memory note). This file is\n"
+    "injected into the system prompt of every turn, so a paragraph written here is\n"
+    "paid for on every turn - the detail belongs in the place the line points at:\n"
+    "  * project-level (code, build, release, design) -> the repo's dev notes (in git)\n"
+    "  * this machine / deployment / channel facts -> workspace memory\n"
+    "  * what happened on a given day -> journal/YYYY-MM-DD.md\n"
+    "  * reusable scripts -> .tea_agent_run/scripts/ (record the path, not the code)\n"
+    "\n"
+    "Keep it short: one line per entry, delete what is no longer true instead of piling\n"
+    "up history.\n"
+    "\n"
+    "## Overview\n"
+    "\n"
+    "## Commands & scripts worth reusing\n"
+    "\n"
+    "## Pitfalls\n"
+    "\n"
+    "## Conventions\n";
+
+/// The template as it was before 2026-12-08. A workspace opened with an
+/// older binary still carries this text; it says just as little as the new
+/// one, so it must still count as pristine (otherwise importing a workspace
+/// bundle would report a conflict over a file that holds nothing).
+const char* const kAgentDocTemplateLegacy =
     "# agent.md - workspace experience\n"
     "\n"
     "Accumulated by the agent for THIS workspace. Maintained with `toolkit_agent_doc`;\n"
@@ -850,7 +879,8 @@ std::string Workspace::load_agent_doc(bool* truncated) const {
 bool Workspace::agent_doc_is_pristine() const {
   std::string text;
   if (!read_file(agent_doc_file(), &text)) return true;  // no file at all
-  return trim(text) == trim(kAgentDocTemplate);
+  const std::string body = trim(text);
+  return body == trim(kAgentDocTemplate) || body == trim(kAgentDocTemplateLegacy);
 }
 
 bool Workspace::save_agent_doc(const std::string& content, std::string* err) const {

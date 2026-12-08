@@ -24,6 +24,14 @@ namespace {
 /// a smaller cap keeps the per-turn prompt cache stable and cheap.
 constexpr std::size_t kAgentDocPromptBytes = 6000;
 
+/// How the budget is split when agent.md is too long for the prompt: the head
+/// (the index) and the tail (the newest entries) both survive, the middle is
+/// dropped. The head used to take the whole budget, which meant the entries
+/// op=append had just added - they land at the end - were the first thing to
+/// disappear.
+constexpr std::size_t kAgentDocHeadBytes = 4000;
+constexpr std::size_t kAgentDocTailBytes = 1600;
+
 /// How many journal days the tail block points at. The days that have a
 /// page, newest first - the design says "the last three to seven days"
 /// (docs/memory-design.md 2.2). The pointer is one line per day; the page
@@ -637,9 +645,14 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
     std::string doc = workspace.load_agent_doc(&doc_truncated);
     doc = trim(doc);
     if (doc.size() > kAgentDocPromptBytes) {
-      bool cut = false;
-      doc = truncate_utf8(doc, kAgentDocPromptBytes, &cut) +
-            "\n... [agent.md truncated for the prompt; read the full file with toolkit_agent_doc]";
+      // The head AND the tail both survive. The head holds the index (what is
+      // where); the tail holds the newest entries - and op=append writes to the
+      // tail, so a head-only cut hid every entry the model had just added.
+      // Only the middle goes: it is the part a reader can look up on demand.
+      std::string head = truncate_utf8(doc, kAgentDocHeadBytes, nullptr);
+      std::string tail = truncate_utf8_tail(doc, kAgentDocTailBytes);
+      doc = head + "\n... [agent.md: 中段省略（超出注入预算）；完整文件用 toolkit_agent_doc 读] ...\n" +
+            tail;
       doc_truncated = true;
     }
     out << "Workspace experience (`.tea_agent_run/agent.md`, maintained by you across sessions)\n";
@@ -648,11 +661,13 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
     } else {
       out << doc << "\n";
     }
-    out << "Keep it current: when you hit something specific to THIS workspace that would save "
-           "time next session - a pitfall, a non-obvious command, a script you wrote - append a "
-           "one-line entry with toolkit_agent_doc (op=append). Put reusable scripts under "
-           "`.tea_agent_run/scripts/` and record their path here. Merge or drop stale entries "
-           "instead of piling up history.";
+    out << "Keep it an INDEX, not a document: one line per entry - a short description and "
+           "**where the detail lives** (a file, a section heading, a script path). The detail "
+           "belongs in the place you point at, not in here: this file is injected into every "
+           "turn, so a paragraph written here is paid for on every turn. When you learn "
+           "something, append one line with toolkit_agent_doc (op=append) naming the detail's "
+           "home; put reusable scripts under `.tea_agent_run/scripts/` and point at them here. "
+           "Merge or drop stale entries instead of piling up history.";
     if (doc_truncated) out << " (The copy above is truncated.)";
     out << "\n";
   }

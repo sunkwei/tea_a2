@@ -268,8 +268,9 @@ workspaces.json、拉取只写白名单里的文件（名单外的跳过并报�
 
 `tests/smoke_agent_doc.py` 覆盖工作区经验文件：打开工作区即生成带模板的 `agent.md` 与
 `scripts/`；每次模型请求的 system prompt 都带着它；`op=append` 落盘带日期并立刻出现在同一轮的
-下一次请求里；`op=read/replace/scripts` 各自生效；超过 32 KB 的 append 报错并提示压缩且不
-改动文件；`GET/PUT /api/workspaces/{id}/agent-doc` 能读、能改、超限报 400。
+下一次请求里；`op=read/replace/scripts` 各自生效；**超过 6 KB 的注入预算时，头部与尾部都进得去、
+只丢中段**（`op=append` 写在文件末尾，只留头的话新写的条目第一条就消失）；超过 32 KB 的
+append 报错并提示压缩且不改动文件；`GET/PUT /api/workspaces/{id}/agent-doc` 能读、能改、超限报 400。
 
 `tests/smoke_history_search.py` 覆盖历史搜索：跑两轮真对话（一个让模型答出 `MAGICTOKEN`，
 一个让它跑一条 `echo`），然后确认——说过的话能被搜到（并带出片段）、**命令的输出
