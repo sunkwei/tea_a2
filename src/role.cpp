@@ -157,6 +157,27 @@ bool parse_role_text(const std::string& text, const std::string& id, Role* out, 
     }
   }
 
+  // The reasoning effort of this stage. It is checked against the same table
+  // the settings page offers: a typo in a role file would otherwise go on the
+  // wire unchanged and the gateway would answer 400 for the whole turn.
+  const YAML::Node effort = root["reasoning_effort"];
+  if (effort && effort.IsDefined() && !effort.IsNull()) {
+    if (!effort.IsScalar()) {
+      if (err) *err = "reasoning_effort must be a string";
+      return false;
+    }
+    const std::string v = to_lower(trim(effort.as<std::string>()));
+    bool known = false;
+    for (int i = 0; i < kReasoningEffortCount; ++i) {
+      if (v == kReasoningEfforts[i]) { known = true; break; }
+    }
+    if (!known) {
+      if (err) *err = "reasoning_effort '" + v + "' is not a known level";
+      return false;
+    }
+    role.reasoning_effort = v;
+  }
+
   const YAML::Node read_only = root["read_only"];
   if (read_only && read_only.IsScalar()) {
     const std::string v = to_lower(trim(read_only.as<std::string>()));
@@ -379,6 +400,7 @@ nlohmann::json Role::to_json() const {
   j["exec"] = ex;
   j["provider"] = provider;
   j["model"] = model;
+  j["reasoning_effort"] = reasoning_effort;
   j["read_only"] = read_only;
   j["builtin"] = builtin;
   nlohmann::json lim = nlohmann::json::object();

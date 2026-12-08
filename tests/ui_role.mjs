@@ -276,7 +276,7 @@ providers:
   await sleep(1200);
   p = await panel();
   check('the other workspace has the built-in roles',
-    p && p.items.length === 5 && p.items.join('|').indexOf('需求分析') >= 0,
+    p && p.items.length === 6 && p.items.join('|').indexOf('需求分析') >= 0,
     JSON.stringify(p && p.items));
   check('the chip follows the workspace', p && p.chip === '角色', JSON.stringify(p && p.chip));
   const bRoles = JSON.parse((await getJson(agentPort, `/api/workspaces/${widB}/roles`)).body);

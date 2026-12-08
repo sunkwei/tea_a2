@@ -189,12 +189,17 @@ model:                         # 这一阶段用哪个模型（省略 = 用机�
   model: deepseek-chat
 limits:                        # 这一阶段的预算（省略 = 用机器的上限）
   max_iterations: 120
+reasoning_effort: low          # 这一阶段钉死思考档位（省略 = 用模型/机器的设置）
 ```
 
 - `tools` 里的一项要么是工具名，要么是**一族**（结尾一个 `*`，例如 `mcp__*` 是所有
   MCP 服务器的工具）。清单与调用方给的取交集，角色只能让它更短。
 - `read_only: true` 是**工具层**的保证：`toolkit_file` 的 write/append/mkdir/delete/move
   一律被拒（不只是提示词里说一句「别改文件」）。
+- `reasoning_effort:`（`low` / `medium` / `high` / `xhigh` / …）钉死这一阶段的思考档位：
+  它**压过**模型级与全局设置，但**压不过**这一轮请求体里显式给的 `reasoning_effort`
+  （调用方更具体）。模型没声明 `supports_reasoning: true` 时这个字段不上线
+  （不认识的字段会让网关回 400）。
 - 一个文件也可以写**好几个**角色（YAML 的列表，每一项自己带 `id:`）——一份文件一个角色
   是为了好编辑，列表是给人一口气写完五个角色用的：
 
@@ -249,9 +254,9 @@ Commands this stage must not run: git push *
 网页上：顶栏有一个「角色」徽标（和「模型」一样是下拉），点一下换角色；「设置 → 角色」
 里可以新建、编辑（YAML）、删除、设为当前。
 
-### 内置的五个角色
+### 内置的六个角色
 
-agent 自带五个角色，**它们是程序里的模板，不是工作区里的文件**：工作区只放你自己做的
+agent 自带六个角色，**它们是程序里的模板，不是工作区里的文件**：工作区只放你自己做的
 角色。要改内置角色，先**复制**一份（`POST /api/workspaces/{id}/roles/{name}/copy`）——
 副本落在 `roles/<新id>.yaml`，是**普通角色**（可写、可删、能当当前角色），显示名带
 「（副本）」；复制拿到的永远是**原始模板**。工作区里有一个与内置角色**同名**的文件时，
@@ -264,6 +269,7 @@ agent 自带五个角色，**它们是程序里的模板，不是工作区里的
 | `design` | 项目设计 | 把已确认的需求变成架构、模块、接口、数据模型与技术方案 | 能写文件、能 `git add/commit/push`；围栏挡住 `rm -rf` / `git reset` / `git clean` 与**强推** |
 | `dev` | 开发 | 按需求与设计实现代码，保证可运行、可读、可测 | 能 `git add/commit/push`；围栏只挡**强推**；工具表里带 `mcp__*`（扩展层的工具照常用） |
 | `test` | 测试 | 测试计划、用例、执行验证、缺陷报告、回归跟踪 | 能写测试代码与报告、能 `git add/commit/push`；围栏挡住 `git reset --hard` 与**强推**；工具表里有 `toolkit_load_image`（核对界面截图） |
+| `abab` | 阿巴阿巴 | 只回答问题：能记事、能看图 | 工具表只有 `toolkit_memory` + `toolkit_load_image` 两个；`reasoning_effort: low` 把思考档位钉死；没有围栏（它压根不能跑命令） |
 | `ops` | 运维 | 部署、监控、告警、日志、容量、安全与回滚 | **git 只读**：能 `status` / `diff` / `log` / `show`，不能 `add` / `commit` / `push` / `pull` / `merge` / `rebase` / `reset` / `checkout` / `stash` / …；工具表里有 `toolkit_load_image`、`toolkit_fleet`（机群） |
 
 每个角色的「工具/能力」清单是按 a2 **真实存在**的工具写的

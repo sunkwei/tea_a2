@@ -462,6 +462,10 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
       }
       out << "\n";
     }
+    if (!role->reasoning_effort.empty() && role->reasoning_effort != "auto") {
+      out << "This stage thinks with reasoning_effort: " << role->reasoning_effort
+             << " - answer accordingly (do not plan a long chain of work).\n";
+    }
     if (!role->exec.deny.empty()) {
       out << "Commands this stage must not run: ";
       for (std::size_t i = 0; i < role->exec.deny.size(); ++i) {
@@ -1852,6 +1856,15 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     // Shared with /api/llm/chat, so both routes make the same decision about
     // what goes on the wire.
     apply_default_knobs(&request, st, model_info);
+    // The role's own thinking level. It beats the model and the machine
+    // setting (the stage is the more specific choice) but not a knob the
+    // caller sent for this turn (applied below). The same gate as the
+    // model-level value: a model that does not declare reasoning support is
+    // not asked to think - the field would be rejected by the gateway.
+    if (role && !role->reasoning_effort.empty() && role->reasoning_effort != "auto") {
+      request.reasoning_effort = role->reasoning_effort;
+      request.send_reasoning_effort = !model_info || model_info->supports_reasoning;
+    }
     if (!options.knob_overrides.is_null()) {
       std::string knob_err;
       if (!apply_knob_overrides(&request, options.knob_overrides, &knob_err)) {

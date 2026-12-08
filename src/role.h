@@ -48,6 +48,11 @@ struct Role {
   /// The model this stage runs on (optional; the caller's choice wins).
   std::string provider;
   std::string model;
+  /// How hard the model thinks in this stage ("low", "medium", ...). Empty =>
+  /// the model and the machine decide. A stage that names one wins over both
+  /// (the stage is the more specific choice); a knob the caller sent for this
+  /// turn still wins over it.
+  std::string reasoning_effort;
   /// The budget this stage may use (0 in a dimension => not set).
   TurnBudget limits;
   /// A read-only stage: the file tools may read and list, but not write,

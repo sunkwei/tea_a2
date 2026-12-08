@@ -52,7 +52,7 @@
 | `POST` | `/api/config/quickstart` | 首次运行快捷通道：`{"provider":"deepseek\|minimax\|mimo","api_key":"sk-…"}` → 生成并应用只含该 provider 的配置（DeepSeek 默认模型 `deepseek-flash`，MiniMax 默认模型 `MiniMax-M3.1-Flash`，小米 MiMo 默认模型 `mimo-v2.6-flash`）；key 不会出现在任何响应里。**生成的配置不查额度**（`supports_usage` 关着）：批量部署时每台设备都去问额度会把账号弄进风控；上传的 `provider.yaml` 不受此限。MiMo 的网关由 key 形状决定：`sk-…` → `api.xiaomimimo.com`，`tp-…`/`ttp-…` → `token-plan-cn.xiaomimimo.com`。配置成功后，**这台机器还没有任何工作区**时，服务端会把 **`$HOME` 注册成一个工作区**（对话、文件、记忆都要有个落脚的地方，默认就用家目录），响应里多一个 `workspace` 字段；已经注册过工作区的机器**不受影响**：原来那个不会被改动，也不会再多出一个。 |
 | `GET` | `/api/workspaces/{id}/prompt` | **下一轮真正会发给模型的东西**：`system_prompt` 是稳定的头部（人设、角色、环境、工作区指令），`tail_context` 是每轮会变的那一块（工作区经验、记忆条目、主题页目录、任务列表）——它**不再放在头部**，这样它变了只废掉缓存的尾巴，不废掉整段对话 |
 | `GET` / `PUT` | `/api/workspaces/{id}/system-prompt` | 读 / 写工作区 system prompt：`current_prompt` 是真正生效的人设，`source` 是 `workspace`/`settings.yaml`/`builtin`，`content` 是磁盘上的覆盖（空 = 无覆盖） |
-| `GET` | `/api/workspaces/{id}/roles` | 这个工作区的**角色**（阶段档案）：`roles[]`（每个角色的解析结果：人设、规矩、工具表、`read_only`、围栏、模型、预算）、`current`（当前角色）、`current_id`、`errors`（读不出来的角色文件）。见下「角色」 |
+| `GET` | `/api/workspaces/{id}/roles` | 这个工作区的**角色**（阶段档案）：`roles[]`（每个角色的解析结果：人设、规矩、工具表、`read_only`、围栏、模型、预算、思考档位 `reasoning_effort`）、`current`（当前角色）、`current_id`、`errors`（读不出来的角色文件）。见下「角色」 |
 | `GET` / `PUT` / `DELETE` | `/api/workspaces/{id}/roles/{name}` | 读 / 写 / 删一个角色。PUT 的 body 是 `{"content":"<YAML>"}`，**先解析再写**（读不出来的角色文件不落盘）；GET 除了解析结果还带原始 YAML（`content`） |
 | `POST` | `/api/workspaces/{id}/roles/{name}/copy` | **复制一个角色**：内置角色是程序里的模板，要改先复制。body 可带 `{"as":"新id"}`（不给就自动取 `<id>-copy`）；副本落在工作区的 `roles/` 里，是**普通角色**（可写可删）。复制内置角色拿到的永远是**原始模板** |
 | `POST` | `/api/workspaces/{id}/role` | **切换当前角色**：`{"role":"dev"}`（空串 = 取消）。写进工作区的 settings.yaml，**从下一轮生效**（正在跑的那一轮不变） |
@@ -93,7 +93,7 @@
 - `POST /api/chat` 额外可带 `role`：**这一轮**用哪个角色，不动工作区的指针；角色不存在 → 400。
 - 一个角色文件可以写一个角色（映射），也可以写**几个**（列表，每项带 `id:`）。
 - 角色里的 `read_only: true` 是工具层的保证：文件工具的写/建/删/移一律被拒。
-- **agent 自带五个角色**（需求分析 / 项目设计 / 开发 / 测试 / 运维）：它们是**程序里的
+- **agent 自带六个角色**（需求分析 / 项目设计 / 开发 / 测试 / 运维 / 阿巴阿巴）：它们是**程序里的
   模板**，不是工作区文件。要改先 `POST .../roles/{name}/copy` 复制一份——副本是工作区
   里的普通角色。内置角色不能直接改、也不能删（它不是文件）；工作区里与它同名的文件是你的
   版本（盖住模板），删掉它模板就回来。

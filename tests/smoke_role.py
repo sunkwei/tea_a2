@@ -279,6 +279,8 @@ providers:
         max_context_tokens: 32768
         max_output_tokens: 4096
         supports_tools: true
+        supports_reasoning: true
+        supports_vision: true
 """ % mock_port)
 
     # An MCP server, so the "mcp__*" family in a role's tool list can be seen
@@ -329,7 +331,7 @@ providers:
         check("the built-in roles are not files of the workspace", seeded == [], seeded)
         status, info = call(agent_port, "GET", base + "/roles")
         by_id = {r["id"]: r for r in (info.get("roles") or [])}
-        check("all five built-in roles are listed", len(by_id) == 5, sorted(by_id))
+        check("all six built-in roles are listed", len(by_id) == 6, sorted(by_id))
         check("the listed roles are the built-in templates",
               all(r.get("builtin") is True for r in (info.get("roles") or [])),
               [(r.get("id"), r.get("builtin")) for r in (info.get("roles") or [])])
@@ -374,6 +376,66 @@ providers:
         check("the ops stage may not change the repository",
               all(p in deny_of("ops") for p in ("git add*", "git commit*", "git push*")),
               deny_of("ops"))
+
+        # ---- the sixth built-in role: 阿巴阿巴 -------------------------------
+        # Not a stage: a deliberately tiny role. Two tools, the thinking level
+        # pinned to low, and a persona of its own.
+        abab = by_id.get("abab", {})
+        check("the tiny role is listed",
+              abab.get("name") == "阿巴阿巴", abab.get("name"))
+        check("the tiny role allows exactly two tools",
+              abab.get("tools") == ["toolkit_memory", "toolkit_load_image"],
+              abab.get("tools"))
+        check("the tiny role pins the thinking level",
+              abab.get("reasoning_effort") == "low", abab.get("reasoning_effort"))
+        check("the tiny role is not read-only (it has no file tools at all)",
+              abab.get("read_only") is False, abab.get("read_only"))
+
+        status, body = call(agent_port, "POST", base + "/role", {"role": "abab"})
+        check("the tiny role can be switched to",
+              status == 200 and body.get("current_id") == "abab", (status, body))
+
+        before = len(MockProvider.records)
+        events = run_turn(agent_port, wid, "plain")
+        check("the turn under the tiny role finished",
+              any(e.get("type") == "done" for e in events), events[-2:])
+        record = MockProvider.records[before]
+        prompt = system_prompt(record)
+        check("the tiny role's persona is the prompt's first block",
+              prompt.startswith("你是一个有用的助手，认真回到任何问题"), prompt[:80])
+        check("the prompt names the role",
+              "Current role: 阿巴阿巴 (abab)" in prompt, prompt[:300])
+        check("the prompt says how hard this stage thinks",
+              "reasoning_effort: low" in prompt, prompt[:600])
+        names = tool_names(record)
+        check("the model sees the tiny role's two tools and nothing else",
+              sorted(n for n in names if n) == ["toolkit_load_image", "toolkit_memory"],
+              names)
+        check("the thinking level goes on the wire",
+              record.get("reasoning_effort") == "low", record.get("reasoning_effort"))
+
+        # A tool outside the list is refused even when the model asks for it:
+        # the allowlist is the caller's decision, not a hint to the model.
+        events = run_turn(agent_port, wid, "exec_denied")
+        results = tool_results(events)
+        out = (results.get("toolkit_exec") or {}).get("output") or ""
+        check("a tool outside the tiny role's list is refused",
+              "may not use the tool" in out, out[:200])
+
+        # A role file of the user's own may pin the thinking level too, and a
+        # level nobody knows is refused instead of going on the wire unchanged.
+        status, body = call(agent_port, "PUT", base + "/roles/pinned",
+                            {"content": "name: 钉住的\ntools:\n  - toolkit_memory\n"
+                                        "reasoning_effort: low\n"})
+        check("a role file may pin the thinking level",
+              status == 200 and body.get("role", {}).get("reasoning_effort") == "low",
+              (status, body))
+        status, body = call(agent_port, "PUT", base + "/roles/bogus_effort",
+                            {"content": "name: 乱写的\nreasoning_effort: turbo\n"})
+        check("an unknown thinking level is refused",
+              status == 400 and "not a known level" in json.dumps(body), (status, body))
+
+        call(agent_port, "POST", base + "/role", {"role": ""})
 
         # ---- copying a built-in role -----------------------------------------
         # The built-in is a template: the way to get your own version of it is

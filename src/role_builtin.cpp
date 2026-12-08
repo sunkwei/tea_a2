@@ -5,6 +5,10 @@
 // Five stages of a project, each one a way of working: 需求分析 / 项目设计 /
 // 开发 / 测试 / 运维.
 //
+// And one that is not a stage: 阿巴阿巴 - a deliberately tiny role (two tools,
+// the thinking level pinned to low) for "just answer me".
+//
+
 // They are **templates in the program**, not files in the workspace: the
 // workspace holds only the roles the user made. To get your own version of a
 // built-in role, copy it (POST /api/workspaces/{id}/roles/{name}/copy) - the
@@ -320,6 +324,23 @@ exec:
 
 }  // namespace
 
+const char* const kAbab = R"YAML(name: 阿巴阿巴
+description: 只回答问题的小角色：只有记忆和看图两个工具，思考强度压到 low。
+system_prompt: |
+  你是一个有用的助手，认真回到任何问题
+checklist: |
+  这个角色只有两个工具：
+  - toolkit_memory：把值得留下的结论写进工作区记忆（写进去的东西下次还在）。
+  - toolkit_load_image：看用户给的图片。
+  别的工具一个都没有：不跑命令、不读写工作区文件、不上网、不建子会话、不发任务。
+  想做的事做不了，就把做不到说清楚，别编。
+  思考强度被压到 low：直接给答案，别展开长篇推理。
+tools:
+  - toolkit_memory
+  - toolkit_load_image
+reasoning_effort: low
+)YAML";
+
 const std::vector<std::pair<std::string, std::string>>& builtin_roles() {
   static const std::vector<std::pair<std::string, std::string>> kRoles = {
       {"analysis", kAnalysis},
@@ -327,6 +348,7 @@ const std::vector<std::pair<std::string, std::string>>& builtin_roles() {
       {"dev", kDev},
       {"test", kTest},
       {"ops", kOps},
+      {"abab", kAbab},
   };
   return kRoles;
 }

@@ -102,6 +102,7 @@
 
 > [机制层 subagent：池、闭包子任务、`rw` 独占（2026-12-07）](#机制层-subagent池闭包子任务rw-独占2026-12-07) ·
 > [思考强度这条链：`auto` 到底算什么（2026-12-07）](#思考强度这条链auto-到底算什么2026-12-07))
+> [角色：钉死思考档位与只有两个工具的内置角色（2026-12-08）](#角色钉死思考档位与只有两个工具的内置角色2026-12-08)
 
 ---
 
@@ -4378,3 +4379,41 @@ exclude_session_ids`）。顺带把「子任务不能套娃」也钉住。
 （`.tea_agent_run/` 不在 git 里 → 覆盖了就是没了，找不到原件）→ 按开发笔记重建了一份等价的、
 改名 `probe_provider_effort.py`；自己的离线探针改名 `probe_effort_chain.py`。
 **`.tea_agent_run/scripts/` 里的脚本不在 git 里 ⇒ 起名先看目录。**
+
+---
+
+## 角色：钉死思考档位与只有两个工具的内置角色（2026-12-08）
+
+用户要求：内置一个新角色「阿巴阿巴」——**只准用 `toolkit_memory` 和
+`toolkit_load_image` 两个工具**（其它一律禁止）、**思考强度钉死 `low`**、系统提示词
+固定成一句「你是一个有用的助手，认真回到任何问题」。
+
+**角色从此能钉思考档位**（`src/role.{h,cpp}`）：`Role` 多了一个 `reasoning_effort`
+字段，角色 YAML 里写 `reasoning_effort: low`。解析时**对着已知的档位表校验**
+（`config.h` 的 `kReasoningEfforts`，与设置页同一张表），写错就**报错**（这个角色文件
+读不出来、角色列表里会报出来），而不是把 `turbo` 原样发到线上。
+优先级（`src/agent.cpp` 的 `run_turn`）：**这一轮请求体里显式给的 `reasoning_effort`
+> 角色 > 模型级 > 全局**——角色压得过机器设置，压不过调用方这一轮点名要的档位
+（调用方更具体，这与角色其它旋钮「调用方赢」的规矩一致）。仍然过**模型级那道闸**：
+模型没声明 `supports_reasoning: true` ⇒ 字段不上线（不认识的字段会让网关回 400）。
+
+**新内置角色**（`src/role_builtin.cpp` 的 `kAbab`，id `abab`）：它**不是**一个阶段，
+是「只会聊天」的小角色。`tools:` 里只有那两个名字 ⇒ 白名单是**精确匹配**（不是 `*`
+家族），所以 `toolkit_memory_find` / `toolkit_memory_read` / `toolkit_memory_image`
+这些**同前缀的工具也不给**（`tool_allowed_by()` 只认全等或结尾 `*`）；模型不支持视觉时
+`toolkit_load_image` 还会被另一道过滤摘掉。`system_prompt` 替换人设那一段，所以这一轮
+提示词的开头就是那句话。
+
+**坑**：
+
+- **角色 id 必须是 ASCII**：`valid_role_id()` 只认字母数字与 `-_.`；中文只能放在
+  `name:`（显示名）里。所以内置角色的 id 是 `abab`，显示名才是「阿巴阿巴」。
+- **内置角色也能当当前角色**：它们不是文件，但 `set_current_role()` 认
+  `builtin_role_text()` 里的 id ⇒ `POST /api/workspaces/{id}/role {"role":"abab"}`
+  直接可用（工作区里同名的文件会盖住模板）。
+- **工具白名单要在两处都生效**：给模型看的那份（`build_tools()`）与模型真去调用时拦的
+  那份（`tool_allowed_by()`）——只做前者，模型叫了别的工具照样会跑。
+- **mock provider 的模型要声明能力**：`supports_reasoning: true`（否则档位过不了闸门，
+  线上看不到那个字段）、`supports_vision: true`（否则看图工具被摘掉）。
+- 内置角色数从 5 变 6 ⇒ `tests/smoke_role.py` 与 `tests/ui_role.mjs` 里钉住「五个」的地方
+  都要改成 6。
