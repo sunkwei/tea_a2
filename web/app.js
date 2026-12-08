@@ -1001,10 +1001,13 @@
   /// 换页面：热区只在对话页出现。离开时**保留**已抓到的数据（回来立刻就有），
   /// 只是把浮块藏起来。
   function parallelOnView(name) {
-    if (name === 'chat') { parallelSync(); return; }
+    if (name === 'chat') { parallelSync(); subagentSync(); return; }
     closePop();
     var box = $('parallel-hot');
     if (box) box.classList.add('hidden');
+    // 子 agent 的跑马灯也只在对话页出现（数据留着，回来立刻就有）。
+    var sbox = $('subagent-panel');
+    if (sbox) sbox.classList.add('hidden');
   }
 
   /// 热区：一个进行中的轮次一个，最新那个贴着输入框（最下面）。
@@ -1748,7 +1751,10 @@
           content: '',
           reasoning: '',
           tools: [],
-          error: ''
+          error: '',
+          // 它自己那一整段会话（磁盘上那份）：闭包提示词 + 它自己的回答。
+          // 抽屉里的「实时」是这一轮转发过来的镜像；这份是它自己的会话。
+          session_msgs: null
         };
       });
     } else if (ev.phase === 'start') {
@@ -1800,6 +1806,9 @@
       var er = subagentByIndex(ev.index);
       if (er) er.error = ev.message || '子任务出错';
     } else if (ev.phase === 'result') {
+      // 跑完了：它自己那个会话的内容这时才是全的，重读一次。
+      var rf = subagentByIndex(ev.index);
+      if (rf) loadSubagentSession(rf, true);
       var r = subagentByIndex(ev.index);
       if (r) {
         r.status = ev.cancelled ? 'cancelled' : (ev.ok ? 'done' : 'failed');
@@ -1816,46 +1825,158 @@
     }
     renderSubagents();
   }
+  /// 跑马灯上的一枚：状态点 + 标题 + ro/rw + 秒数。
+  ///
+  /// data-index 是它自己的号：跑马灯的**回卷副本**也是真牌子（点哪一枚都
+  /// 展开那一个），所以点击用事件委托读这个属性，而不是给每个节点挂 onclick
+  /// （副本是克隆出来的，onclick 不会跟着克隆走）。
+  function subagentItem(t) {
+    var li = el('li', 'subagent-item ' + (t.status || 'pending'));
+    li.dataset.index = t.index;
+    var mark = el('span', 'subagent-mark',
+      t.status === 'done' ? '\u2713' :
+      (t.status === 'failed' ? '\u2715' :
+      (t.status === 'running' ? '\u25cf' :
+      (t.status === 'cancelled' ? '\u2013' : '\u25cb'))));
+    mark.setAttribute('aria-hidden', 'true');
+    li.appendChild(mark);
+    li.appendChild(el('span', 'subagent-text', t.title));
+    li.appendChild(el('span', 'subagent-mode', t.mode === 'ro' ? 'ro' : 'rw'));
+    // 秒数**始终占位**（宽度写死）：否则它一出现，牌子就变宽，跑马灯的
+    // 位移量跟着变，整条会跳一下。
+    li.appendChild(el('span', 'subagent-time',
+      t.elapsed_ms ? (t.elapsed_ms / 1000).toFixed(1) + 's' : ''));
+    var tip = t.title + '（' + (t.mode === 'ro' ? '只读' : '读写') + '）';
+    if (t.status === 'done') tip += '：完成';
+    else if (t.status === 'failed') tip += '：失败';
+    else if (t.status === 'cancelled') tip += '：被取消';
+    else if (t.status === 'running') tip += '：进行中';
+    else if (t.status === 'skipped') tip += '：没跑起来';
+    tip += '（点开看它这一轮在说什么）';
+    li.title = tip;
+    return li;
+  }
+
+  /// 跑马灯的排布：一份真的 + 若干份回卷的副本。
+  ///
+  /// 副本是**跑马灯能无缝接上**的前提：整条横着滚，滚过一份的宽度就接上
+  /// 下一份，中间不留白。副本跟真牌子一模一样（点哪一枚都展开那一个），
+  /// 只是对读屏软件隐藏（aria-hidden），免得同一批任务被念两遍。
   function renderSubagents() {
     var panel = $('subagent-panel');
     if (!panel) return;
-    panel.classList.toggle('hidden', !state.subagents.length);
-    if (!state.subagents.length) return;
+    var list = $('subagent-list');
+    var echo = $('subagent-list-echo');
+    if (!list) return;
+    clear(list);
+    state.subagents.forEach(function (t) { list.appendChild(subagentItem(t)); });
+    if (echo) {
+      clear(echo);
+      state.subagents.forEach(function (t) { echo.appendChild(subagentItem(t)); });
+    }
     var done = 0;
     state.subagents.forEach(function (t) {
       if (t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') done++;
     });
     var count = $('subagent-count');
     if (count) count.textContent = done + '/' + state.subagents.length;
+    // 先亮再量：隐藏时（display:none）量出来的宽度是 0。
+    subagentSync();
+    subagentFit();
+  }
+
+  /// 跑马灯的几何：滚多远、滚多宽。
+  ///
+  /// 一份内容有多宽（C），窗口有多宽（W）：滚一整份 C 就接上下一份，所以
+  /// 位移量必须是 **C**，不是窗口宽——差一点也不接缝（百分比是按整条算的，
+  /// 不对）。窗口装不下一份时，回卷的副本要加到足够长（K 份），滚到最后
+  /// 一份也不会露出空白。
+  function subagentFit() {
+    var track = $('subagent-track');
     var list = $('subagent-list');
-    if (!list) return;
-    clear(list);
-    state.subagents.forEach(function (t) {
-      var li = el('li', 'subagent-item ' + (t.status || 'pending'));
-      var mark = el('span', 'subagent-mark',
-        t.status === 'done' ? '\u2713' :
-        (t.status === 'failed' ? '\u2715' :
-        (t.status === 'running' ? '\u25cf' :
-        (t.status === 'cancelled' ? '\u2013' : '\u25cb'))));
-      mark.setAttribute('aria-hidden', 'true');
-      li.appendChild(mark);
-      li.appendChild(el('span', 'subagent-text', t.title));
-      li.appendChild(el('span', 'subagent-mode', t.mode === 'ro' ? 'ro' : 'rw'));
-      if (t.elapsed_ms) {
-        li.appendChild(el('span', 'subagent-time', (t.elapsed_ms / 1000).toFixed(1) + 's'));
-      }
-      var tip = t.title + '（' + (t.mode === 'ro' ? '只读' : '读写') + '）';
-      if (t.status === 'done') tip += '：完成';
-      else if (t.status === 'failed') tip += '：失败';
-      else if (t.status === 'cancelled') tip += '：被取消';
-      else if (t.status === 'running') tip += '：进行中';
-      else if (t.status === 'skipped') tip += '：没跑起来';
-      tip += '（点开看它这一轮在说什么）';
-      li.title = tip;
-      // 点开就是它这一轮的实时会话：正文、思考、工具调用都在里面。
-      li.onclick = function () { openSubagent(t.index); };
-      list.appendChild(li);
+    var echo = $('subagent-list-echo');
+    var win = document.querySelector('.subagent-marquee');
+    if (!track || !list || !echo || !win) return;
+    // 一份内容有多宽：**逐项量**（宽 + 右外边距）。scrollWidth 不可靠 ——
+    // flex 容器最后一项的外边距算不算进去，各家浏览器不一样。
+    var one = 0;
+    for (var i = 0; i < list.children.length; i++) {
+      var it = list.children[i];
+      var mr = parseFloat(getComputedStyle(it).marginRight) || 0;
+      one += it.offsetWidth + mr;
+    }
+    if (!one || !state.subagents.length) {
+      track.classList.remove('is-scrolling');
+      return;
+    }
+    var w = win.clientWidth || 1;
+    // 总共要几份才够：滚到最后时，窗口里还得有一份的内容（1 + W/C）。
+    var need = Math.max(2, Math.ceil(1 + w / one));
+    var want = state.subagents.length * (need - 1);
+    while (echo.children.length < want) {
+      echo.appendChild(subagentItem(state.subagents[echo.children.length % state.subagents.length]));
+    }
+    while (echo.children.length > want) echo.removeChild(echo.lastChild);
+    track.style.setProperty('--sa-shift', (-one) + 'px');
+    // 速度恒定：一份越宽，跑完一份的时间越长（不然快的快、慢的慢）。
+    track.style.setProperty('--sa-dur', Math.max(12, Math.min(60, one / 30)) + 's');
+    // 只在「该不该滚」变了时才动这个类 —— 去掉再加会让 CSS 动画从头开始，
+    // 每来一个 SSE 事件（正文字幕）整条就跳回起点。
+    var scroll = state.subagents.length > 1;
+    if (scroll !== track.classList.contains('is-scrolling')) {
+      track.classList.toggle('is-scrolling', scroll);
+    }
+  }
+
+  /// 跑马灯的锚点：对话列的**左**缘 + composer 的顶边。
+  ///
+  /// 右下角那摞灰色胶囊是「同工作区的其它活跃主题」（并行轮次），跑马灯是
+  /// 「这一轮拆出来的子 agent 池」——位置分左右、颜色分蓝灰，两眼分得开。
+  function subagentAnchor() {
+    var wrap = document.querySelector('.composer-wrap');
+    var col = wrap ? wrap.querySelector('.chat-col') : null;
+    if (!col) return null;
+    var r = col.getBoundingClientRect();
+    if (!r.width && !r.height) return null;      // 不在对话页 / 被隐藏
+    return {
+      left: Math.max(8, Math.round(r.left + 24)),
+      bottom: Math.max(8, Math.round(window.innerHeight - r.top + 12))
+    };
+  }
+
+  function subagentPlace() {
+    var box = $('subagent-panel');
+    if (!box) return;
+    var a = subagentAnchor();
+    if (!a) return;
+    box.style.left = a.left + 'px';
+    box.style.bottom = a.bottom + 'px';
+  }
+  var subagentPlaceRaf = 0;
+  function subagentPlaceSoon() {
+    if (subagentPlaceRaf) return;
+    subagentPlaceRaf = requestAnimationFrame(function () {
+      subagentPlaceRaf = 0;
+      subagentPlace();
     });
+  }
+  var subagentFitRaf = 0;
+  function subagentFitSoon() {
+    if (subagentFitRaf) return;
+    subagentFitRaf = requestAnimationFrame(function () {
+      subagentFitRaf = 0;
+      subagentFit();
+    });
+  }
+
+  /// 只有「这一轮还在跑」且「人正在对话页」时才亮。
+  function subagentSync() {
+    var box = $('subagent-panel');
+    if (!box) return;
+    var show = state.subagents.length > 0 && state.view === 'chat';
+    box.classList.toggle('hidden', !show);
+    if (!show) return;
+    subagentPlace();
   }
 
   /* ---------- 子 agent 的实时会话（抽屉） ----------
@@ -1878,6 +1999,24 @@
     renderSubagentDrawer();
     var box = $('subagent-drawer');
     if (box) box.classList.remove('hidden');
+    // 它自己的会话：展开要看的「会话内容」在这里（闭包提示词 + 它的回答）。
+    loadSubagentSession(one, true);
+  }
+
+  /// 子 agent 自己的会话（磁盘上那份）。
+  ///
+  /// 抽屉顶上的工具调用和思考是这一轮**转发**过来的实时镜像；会话内容是它
+  /// 自己那个会话里的东西：闭包提示词（它被派去做什么）和它的回答。
+  /// 子会话是真落盘的（create_session 建了它，run_turn 一路存），所以直接
+  /// 读它的会话 API —— 不必另开一条通道。
+  function loadSubagentSession(one, force) {
+    if (!one || !one.session_id) return;
+    if (one.session_msgs && !force) return;
+    api('api/sessions/' + encodeURIComponent(one.session_id)).then(function (d) {
+      if (!d) return;
+      one.session_msgs = d.messages || [];
+      if (state.subagentOpen === one.index) scheduleSubagentRender();
+    }, function () {});
   }
   function closeSubagent() {
     state.subagentOpen = -1;
@@ -1955,8 +2094,34 @@
       det.appendChild(el('pre', 'subagent-drawer-pre', one.reasoning));
       body.appendChild(det);
     }
-    // 正文：它自己的回答（父模型最后拿到的那份结论）。
-    var text = one.content || '';
+    // 「派给它的活」：**只有磁盘上那个会话里才有**的东西 —— 内核写的那段
+    // 闭包提示词（它被派去做什么）。实时镜像里没有它（转发过来的只有回答、
+    // 思考和工具调用）。
+    //
+    // 它的回答**不在这里再画一遍**：下面「正文」那份就是（实时优先，落盘兜底）。
+    // 两处都画，同一段话会出现两遍。
+    var sessUser = [];
+    var sessAnswer = '';
+    if (one.session_msgs) {
+      one.session_msgs.forEach(function (m) {
+        if (!m || !m.role) return;
+        if (m.role === 'user') sessUser.push(m);
+        else if (m.role === 'assistant' && m.content && !sessAnswer) sessAnswer = m.content;
+      });
+    }
+    if (sessUser.length) {
+      var sess = el('div', 'subagent-drawer-session');
+      sessUser.forEach(function (m) {
+        var row = el('div', 'subagent-drawer-msg user');
+        row.appendChild(el('div', 'subagent-drawer-msg-who', '派给它的活'));
+        if (m.content) row.appendChild(el('div', 'subagent-drawer-msg-text', m.content));
+        sess.appendChild(row);
+      });
+      body.appendChild(sess);
+    }
+    // 正文：它自己的回答（父模型最后拿到的那份结论）。实时镜像优先——它比
+    // 落盘的更即时；还没说话时退回落盘的那份。
+    var text = one.content || sessAnswer;
     if (!text) {
       body.appendChild(el('div', 'subagent-drawer-empty',
         one.status === 'running' ? '（正在跑，还没说话）' : '（它没有留下正文）'));
@@ -8489,6 +8654,17 @@
     // 子 agent 的实时会话：点「返回主会话」关掉抽屉，
     // 父轮次照跑（它的气泡、滚动位置、输入框都没动）。
     $('subagent-drawer-back').onclick = function () { closeSubagent(); };
+    // 跑马灯上的任何一枚都展开那一个子任务。
+    // 用**事件委托**：跑马灯的「回卷副本」也是真牌子（点哪一枚都展开那一个），
+    // 副本是克隆出来的，onclick 不会跟着克隆走。
+    var track = $('subagent-track');
+    if (track) {
+      track.onclick = function (e) {
+        var li = e.target && e.target.closest ? e.target.closest('.subagent-item') : null;
+        if (!li || li.dataset.index === undefined) return;
+        openSubagent(parseInt(li.dataset.index, 10));
+      };
+    }
     Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) {
       b.onclick = function () { showView(b.dataset.view); };
     });
@@ -8510,6 +8686,8 @@
       scheduleTurnSpy();
       fitCrumbPath();          // 窗口窄了：路径按新宽度重裁
       parallelPlaceSoon();     // 热区/浮层贴着输入框那一列，窗口变了要跟着挪
+      subagentPlaceSoon();     // 跑马灯也贴着那一列的左缘
+      subagentFitSoon();       // 窗口宽变了，回卷的份数也要跟着变
       if (state.view === 'shell') shellResize();
     });
     $('input').addEventListener('input', autoGrow);

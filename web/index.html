@@ -192,16 +192,6 @@
                       title="丢掉这些步骤，不再继续">丢掉</button>
             </div>
           </div>
-          <!-- 子 agent（toolkit_subagent）：这一轮被拆开的子任务，一行一个
-               （标题 + ro/rw + 状态点 + 秒数）。由 SSE 的 subagent 事件实时更新，
-               不打断正在生成的回答；正文流不转发，要看正文去子任务自己的会话。 -->
-          <div class="subagent-panel hidden" id="subagent-panel">
-            <div class="subagent-head">
-              <span class="subagent-title">子 agent</span>
-              <span class="subagent-count" id="subagent-count"></span>
-            </div>
-            <ol class="subagent-list" id="subagent-list"></ol>
-          </div>
           <div class="composer">
             <div class="composer-body">
               <!-- 选中的分叉点：下一条消息会开一个新会话（当前会话不动）；点 × 取消 -->
@@ -624,6 +614,25 @@
      fixed + body 级：放进 #view-chat 会被 .chat-scroll 的滚动容器裁掉。
      由 app.js 的 parallelSync() 按需显示，没有进行中的轮次时整块隐藏。 -->
 <div class="pz-hot hidden" id="parallel-hot" aria-label="并行中的轮次"></div>
+<!-- 子 agent 池的跑马灯（toolkit_subagent）：池子一起来就弹出，**不占对话区的
+     布局**（fixed + body 级，跟右下角「并行中的轮次」的热区一个层级）。
+     一条横着滚的带子，每个子任务一枚牌子，像一排并排的主题；悬停停住（不然
+     点不中），点一枚 → 右边抽屉盖出它这一轮自己说了什么。
+     颜色用品牌蓝：右下角「并行中的轮次」的热区是中性灰的——那是**同工作区的
+     其它活跃主题**，这边是这一轮拆出来的子 agent 池，两眼分得开。 -->
+<div class="subagent-panel hidden" id="subagent-panel" aria-label="子 agent 池">
+  <div class="subagent-head">
+    <span class="subagent-title">子 agent</span>
+    <span class="subagent-count" id="subagent-count"></span>
+  </div>
+  <div class="subagent-marquee">
+    <div class="subagent-track" id="subagent-track">
+      <ol class="subagent-list" id="subagent-list"></ol>
+      <!-- 跑马灯的「回卷」：一份一模一样的内容接在后面，滚到头就接上，不留白。 -->
+      <ol class="subagent-list subagent-list-echo" id="subagent-list-echo" aria-hidden="true"></ol>
+    </div>
+  </div>
+</div>
 <!-- 子 agent 的实时会话抽屉：点子 agent 那一行打开，看它这一轮自己说了什么。
      fixed + body 级：盖在对话上面，父轮次照跑（气泡、滚动位置、输入框都不动），
      「返回主会话」把它关掉。 -->

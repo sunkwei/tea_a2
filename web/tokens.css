@@ -44,6 +44,12 @@
   --dsw-alias-state-warn-label:var(--dsw-static-amber-600);
   --dsw-alias-link:var(--dsw-static-deepseek-400);
   --dsw-alias-scrollbar-bg-l2:var(--dsw-static-neutral-600);
+  /* 子 agent 池的跑马灯：蓝色。它跟右下角「并行中的轮次」的热区（灰胶囊）
+     分得开——那边是同工作区的**其它活跃主题**，这边是这一轮拆出来的子 agent。 */
+  --dsw-alias-subagent-accent:var(--dsw-static-deepseek-450);
+  --dsw-alias-subagent-line:#5686fe59;
+  --dsw-alias-subagent-bg:#5686fe1f;
+  --dsw-alias-subagent-chip:#5686fe2b;
   --dsw-alias-scrollbar-hover-l2:var(--dsw-static-neutral-550);
   --dsw-radius-sm:6px; --dsw-radius-md:8px; --dsw-radius-lg:12px; --dsw-radius-xl:20px;
   --ds-font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;

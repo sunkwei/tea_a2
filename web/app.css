@@ -740,41 +740,57 @@ button{font-family:inherit}
 .todo-item.done{color:var(--dsw-alias-label-caption)}
 .todo-item.done .todo-mark{color:var(--dsw-alias-state-success-primary)}
 .todo-item.done .todo-text{text-decoration:line-through}
-/* ---------- 子 agent（toolkit_subagent，贴在输入框上方） ----------
-   一轮里被拆开的子任务，一行一个：状态点 + 标题 + ro/rw + 秒数。
-   跟任务面板同一套写法：不打断正在生成的回答，正文流不转发。 */
+/* ---------- 子 agent 池的跑马灯（toolkit_subagent） ----------
+   一轮里被拆开的子任务，排成一条**横着滚**的带子：池子一起来就弹出，
+   fixed 定位在对话列的左缘、输入框的上方 —— **不占对话区的布局**
+   （对话照跑，滚动位置不动，跟右下角那摞热区一个层级）。
+   颜色用品牌蓝：右下角「并行中的轮次」的热区是中性灰的 —— 那是**同工作区
+   的其它活跃主题**，这边是这一轮拆出来的**子 agent 池**，两眼分得开。 */
 .subagent-panel{
-  margin-bottom:8px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);
-  background:var(--dsw-alias-bg-layer-1);overflow:hidden;
+  position:fixed;z-index:54;left:0;bottom:0;
+  display:flex;align-items:center;gap:10px;
+  box-sizing:border-box;max-width:min(520px,48vw);
+  padding:6px 10px;border-radius:var(--dsw-radius-lg);
+  border:.5px solid var(--dsw-alias-subagent-line);
+  background:var(--dsw-alias-bg-layer-1);
+  box-shadow:0 8px 22px #0006;
 }
-.subagent-head{
-  display:flex;align-items:center;gap:8px;padding:7px 10px;
-  color:var(--dsw-alias-label-secondary);font-size:12px;
-}
-.subagent-title{font-weight:600;color:var(--dsw-alias-label-primary)}
+.subagent-head{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.subagent-title{font-weight:600;font-size:12px;color:var(--dsw-alias-subagent-accent)}
 .subagent-count{
-  font:11px/16px var(--ds-font-family-code);color:var(--dsw-alias-label-caption);
-  border:.5px solid var(--dsw-alias-border-l2);border-radius:9px;padding:0 6px;
+  font:11px/16px var(--ds-font-family-code);color:var(--dsw-alias-subagent-accent);
+  border:.5px solid var(--dsw-alias-subagent-line);border-radius:9px;padding:0 6px;
 }
-.subagent-list{
-  list-style:none;margin:0;padding:2px 4px 8px;display:flex;flex-direction:column;gap:1px;
-  max-height:34vh;overflow:auto;
-}
+.subagent-marquee{flex:1 1 auto;min-width:0;overflow:hidden}
+/* 跑马灯：整条横着滚。悬停停住 —— 不然点不中。
+   位移量是 JS 算好的「一份内容」的宽度（--sa-shift）：必须正好等于一份，
+   滚过去才接得上下一份；差一点也不接缝（百分比是按整条算的，不对）。 */
+.subagent-track{display:flex;align-items:center;width:max-content;will-change:transform}
+.subagent-track.is-scrolling{animation:sa-marquee var(--sa-dur,24s) linear infinite}
+.subagent-marquee:hover .subagent-track.is-scrolling{animation-play-state:paused}
+@keyframes sa-marquee{from{transform:translateX(0)}to{transform:translateX(var(--sa-shift,-50%))}}
+.subagent-list{list-style:none;margin:0;padding:0;display:flex;align-items:center}
+/* 间隔用 margin 不用 gap：回卷的那一份要跟第一份**逐像素对齐**，多出来的一个
+   gap 会让接缝处跳一下。 */
 .subagent-item{
-  display:flex;gap:8px;align-items:baseline;padding:4px 6px;border-radius:6px;
-  font-size:13px;line-height:19px;color:var(--dsw-alias-label-secondary);
+  display:flex;gap:6px;align-items:baseline;flex:0 0 auto;margin-right:6px;
+  padding:3px 8px;border-radius:var(--dsw-radius-sm);white-space:nowrap;
+  font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);
+  border:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);
+  cursor:pointer;
 }
-.subagent-mark{flex:0 0 auto;width:14px;text-align:center;font-size:11px;
-  color:var(--dsw-alias-label-caption);line-height:19px}
-.subagent-text{flex:1 1 auto;word-break:break-word}
+.subagent-item:hover{border-color:var(--dsw-alias-subagent-line);background:var(--dsw-alias-bg-layer-3)}
+.subagent-mark{flex:0 0 auto;width:12px;text-align:center;font-size:10px;
+  color:var(--dsw-alias-label-caption);line-height:18px}
+.subagent-text{max-width:15em;overflow:hidden;text-overflow:ellipsis}
 .subagent-mode{
   flex:0 0 auto;font:10px/14px var(--ds-font-family-code);color:var(--dsw-alias-label-caption);
   border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:0 5px;
 }
-.subagent-time{flex:0 0 auto;font:11px/16px var(--ds-font-family-code);
-  color:var(--dsw-alias-label-caption)}
+.subagent-time{flex:0 0 auto;width:3.4em;text-align:right;
+  font:11px/16px var(--ds-font-family-code);color:var(--dsw-alias-label-caption)}
 .subagent-item.running{color:var(--dsw-alias-label-primary)}
-.subagent-item.running .subagent-mark{color:var(--dsw-alias-brand-primary)}
+.subagent-item.running .subagent-mark{color:var(--dsw-alias-subagent-accent)}
 .subagent-item.done .subagent-mark{color:var(--dsw-alias-state-success-primary)}
 .subagent-item.failed .subagent-mark,.subagent-item.cancelled .subagent-mark{
   color:var(--dsw-alias-state-danger-primary)}
@@ -853,6 +869,27 @@ button{font-family:inherit}
 }
 .subagent-drawer-empty{
   font-size:12px;color:var(--dsw-alias-label-tertiary);
+}
+/* 会话内容：它自己那个会话里的东西（闭包提示词 + 它的回答）。
+   「派给它的活」是内核写的那段闭包提示词 —— 子 agent 看的就是它，
+   这一段最说明「它到底被派去做什么」。 */
+.subagent-drawer-session{
+  margin-bottom:12px;border:.5px solid var(--dsw-alias-border-l1);
+  border-radius:var(--dsw-radius-md);overflow:hidden;
+}
+.subagent-drawer-msg{
+  padding:7px 9px;border-bottom:.5px solid var(--dsw-alias-border-l1);
+}
+.subagent-drawer-msg:last-child{border-bottom:0}
+.subagent-drawer-msg.user{background:var(--dsw-alias-bg-layer-2)}
+.subagent-drawer-msg-who{
+  font-size:10px;letter-spacing:.04em;color:var(--dsw-alias-label-caption);
+  margin-bottom:3px;
+}
+.subagent-drawer-msg.user .subagent-drawer-msg-who{color:var(--dsw-alias-subagent-accent)}
+.subagent-drawer-msg-text{
+  font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);
+  white-space:pre-wrap;word-break:break-word;
 }
 .subagent-drawer-md{font-size:13px;line-height:20px}
 /* 子任务自己的会话顶上那条：它记得是哪个父会话派它出来的，回得去。 */
