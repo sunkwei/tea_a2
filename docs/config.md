@@ -16,6 +16,10 @@ providers:
     headers:                               # 可选：网关自定义头
       x-opencode-session: '${session_id}'  # ${session_id} 会替换为当前会话 id
     reasoning_content: auto                # keep | strip | auto（默认 auto，见下）
+    extra_body:                            # 可选：OpenAI schema 里没有的请求字段，原样发出去
+      thinking:                            # 一个字不改
+        type: enabled
+      service_tier: off                    # 字符串就是字符串（off 不是 false）
     supports_search: true                  # 网页搜索工具 toolkit_search（见下「网页搜索与抓取」）
     supports_fetch: true                   # 网页抓取工具 toolkit_fetch
     # search_path: /v1/tools/search        # 可选：端点覆盖（相对 api_url 的路径或完整 URL）
@@ -46,6 +50,39 @@ task_model: DeepSeek+deepseek-chat
 ```
 
 默认值只有一条规则：**文件里第一个 provider 的 `models:` 里的第一个模型**。
+
+### `extra_body:`：OpenAI schema 装不下的请求字段
+
+有些网关要 OpenAI 那套 schema 里没有的字段——MiniMax 有 `thinking`、`reasoning_split`、
+`service_tier`，别的网关随时可以自己加。这类字段写在 `extra_body:` 里，**原样发出去**，
+一个字不改：
+
+```yaml
+providers:
+  MiniMax:
+    api_url: https://api.minimax.cn/v1
+    api_key: sk-xxx
+    extra_body:
+      thinking:
+        type: enabled
+      reasoning_split: true
+      service_tier: off
+```
+
+几条容易踩的：
+
+- **provider 级和模型级都有。** provider 的 `extra_body:` 对它的所有模型生效；
+  模型自己的 `extra_body:` **按键覆盖** provider 的同名键（其余键保留）。
+- **tea_a2 自己管的字段不会被覆盖。** `extra_body` 只填 tea_a2 不管的键；
+  `model` / `temperature` / `reasoning_effort` 这些 tea_a2 已经放进请求的字段
+  仍以 tea_a2 的为准（用户的调参优先）。
+- **值按 YAML 原样读。** `off` / `on` / `yes` 这种词是**字符串**，不是布尔
+  （yaml-cpp 按 YAML 1.1 会把 `off` 读成 false——这里特意不这么干，
+  因为写 `service_tier: off` 的人要的就是字符串 `off`）。`true` / `false` /
+  `null`、整数、小数照常识别。
+- **只能是映射。** 写成列表或标量会被忽略，并在启动日志里警告一句。
+- **只能在文件里写，界面上没有这一项。** 设置页的「模型配置」对话框只改它自己
+  那几行字段，不会动 `extra_body`（保存时也不会把它抹掉）。
 
 ## 设置住在哪儿
 
