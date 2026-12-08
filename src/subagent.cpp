@@ -142,6 +142,9 @@ bool plan_tasks(const ToolContext& ctx, const std::string& goal, int max_tasks,
   request.api_key = ctx.provider->api_key;
   request.stream = false;
   request.headers = ctx.provider->headers;
+  // The provider's own request fields (MiniMax's `thinking`,
+  // `reasoning_split`, ...), merged with the model's.
+  request.extra_body = merged_extra_body(*ctx.provider, ctx.model);
   for (std::size_t i = 0; i < request.headers.size(); ++i) {
     request.headers[i].second =
         replace_all(request.headers[i].second, "${session_id}",

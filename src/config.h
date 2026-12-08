@@ -86,6 +86,14 @@ struct ModelInfo {
   bool has_seed = false;
   int64_t seed = 0;
   std::string note;
+  /// Request fields this model needs that the OpenAI schema has no place for.
+  /// MiniMax has a few (`thinking`, `reasoning_split`, `service_tier`), and
+  /// every gateway is free to invent more. They are sent verbatim in the
+  /// request body, so a new provider does not need a new release of tea_a2.
+  ///
+  /// The provider's own `extra_body` applies to all of its models; a model's
+  /// own fields win over the provider's, key by key.
+  nlohmann::json extra_body = nlohmann::json::object();
 };
 
 struct ProviderInfo {
@@ -172,6 +180,11 @@ struct ProviderInfo {
   /// Independent of `supports_usage`: a provider can have this link without an
   /// API at all, and the UI then offers "open the console" instead of a number.
   std::string usage_console_url;
+
+  /// Request fields every call to this provider carries, on top of the
+  /// OpenAI ones - MiniMax's `reasoning_split`, `service_tier`, ... A model's
+  /// own `extra_body` wins over these, key by key.
+  nlohmann::json extra_body = nlohmann::json::object();
 
   bool has_key() const { return !api_key.empty(); }
   const ModelInfo* find_model(const std::string& name) const;

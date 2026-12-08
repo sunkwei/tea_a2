@@ -4337,6 +4337,9 @@ void ApiServer::Impl::install_routes() {
     request.api_url = provider->api_url;
     request.api_key = provider->api_key;
     request.headers = provider->headers;
+    // The provider's own request fields (MiniMax's `thinking`,
+    // `reasoning_split`, ...), merged with the model's.
+    request.extra_body = merged_extra_body(*provider, model_info);
     for (std::size_t i = 0; i < request.headers.size(); ++i) {
       request.headers[i].second =
           replace_all(request.headers[i].second, "${session_id}", "");

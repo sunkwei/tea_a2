@@ -92,7 +92,15 @@ struct ChatRequest {
   long long overload_max_total_ms = 600000;
   /// Told about every retry before the wait starts.
   RetryCallback on_retry;
+  /// Request fields that the OpenAI schema has no place for, sent verbatim:
+  /// MiniMax's `thinking`, `reasoning_split`, `service_tier`, ... The
+  /// provider's own fields merged with the model's (the model's win).
+  nlohmann::json extra_body = nlohmann::json::object();
 };
+
+/// The provider's and the model's own request fields, merged: the model's
+/// win, key by key.
+nlohmann::json merged_extra_body(const ProviderInfo& provider, const ModelInfo* model);
 
 /// The knobs of one model call.
 ///

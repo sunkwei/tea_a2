@@ -6,6 +6,8 @@
 #include <cstring>
 #include <sstream>
 
+#include <nlohmann/json.hpp>
+
 #include "util.h"
 
 namespace tea {
@@ -130,6 +132,38 @@ std::string yaml_scalar(const std::string& value) {
   return out;
 }
 
+/// One value of an `extra_body:` block, rendered as YAML.
+///
+/// The block holds fields the OpenAI schema has no place for, so they are
+/// written back the way they were read: scalars plain, nested maps indented
+/// under their key, lists one item per line.
+std::string render_extra_value(const nlohmann::json& value, int indent) {
+  const std::string pad(indent, ' ');
+  if (value.is_object()) {
+    std::string out;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      out += pad + yaml_key(it.key()) + ":";
+      if (it.value().is_object() || it.value().is_array()) {
+        out += "\n" + render_extra_value(it.value(), indent + 2);
+      } else {
+        out += " " + render_extra_value(it.value(), indent) + "\n";
+      }
+    }
+    return out;
+  }
+  if (value.is_array()) {
+    std::string out;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      out += pad + "- " + render_extra_value(*it, indent + 2) + "\n";
+    }
+    return out;
+  }
+  if (value.is_boolean()) return value.get<bool>() ? "true" : "false";
+  if (value.is_number()) return dump_json(value);
+  if (value.is_null()) return "null";
+  return yaml_scalar(value.get<std::string>());
+}
+
 /// The `models:` block, rendered.
 std::string render_models_block(int models_indent, const std::vector<ModelInfo>& models) {
   const std::string pad(models_indent, ' ');
@@ -184,6 +218,9 @@ std::string render_models_block(int models_indent, const std::vector<ModelInfo>&
     }
     if (!m.note.empty()) {
       out += pad3 + "note: " + yaml_scalar(m.note) + "\n";
+    }
+    if (!m.extra_body.empty()) {
+      out += pad3 + "extra_body:\n" + render_extra_value(m.extra_body, models_indent + 6);
     }
   }
   return out;

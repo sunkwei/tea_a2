@@ -3,6 +3,7 @@
 #include "llm.h"
 
 #include <chrono>
+#include <cstring>
 #include <map>
 #include <thread>
 
@@ -197,6 +198,111 @@ void parse_usage_into(ChatUsage* usage, const nlohmann::json& u) {
   }
 }
 
+/// The tags a gateway wraps the thinking in.
+const char kThinkOpen[] = "<think>";
+const char kThinkClose[] = "</think>";
+
+/// Splits an inline <think> block out of the answer.
+///
+/// Some gateways put the thinking inside the answer, wrapped in
+/// <think>...</think>, instead of a separate reasoning_content field:
+/// MiniMax's M3 and the M2.x line do it (verified 2026-12-08 against
+/// api.minimax.cn), and so do Qwen3 and the R1 distills.
+///
+/// The block is not part of the answer - it is the model's chain of thought.
+/// The agent shows it in the thinking pane, budgets the completion against
+/// it and echoes it back on the next turn, so it has to be moved to the
+/// reasoning side instead of riding along with the text.
+///
+/// Only a block at the very start of the answer counts: an answer that
+/// talks *about* a <think> tag keeps its text.
+class ThinkSplitter {
+ public:
+  /// Splits one piece of the answer. What belongs to the answer goes to
+  /// *body, what belongs to the thinking goes to *thinking.
+  void split(const std::string& in, std::string* body, std::string* thinking) {
+    pending_ += in;
+    if (state_ == State::kUndecided) {
+      // The opening tag has to be the first thing in the answer.
+      std::size_t i = 0;
+      while (i < pending_.size() && isspace(static_cast<unsigned char>(pending_[i]))) ++i;
+      if (i == pending_.size()) {
+        // Only whitespace so far - it may still turn into a tag. Keep it, but
+        // do not let it pile up.
+        if (pending_.size() > 64) {
+          *body += pending_;
+          pending_.clear();
+          state_ = State::kBody;
+        }
+        return;
+      }
+      const std::string rest = pending_.substr(i);
+      const std::size_t open_len = std::strlen(kThinkOpen);
+      if (rest.size() >= open_len && rest.compare(0, open_len, kThinkOpen) == 0) {
+        // It is a think block. The whitespace in front of it is answer text.
+        *body += pending_.substr(0, i);
+        pending_ = rest.substr(open_len);
+        state_ = State::kThinking;
+      } else if (rest.size() < open_len && std::strncmp(kThinkOpen, rest.c_str(), rest.size()) == 0) {
+        // Still could become the tag - wait for more of the answer.
+        return;
+      } else {
+        *body += pending_;
+        pending_.clear();
+        state_ = State::kBody;
+        return;
+      }
+    }
+    if (state_ == State::kThinking) {
+      const std::size_t pos = pending_.find(kThinkClose);
+      if (pos != std::string::npos) {
+        *thinking += pending_.substr(0, pos);
+        *body += pending_.substr(pos + std::strlen(kThinkClose));
+        pending_.clear();
+        state_ = State::kBody;
+        return;
+      }
+      // The closing tag is not here yet. Hold back a tail that could still
+      // grow into it, so the tag is not cut in half.
+      const std::size_t hold = hold_back(pending_, kThinkClose);
+      *thinking += pending_.substr(0, pending_.size() - hold);
+      pending_.erase(0, pending_.size() - hold);
+      return;
+    }
+    *body += pending_;
+    pending_.clear();
+  }
+
+  /// The end of the answer: whatever is left over is flushed.
+  void flush(std::string* body, std::string* thinking) {
+    if (state_ == State::kThinking) {
+      // The answer was cut off inside the thinking (the completion budget ran
+      // out). The rest is thinking, not answer.
+      *thinking += pending_;
+    } else {
+      *body += pending_;
+    }
+    pending_.clear();
+    state_ = State::kBody;
+  }
+
+ private:
+  enum class State { kUndecided, kThinking, kBody };
+
+  /// How many trailing bytes of `s` could still be the start of `tag`.
+  static std::size_t hold_back(const std::string& s, const char* tag) {
+    const std::size_t len = std::strlen(tag);
+    const std::size_t max = s.size() < len - 1 ? s.size() : len - 1;
+    for (std::size_t n = max; n > 0; --n) {
+      if (s.compare(s.size() - n, n, tag, 0, n) == 0) return n;
+    }
+    return 0;
+  }
+
+  State state_ = State::kUndecided;
+  std::string pending_;  // text not yet classified
+};
+
 /// Accumulates one streamed delta (or a whole non-streamed message object).
 struct DeltaAccumulator {
   ChatResult* result;
@@ -208,12 +314,19 @@ struct DeltaAccumulator {
   /// should be measured over.
   const int64_t* started = nullptr;
   bool streaming = false;
+  /// Splits an inline <think> block out of the content.
+  ThinkSplitter think_;
 
   void mark_delta() {
     if (!streaming || !started) return;
     const int64_t now = now_ms();
     if (result->ttft_ms == 0) result->ttft_ms = now - *started;
     result->generation_ms = now - (*started + result->ttft_ms);
+  }
+
+  /// The end of the answer: whatever is left over goes to the result.
+  void flush(std::string* body, std::string* thinking) {
+    think_.flush(body, thinking);
   }
 
   void apply(const nlohmann::json& delta) {
@@ -223,9 +336,22 @@ struct DeltaAccumulator {
     if (content != delta.end() && content->is_string()) {
       const std::string text = content->get<std::string>();
       if (!text.empty()) {
-        result->content += text;
-        mark_delta();
-        if (*on_delta) (*on_delta)(DeltaKind::Content, text);
+        // The thinking may ride along inside the content (<think>...</think>).
+        // Split it off here, so it lands in the reasoning channel like the
+        // thinking of every other gateway.
+        std::string body;
+        std::string thinking;
+        think_.split(text, &body, &thinking);
+        if (!thinking.empty()) {
+          result->reasoning += thinking;
+          mark_delta();
+          if (*on_delta) (*on_delta)(DeltaKind::Reasoning, thinking);
+        }
+        if (!body.empty()) {
+          result->content += body;
+          mark_delta();
+          if (*on_delta) (*on_delta)(DeltaKind::Content, body);
+        }
       }
     }
 
@@ -472,6 +598,19 @@ ChatResult attempt_once(const ChatRequest& req, const std::string& url, const st
     }
   }
 
+  // Whatever the answer still holds (an unterminated think block, a last
+  // piece of text) belongs somewhere.
+  {
+    std::string body;
+    std::string thinking;
+    acc.flush(&body, &thinking);
+    if (!thinking.empty()) {
+      result.reasoning += thinking;
+      if (on_delta) on_delta(DeltaKind::Reasoning, thinking);
+    }
+    if (!body.empty()) result.content += body;
+  }
+
   // The provider's own bytes are not guaranteed to be UTF-8 (a gateway that
   // re-encodes, a model that emits a raw byte inside a string). The JSON
   // parser accepts them, the serialiser does not - so they are cleaned here,
@@ -504,6 +643,21 @@ std::string chat_completions_url(const std::string& api_url) {
 }
 
 std::string models_url(const std::string& api_url) { return endpoint(api_url, "/models"); }
+
+nlohmann::json merged_extra_body(const ProviderInfo& provider, const ModelInfo* model) {
+  nlohmann::json out = nlohmann::json::object();
+  if (provider.extra_body.is_object()) {
+    for (auto it = provider.extra_body.begin(); it != provider.extra_body.end(); ++it) {
+      out[it.key()] = it.value();
+    }
+  }
+  if (model && model->extra_body.is_object()) {
+    for (auto it = model->extra_body.begin(); it != model->extra_body.end(); ++it) {
+      out[it.key()] = it.value();
+    }
+  }
+  return out;
+}
 
 void apply_default_knobs(ChatRequest* req, const Settings& st, const ModelInfo* model) {
   if (!req) return;
@@ -764,6 +918,14 @@ ChatResult llm_chat(const ChatRequest& req, const DeltaCallback& on_delta,
     nlohmann::json stream_options = nlohmann::json::object();
     stream_options["include_usage"] = true;
     body["stream_options"] = stream_options;
+  }
+  // The provider's own fields (MiniMax's `thinking`, `reasoning_split`,
+  // `service_tier`, ...). They fill in what tea_a2 does not manage itself; a
+  // field tea_a2 does set stays as it is - the knobs are the user's tuning.
+  if (req.extra_body.is_object()) {
+    for (auto it = req.extra_body.begin(); it != req.extra_body.end(); ++it) {
+      if (body.count(it.key()) == 0) body[it.key()] = it.value();
+    }
   }
   const std::string payload = dump_json(body);
 

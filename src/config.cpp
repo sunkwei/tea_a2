@@ -158,6 +158,51 @@ void parse_mcp_server_spec(const YAML::Node& spec, McpServerConfig* out,
   }
 }
 
+/// YAML -> JSON, for the fields a provider needs that the OpenAI schema has
+/// no place for (`extra_body:`).
+///
+/// The scalars are resolved by hand: yaml-cpp would read "off" as a boolean
+/// (YAML 1.1) and "yes" as one too, which is not what a config author means
+/// when they write `service_tier: off`.
+nlohmann::json yaml_to_json(const YAML::Node& node) {
+  if (!node || node.IsNull()) return nlohmann::json();
+  if (node.IsMap()) {
+    nlohmann::json out = nlohmann::json::object();
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      std::string key;
+      try {
+        key = it->first.as<std::string>();
+      } catch (const std::exception&) {
+        continue;
+      }
+      out[key] = yaml_to_json(it->second);
+    }
+    return out;
+  }
+  if (node.IsSequence()) {
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto& item : node) out.push_back(yaml_to_json(item));
+    return out;
+  }
+  const std::string text = node.Scalar();
+  if (text == "true" || text == "True" || text == "TRUE") return true;
+  if (text == "false" || text == "False" || text == "FALSE") return false;
+  if (text == "null" || text == "~" || text.empty()) return nlohmann::json();
+  try {
+    std::size_t pos = 0;
+    const long long value = std::stoll(text, &pos);
+    if (pos == text.size()) return value;
+  } catch (const std::exception&) {
+  }
+  try {
+    std::size_t pos = 0;
+    const double value = std::stod(text, &pos);
+    if (pos == text.size()) return value;
+  } catch (const std::exception&) {
+  }
+  return text;
+}
+
 /// Read the servers out of an MCP document (the mcp.yaml file).
 ///
 /// The document's top level is the configuration itself:
@@ -562,6 +607,15 @@ bool AppConfig::load(const std::string& config_path, const std::string& tea_home
             mi.supports_tools = ybool(mn, "supports_tools", true);
             mi.reasoning_effort = ystr(mn, "reasoning_effort", "auto");
             mi.note = ystr(mn, "note");
+            if (yhas(mn, "extra_body")) {
+              const YAML::Node extra = mn["extra_body"];
+              if (extra.IsMap()) {
+                mi.extra_body = yaml_to_json(extra);
+              } else {
+                warnings.push_back("provider '" + name + "', model '" + mname +
+                                   "': extra_body must be a mapping; ignored");
+              }
+            }
             if (yhas(mn, "temperature")) {
               mi.has_temperature = true;
               mi.temperature = ydouble(mn, "temperature", 0.7);
@@ -589,6 +643,19 @@ bool AppConfig::load(const std::string& config_path, const std::string& tea_home
           }
           info.models.push_back(mname);
           info.model_map[mname] = mi;
+        }
+      }
+
+      // The provider's own request fields - the ones the OpenAI schema has no
+      // place for. MiniMax has a few (`reasoning_split`, `thinking`,
+      // `service_tier`), and every gateway is free to invent more, so they are
+      // taken from the file verbatim instead of being hardcoded here.
+      if (yhas(pn, "extra_body")) {
+        const YAML::Node extra = pn["extra_body"];
+        if (extra.IsMap()) {
+          info.extra_body = yaml_to_json(extra);
+        } else {
+          warnings.push_back("provider '" + name + "': extra_body must be a mapping; ignored");
         }
       }
 

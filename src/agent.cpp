@@ -1071,6 +1071,9 @@ bool Agent::compact_history(Workspace& workspace, Session* session, const std::s
   request.api_key = provider_info->api_key;
   request.stream = false;
   request.headers = provider_info->headers;
+  // The provider's own request fields (MiniMax's `thinking`,
+  // `reasoning_split`, ...), merged with the model's.
+  request.extra_body = merged_extra_body(*provider_info, model_info);
   for (std::size_t i = 0; i < request.headers.size(); ++i) {
     request.headers[i].second =
         replace_all(request.headers[i].second, "${session_id}", session->info.id);
@@ -1733,6 +1736,9 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     request.model = model;
     request.api_url = provider_info->api_url;
     request.api_key = provider_info->api_key;
+    // The provider's own request fields (MiniMax's `thinking`,
+    // `reasoning_split`, ...), merged with the model's.
+    request.extra_body = merged_extra_body(*provider_info, model_info);
     request.tools = tools_for_request();
     request.stream = options.stream;
     // What the request looked like, for the log line a failed call leaves
