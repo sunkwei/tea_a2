@@ -4779,6 +4779,13 @@ NightlyJournalState Workspace::journal_nightly_state_at(const std::string& run_d
   state.session_id = str_of("session_id");
   state.turn_id = str_of("turn_id");
   state.at = str_of("at");
+  // A state file written before this field existed counts as one round.
+  auto att = j.find("attempts");
+  state.attempts = (att != j.end() && att->is_number_integer())
+                       ? static_cast<int>(att->get<long long>())
+                       : 1;
+  state.outcome = str_of("outcome");
+  state.stop_reason = str_of("stop_reason");
   return state;
 }
 
@@ -4803,13 +4810,22 @@ bool Workspace::active_on(const std::string& date) const {
 }
 
 bool Workspace::journal_nightly_mark(const NightlyJournalState& state) const {
+  return journal_nightly_mark_at(run_dir_, state);
+}
+
+bool Workspace::journal_nightly_mark_at(const std::string& run_dir,
+                                        const NightlyJournalState& state) {
   nlohmann::json j = nlohmann::json::object();
   j["date"] = state.date;
   j["session_id"] = state.session_id;
   j["turn_id"] = state.turn_id;
   j["at"] = state.at;
+  j["attempts"] = state.attempts;
+  j["outcome"] = state.outcome;
+  j["stop_reason"] = state.stop_reason;
   std::string err;
-  if (!write_file_atomic(journal_nightly_file(), dump_json(j, 2) + "\n", &err)) {
+  const std::string path = path_join(run_dir, "journal_nightly.json");
+  if (!write_file_atomic(path, dump_json(j, 2) + "\n", &err)) {
     LOG_WARN("journal: cannot remember the nightly round: ", err);
     return false;
   }

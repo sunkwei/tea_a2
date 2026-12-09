@@ -367,6 +367,19 @@ struct NightlyJournalState {
   std::string session_id;  ///< the session the rounds run in
   std::string turn_id;     ///< the turn of the last round
   std::string at;          ///< when it ran (ISO-8601 UTC)
+  /// How many rounds this day has had (the first one is 1). A day whose page
+  /// never appeared may be tried again - but only a few times, so a day that
+  /// keeps failing cannot spend the whole night on it.
+  int attempts = 1;
+  /// What the round left behind: "running" (it is still working), "written"
+  /// (the day's page is on disk), "missing" (it ended and the page is not
+  /// there). Empty = nothing is known yet.
+  std::string outcome;
+  /// Why the round ended: "" (the model finished), "budget" (a ceiling was
+  /// reached), "cancelled", "repeated_output", "failed". Empty while the
+  /// round is still working - a round that is cut off is not a round that
+  /// did its work.
+  std::string stop_reason;
 };
 
 /// The original text behind a ref, or a knowledge page and its relations.
@@ -506,6 +519,10 @@ class Workspace {
   /// Remember that the nightly round ran: it is what keeps the round to one
   /// turn a day, and it survives a restart.
   bool journal_nightly_mark(const NightlyJournalState& state) const;
+  /// The same, addressed by run directory: the check that runs every minute
+  /// must not open every workspace to write down how the round ended.
+  static bool journal_nightly_mark_at(const std::string& run_dir,
+                                      const NightlyJournalState& state);
   /// Read one day's page. The date is `YYYY-MM-DD`.
   bool journal_read(const std::string& date, std::string* content, std::string* err) const;
   /// Write one day's page.

@@ -233,6 +233,7 @@ bool load_trajectory_turns(const std::string& path, std::vector<TrajectoryTurn>*
     turn.finished_at = record.value("finished_at", std::string());
     turn.cancelled = record.value("cancelled", false);
     turn.partial = record.value("partial", false);
+    turn.stop_reason = record.value("stop_reason", std::string());
     std::map<std::string, std::size_t>::iterator it = by_turn.find(id);
     if (it == by_turn.end()) {
       by_turn[id] = records.size();

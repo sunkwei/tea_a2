@@ -4207,6 +4207,38 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
 - 测试：`tests/smoke_memory_journal_nightly.py` 21 → 28 项（新增「第二轮不继承上一轮 transcript」
   三条，靠把状态文件的日期改回昨天来模拟第二晚）。
 
+## 夜间日记轮次：撞预算的轮次被记成了「跑过了」（2026-12-09）
+
+- 现象：12-08 23:00 那轮跑了 951 s、**撞上 15 分钟的墙钟预算**，一个字节的页都没写
+  （`video_analyse` 至今没有 `journal/2026-12-08.md`，而那天它白天是有活的）；12-08 那轮
+  的 prompt token 从 20885 涨到 200161（**每轮把它自己再发一遍**，1M 的上下文窗口所以
+  从没触发压缩），92456 个 output token 换回来 0 字节的页。
+- 根因三条：
+  1. **提示词没有终止条件**——没告诉轮次「页通常已经在了，先读、缺什么补什么、然后停」，
+     于是它把整个预算花在「核对」上；
+  2. **工具集里有注定空转的搜索**——`toolkit_workspace_search` 搜的是工作区**文件内容**，
+     而 `.git` 被跳过、commit hash 又不在索引里 ⇒ 搜 commit 必然 0 命中（12-08 那轮 17 次全空），
+     还把上下文撑大；
+  3. **账记在开跑那一刻**——`journal_nightly_fire` 是 `launch_turn()` 之后**立刻**写
+     `journal_nightly.json` 的，日志那句「the nightly round wrote <date>」也在开跑时就打了。
+     ⇒ 撞预算被砍断的轮次跟写成了的轮次**在账上长得一模一样**，失败是隐形的，
+     `state.date == today` 又让那天不会再跑第二次。
+- 修法：
+  - 提示词加终止条件（「页通常已经在了，先读、缺什么补什么、然后停」+「这轮没有 shell、
+    没有 git，不要去找 commit hash」+「预算有上限，花在发生了什么上，不是花在检查上」）；
+  - 轮次的工具集去掉 `toolkit_workspace_search`（那 17 次空搜索）；
+  - **记账移到轮次结束之后**：`TurnSpec::on_complete` 回调（轮次结束时触发，带轮次的
+    handle json）把「那天的页在不在 + 为什么停（`stop_reason`）」写回 `journal_nightly.json`；
+    状态多出 `attempts`/`outcome`/`stop_reason` 三个字段（`src/workspace.h`）。
+    撞预算且没写页 ⇒ 记成 `missing` + 日志告警 + **当天允许再跑一次**（`kNightlyMaxAttempts=2`）。
+  - 三个「running ≠ 失败」的坑：轮次**还在跑**（不是失败）、轮次**崩了**（进程没了 → 读轨迹
+    的 `stop_reason`）、页**已经在了**（白天会话写的也算数 → 不用再跑）。
+- 教训：**「开跑」不等于「跑成」**——任何后台轮次的账都该在它**结束**时记；结束的方式
+  （正常 / 撞预算 / 被杀）要一起记，不然失败就是隐形的。
+- 测试：`tests/smoke_memory_journal_nightly.py` 28 → 42 项（新增「轮次结束时才记账」
+  四条 + 「没写页当天可再跑一次、再跑一次仍没写就拒绝」七条 + 「页已在了就不重跑」两条；
+  mock provider 加了个开关让轮次**不写页**，用来造「空跑」的轮次）。
+
 ## 网页工具的预算要读**工作区**设置（2026-12-02）
 
 - `toolkit_search` / `toolkit_fetch` 原来只读 `ctx.config->settings`（机器级），而

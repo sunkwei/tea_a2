@@ -75,6 +75,11 @@ struct TrajectoryTurn {
   std::string finished_at;  // empty when the turn never finished
   bool cancelled = false;   // the user stopped it
   bool partial = false;     // it never wrote its final line
+  /// Why the turn ended: "" (the model finished), "budget" (a ceiling was
+  /// reached), "cancelled", "repeated_output". A turn that was cut off is
+  /// not a turn that finished its work, and a reader has to be able to tell
+  /// the two apart without parsing the whole record.
+  std::string stop_reason;
 };
 
 /// Read the per-turn records of a trajectory file, oldest first. A turn's line

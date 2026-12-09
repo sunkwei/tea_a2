@@ -1230,6 +1230,13 @@ struct TurnSpec {
   /// The queued message this turn was started for (empty => the user sent it
   /// directly). The UI uses it to take that message off its queue strip.
   std::string queue_id;
+  /// Called once, when the turn is over, with the turn's last word (its
+  /// handle json: the state, the stop reason, the turn id). The nightly
+  /// journal round uses it to account for itself AFTER it ended - a round
+  /// that was cut off by the budget is not a round that wrote the day down.
+  /// It runs in the turn's own worker thread, so it must be quick and must
+  /// not touch the turn's own locks.
+  std::function<void(const nlohmann::json&)> on_complete;
 };
 
 /// Why a turn could not be started: the status and the code the HTTP layer
@@ -2076,12 +2083,22 @@ struct ApiServer::Impl {
   std::mutex journal_mu;
   std::condition_variable journal_cv;
   bool journal_stop = false;
-  /// The day the round was started for, per workspace, as this process saw it.
-  /// The state file is the durable record; this map is what keeps a run_dir
-  /// that cannot be written (a read-only mount, a full disk) from turning the
-  /// check into one round per minute - the failure that made the nightly
-  /// session pile up. Guarded by `journal_mu`.
-  std::map<std::string, std::string> journal_fired;
+  /// The nightly rounds this process started, per workspace: the day they
+  /// ran for and how many attempts that day had. The state file is the
+  /// durable record; this map is what keeps a run_dir that cannot be written
+  /// (a read-only mount, a full disk) from turning the check into one round
+  /// per minute - the failure that made the nightly session pile up - and
+  /// what bounds the retries when the record could not be written at all.
+  /// Guarded by `journal_mu`.
+  struct JournalFired {
+    std::string day;
+    int attempts = 0;
+  };
+  std::map<std::string, JournalFired> journal_fired;
+  /// The workspaces whose nightly record could not be written. For those the
+  /// in-process count is the only thing that knows how many rounds a day had
+  /// - so it is the one that is believed.
+  std::set<std::string> journal_record_broken;
 
   /// The messages that are waiting for a turn, per session. The queue belongs
   /// to the **session**, not to the turn: a message that waits for the turn to
@@ -2127,6 +2144,16 @@ struct ApiServer::Impl {
   /// The round itself: a turn that writes the day down. The answer says what
   /// happened - "fired" with the turn id, or why it did not run.
   nlohmann::json journal_nightly_fire(const std::string& workspace_id, const std::string& day);
+  /// How many rounds this day has already had. The durable record knows them;
+  /// when it could not be written (a read-only run_dir, a full disk), this
+  /// process is the only one that knows - so its count is used then, and only
+  /// then.
+  int journal_nightly_attempts(const std::string& workspace_id, const std::string& day,
+                                const NightlyJournalState& state);
+  /// Write the round's account down: the durable record and, when that could
+  /// not be written, the note that this process is now the only one who knows.
+  bool journal_nightly_record(const std::string& workspace_id, const std::string& run_dir,
+                              const NightlyJournalState& state);
 
   /// What the records say about the last turn of a session. False when the
   /// last turn ended normally (or the user stopped it).
@@ -3326,6 +3353,16 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
     // before the close, so the client learns about it on this stream.
     start_next_queued_turn(turn->session_id, turn);
     turn->close();
+    // The turn is over: whoever asked to be told gets the answer now, not
+    // when it starts. The nightly journal round writes its accounting here.
+    if (turn_spec_ptr->on_complete) {
+      nlohmann::json summary = turn->handle_json(false);
+      try {
+        turn_spec_ptr->on_complete(summary);
+      } catch (const std::exception& e) {
+        LOG_WARN("chat: the turn's completion callback failed: ", e.what());
+      }
+    }
     // A message that arrived while the turn was winding down would otherwise
     // sit in the queue with nobody to run it.
     start_queued_turn_if_idle(turn->session_id);
@@ -3372,6 +3409,9 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::start_next_queued_turn(
   spec.role.reset();
   spec.image_payloads.clear();
   spec.request_id.clear();
+  // The hand-over is a different turn: the round's accounting belongs to
+  // the round, not to whatever comes after it on the same session.
+  spec.on_complete = nullptr;
 
   if (previous) previous->handing_over.store(true);
   TurnError err;
@@ -3432,6 +3472,55 @@ void ApiServer::Impl::start_queued_turn_if_idle(const std::string& session_id) {
 // down. The hour is a setting (23 by default, -1 switches the round off).
 // ---------------------------------------------------------------------------
 
+/// Is the day's page there? Two places can hold it: the journal layer's
+/// directory (where the memory layers read it) and the path the round is
+/// told to write (.tea_agent_run/journal/<day>.md under the workspace root).
+/// Both are checked - and the page counts whoever wrote it: the sessions of
+/// the day write it as they go, and what matters is that the day's record
+/// exists.
+bool journal_day_page_exists(const std::string& journal_dir, const std::string& root,
+                              const std::string& day) {
+  if (path_exists(path_join(journal_dir, day + ".md"))) return true;
+  if (root.empty()) return false;
+  const std::string alt = path_join(path_join(path_join(root, ".tea_agent_run"), "journal"),
+                                    day + ".md");
+  return path_exists(alt);
+}
+
+// How many times the nightly round may try one day. The first round is
+// the round; the second is the retry for a round that was cut off and left
+// no page. A day that fails twice is a day the machine could not write down -
+// it is reported, not retried for ever.
+constexpr int kNightlyMaxAttempts = 2;
+
+int ApiServer::Impl::journal_nightly_attempts(const std::string& workspace_id,
+                                              const std::string& day,
+                                              const NightlyJournalState& state) {
+  int attempts = 0;
+  if (state.date == day) attempts = state.attempts;
+  std::lock_guard<std::mutex> lock(journal_mu);
+  // The record is the truth - unless it could not be written, in which case
+  // this process is the only one that knows what the day had.
+  if (journal_record_broken.count(workspace_id) == 0) return attempts;
+  auto fired = journal_fired.find(workspace_id);
+  if (fired == journal_fired.end()) return attempts;
+  if (fired->second.day != day) return attempts;
+  return std::max(attempts, fired->second.attempts);
+}
+
+bool ApiServer::Impl::journal_nightly_record(const std::string& workspace_id,
+                                             const std::string& run_dir,
+                                             const NightlyJournalState& state) {
+  const bool ok = Workspace::journal_nightly_mark_at(run_dir, state);
+  std::lock_guard<std::mutex> lock(journal_mu);
+  if (ok) {
+    journal_record_broken.erase(workspace_id);
+  } else {
+    journal_record_broken.insert(workspace_id);
+  }
+  return ok;
+}
+
 void ApiServer::Impl::journal_nightly_loop() {
   while (true) {
     // The check comes before the wait: a machine that was off when the hour
@@ -3487,19 +3576,67 @@ void ApiServer::Impl::journal_nightly_check() {
         entries[i].run_dir.empty() ? path_join(entries[i].path, ".tea_agent_run")
                                    : entries[i].run_dir;
     const NightlyJournalState state = Workspace::journal_nightly_state_at(run_dir);
-    if (state.date == today) continue;      // it already ran today
+    // How many rounds this day has had. The durable record knows them; when
+    // it could not be written, this process is the only one that knows.
+    const int attempts = journal_nightly_attempts(entries[i].id, today, state);
+    if (state.date == today) {
+      // The day already had a round. It is tried again only when that round
+      // left no page behind - and only a couple of times.
+      bool retry = false;
+      if (state.outcome == "missing") {
+        // A round that ended without a page: the day is not written down -
+        // unless the sessions of the day wrote it themselves.
+        retry = !journal_day_page_exists(path_join(run_dir, "journal"), entries[i].path, today);
+      } else if (state.outcome == "running") {
+        // The round has not accounted for itself yet. A turn that is still
+        // working is a round in progress - not a failed one. A turn that is
+        // gone means the process died mid-round: the day may be tried again,
+        // but only if its page is not there.
+        std::shared_ptr<ChatTurn> t =
+            state.turn_id.empty() ? nullptr : find_turn_by_id(state.turn_id);
+        if (!t || t->finished()) {
+          // The trajectory still says how far the round got.
+          std::string reason;
+          if (!state.session_id.empty() && !state.turn_id.empty()) {
+            std::vector<TrajectoryTurn> turns;
+            std::string terr;
+            if (load_trajectory_turns(trajectory_file_path(run_dir, state.session_id), &turns,
+                                       &terr)) {
+              for (std::size_t k = 0; k < turns.size(); ++k) {
+                if (turns[k].turn_id != state.turn_id) continue;
+                reason = turns[k].stop_reason;
+                break;
+              }
+            }
+          }
+          LOG_WARN("journal: the round for ", today, " in workspace ", entries[i].id,
+                   " ended without an account of itself (stop_reason=",
+                   reason.empty() ? std::string("unknown") : reason, ")");
+          retry = !journal_day_page_exists(path_join(run_dir, "journal"), entries[i].path, today);
+        }
+      }
+      if (!retry || attempts >= kNightlyMaxAttempts) continue;
+    } else if (attempts >= kNightlyMaxAttempts) {
+      // The record does not know about today, but this process ran rounds for
+      // today already and could not write them down.
+      continue;
+    }
     {
       // The durable record is the truth; this is the backstop for when it
       // cannot be written. Without it a read-only run_dir means a round (and a
       // model call) every minute.
       std::lock_guard<std::mutex> lock(journal_mu);
       auto fired = journal_fired.find(entries[i].id);
-      if (fired != journal_fired.end() && fired->second == today) continue;
+      if (fired != journal_fired.end() && fired->second.day == today &&
+          state.date != today) {
+        continue;
+      }
     }
     const nlohmann::json result = journal_nightly_fire(entries[i].id, today);
     if (result.value("ok", false)) {
-      LOG_INFO("journal: the nightly round wrote ", today, " for workspace ", entries[i].id,
-               " (turn ", result.value("turn_id", std::string()), ")");
+      LOG_INFO("journal: the nightly round started for ", today, " in workspace ",
+               entries[i].id, " (turn ", result.value("turn_id", std::string()),
+               "); it accounts for itself when it ends");
     } else {
       LOG_INFO("journal: no nightly round for workspace ", entries[i].id, ": ",
                result.value("skipped", result.value("error", std::string("unknown"))));
@@ -3522,11 +3659,41 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   }
 
   const NightlyJournalState state = ws.journal_nightly_state();
+  // How many rounds this day has had (see journal_nightly_attempts).
+  const int attempts_so_far = journal_nightly_attempts(workspace_id, day, state);
   if (state.date == day) {
+    // The day already had a round. A round that ended without a page may be
+    // tried again - a couple of times, not for ever. A round that is still
+    // working, or one whose account is unknown (a record from before this
+    // was tracked), is left alone.
+    bool failed = (state.outcome == "missing") &&
+                  !journal_day_page_exists(ws.journal_dir(), ws.root(), day);
+    if (!failed && state.outcome == "running") {
+      // The round has not accounted for itself yet. A turn that is still
+      // working is a round in progress - not a failed one. A turn that is
+      // gone means the process died mid-round: the day may be tried again,
+      // but only if its page is not there.
+      std::shared_ptr<ChatTurn> t =
+          state.turn_id.empty() ? nullptr : find_turn_by_id(state.turn_id);
+      if (!t || t->finished()) {
+        failed = !journal_day_page_exists(ws.journal_dir(), ws.root(), day);
+      }
+    }
+    if (!failed) {
+      out["ok"] = false;
+      out["skipped"] = "the round already ran today";
+      return out;
+    }
+  }
+  // The cap is about the day: the round, and one more when the first left
+  // no page behind. A day that fails twice is a day the machine could not
+  // write down - it is reported, not retried for ever.
+  if (attempts_so_far >= kNightlyMaxAttempts) {
     out["ok"] = false;
-    out["skipped"] = "the round already ran today";
+    out["skipped"] = "the round already ran today and left no page";
     return out;
   }
+  const int attempts = attempts_so_far + 1;
   // A day nobody worked on is a day with nothing to write down.
   if (!ws.active_on(day)) {
     out["ok"] = false;
@@ -3600,12 +3767,25 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
       "\", and toolkit_history_search for what was said - and write the day's page: "
       ".tea_agent_run/journal/" + day + ".md. What was done, what came of it, what got in the "
       "way: the process, not the conclusion. Write only what happened; if there is nothing worth "
-      "remembering, write one line saying so.";
+      "remembering, write one line saying so.\n"
+      "Two things this round must know, or it will spend its whole budget looking:\n"
+      "- The day's page is usually ALREADY there: the sessions of the day write it as they go. "
+      "Read it first. If it already covers the day, append only what is missing (usually "
+      "nothing) and stop - do not go back and re-verify what the page already says.\n"
+      "- There is no shell and no git in this round, and the repository history is not "
+      "searchable here, so a commit id cannot be looked up. Do not try to find one.\n"
+      "The round has a bounded budget: spend it on what happened, not on checking.";
   // The round is not a stage of the operator's work: it runs under the
   // machine's provider, with the tools it needs and no shell.
   spec.skip_role = true;
+  // The round's instruments are the day's conversations (memory_find /
+  // history_search), the pages themselves (file) and the memory layers
+  // (memory_read). It does NOT get toolkit_workspace_search: it searches file
+  // *contents* by literal string, and the repository history is not in the
+  // working tree, so a search for a commit id can never match. The 2026-12-08
+  // rounds spent a quarter of their calls on those empty probes.
   spec.tools = {"toolkit_file", "toolkit_memory_find", "toolkit_memory_read",
-                "toolkit_history_search", "toolkit_workspace_search"};
+                "toolkit_history_search"};
   spec.tools_given = true;
   spec.request_id = "nightly-journal-" + day;
   // A round has a life of its own: it writes one page and stops. Without a
@@ -3614,6 +3794,49 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   spec.budget.max_wall_ms = 15 * 60 * 1000;
   spec.budget.max_iterations = 40;
   spec.budget.max_tool_calls = 80;
+
+  // The round's account: written when the round ENDS. The day's page may be
+  // written by the round, by the sessions of the day, or by nobody - and the
+  // page is the only thing that counts as "the day is written down".
+  const std::string run_dir = ws.run_dir();
+  const std::string page_path = path_join(ws.journal_dir(), day + ".md");
+  const std::string alt_page_path =
+      path_join(path_join(path_join(ws.root(), ".tea_agent_run"), "journal"), day + ".md");
+  spec.on_complete = [this, workspace_id, run_dir, day, session_id, attempts, page_path,
+                       alt_page_path](const nlohmann::json& summary) {
+    const std::string turn_state = summary.value("state", std::string());
+    const std::string stop_reason = summary.value("stop_reason", std::string());
+    NightlyJournalState done;
+    done.date = day;
+    done.session_id = session_id;
+    done.turn_id = summary.value("turn_id", std::string());
+    done.at = now_iso8601();
+    done.attempts = attempts;
+    done.stop_reason = stop_reason;
+    done.outcome = (path_exists(page_path) || path_exists(alt_page_path)) ? "written" : "missing";
+    // A newer round may have taken the record over (the day was tried again
+    // while this one was winding down): its account is the current one.
+    const NightlyJournalState current = Workspace::journal_nightly_state_at(run_dir);
+    if (current.outcome == "running" && !current.turn_id.empty() &&
+        current.turn_id != done.turn_id) {
+      LOG_INFO("journal: the round for ", day, " ended after another round took over - ",
+               "its account is not written");
+      return;
+    }
+    if (!journal_nightly_record(workspace_id, run_dir, done)) {
+      LOG_ERROR("journal: the round for ", day, " ended, but its account could not be written (",
+                run_dir, ")");
+      return;
+    }
+    if (done.outcome == "written") {
+      LOG_INFO("journal: the nightly round for ", day, " wrote the day's page");
+    } else {
+      LOG_WARN("journal: the nightly round for ", day, " ended without a page (state=",
+               turn_state, ", stop_reason=",
+               stop_reason.empty() ? std::string("none") : stop_reason,
+               ") - the day will be tried again");
+    }
+  };
 
   TurnError terr;
   std::shared_ptr<ChatTurn> turn = launch_turn(spec, &terr);
@@ -3628,15 +3851,23 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   next.session_id = session_id;
   next.turn_id = turn->turn_id;
   next.at = now_iso8601();
+  next.attempts = attempts;
+  next.outcome = "running";   // the round has not said anything yet
   {
     std::lock_guard<std::mutex> lock(journal_mu);
-    journal_fired[workspace_id] = day;
+    journal_fired[workspace_id].day = day;
+    journal_fired[workspace_id].attempts = attempts;
   }
-  if (!ws.journal_nightly_mark(next)) {
-    // The round is running and the in-memory guard keeps it to one per day in
-    // this process; what was lost is the record that survives a restart.
-    LOG_ERROR("journal: the round for ", day, " runs, but its state could not be written (",
-              ws.run_dir(), "); a restart would run it again");
+  // A fast round can end (and account for itself) before this line runs: the
+  // verdict is the truth then, and the start marker must not overwrite it.
+  const NightlyJournalState settled = ws.journal_nightly_state();
+  if (settled.turn_id != turn->turn_id || settled.outcome == "running") {
+    if (!journal_nightly_record(workspace_id, run_dir, next)) {
+      // The round is running and the in-memory guard keeps it to one per day
+      // in this process; what was lost is the record that survives a restart.
+      LOG_ERROR("journal: the round for ", day, " runs, but its state could not be written (",
+                run_dir, "); a restart would run it again");
+    }
   }
 
   out["ok"] = true;
@@ -6721,6 +6952,9 @@ void ApiServer::Impl::install_routes() {
             j["nightly"]["at"] = nightly.at;
             j["nightly"]["session_id"] = nightly.session_id;
             j["nightly"]["turn_id"] = nightly.turn_id;
+            j["nightly"]["outcome"] = nightly.outcome;
+            j["nightly"]["attempts"] = nightly.attempts;
+            j["nightly"]["stop_reason"] = nightly.stop_reason;
             send_json(res, j);
           });
 

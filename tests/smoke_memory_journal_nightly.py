@@ -54,6 +54,10 @@ records = []
 # agent and writes it with the file tool).
 WROTE = []
 
+# On: the model answers the nightly round with words and no page. The round
+# then ends with nothing on disk - the case the accounting has to notice.
+NO_PAGE = [False]
+
 
 def today():
     return time.strftime("%Y-%m-%d", time.localtime())
@@ -87,6 +91,10 @@ class MockProvider(BaseHTTPRequestHandler):
                 tool_count += 1
 
         if tool_count == 0 and "Nightly journal round" in user_text:
+            if NO_PAGE[0]:
+                # The round says its piece and writes nothing.
+                self._content("nothing to add")
+                return
             # The nightly prompt: write the day's page.
             day = ""
             for token in user_text.split():
@@ -339,6 +347,34 @@ providers:
               str(nightly)[:200])
         check("the journal reports the hour", nightly.get("hour") == 23,
               str(nightly)[:200])
+        round_turn_id = nightly.get("turn_id")
+        round_session = nightly.get("session_id") or ""
+
+        # ---- 3b. the round accounts for itself when it ends --------------
+        # The record is written when the round ENDS, not when it starts: a
+        # round that was cut off by the budget is not a round that wrote the
+        # day down, and the difference has to be on the record.
+        state_file = os.path.join(run_dir, "journal_nightly.json")
+
+        def recorded():
+            try:
+                with open(state_file, encoding="utf-8") as f:
+                    return json.load(f)
+            except (IOError, ValueError):
+                return {}
+
+        got = wait_for(lambda: recorded().get("outcome") == "written", 60)
+        check("the round accounts for itself when it ends", got, str(recorded())[:200])
+        rec = recorded()
+        check("the record says the day was written down",
+              rec.get("outcome") == "written", str(rec)[:200])
+        check("the record counts the attempts", rec.get("attempts") == 1, str(rec)[:200])
+        check("the record names the round", rec.get("turn_id") == round_turn_id,
+              str(rec)[:200])
+        status, payload = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
+        check("the journal reports the outcome",
+              (payload.get("nightly") or {}).get("outcome") == "written",
+              str(payload.get("nightly"))[:200])
 
         # ---- 4. the round does not run twice for the same day -------------
         del records[:]
@@ -359,6 +395,51 @@ providers:
         check("the round says the day was unused",
               "not used" in str(payload.get("skipped", "")), str(payload)[:200])
         check("the unused day did not reach the model", not records, len(records))
+
+        # ---- 5b. a round that wrote no page is a failed round, and the
+        #              day may be tried again (once) ----------------------
+        NO_PAGE[0] = True
+        del records[:]
+        # The day has no page at all: the round came back with words and
+        # nothing on disk.
+        try:
+            os.remove(os.path.join(run_dir, "journal", today() + ".md"))
+        except OSError:
+            pass
+        write_file(state_file,
+                   json.dumps({"date": today(), "session_id": round_session,
+                               "turn_id": "t_old", "at": "2020-01-01T00:00:00Z",
+                               "attempts": 1, "outcome": "missing"},
+                              ensure_ascii=False))
+        status, payload = call(agent_port, "POST",
+                               "/api/workspaces/%s/journal/nightly" % wid, {})
+        check("a day without a page may be tried again",
+              status == 200 and payload.get("ok"), str(payload)[:300])
+        check("the retry is a round of its own", bool(payload.get("turn_id")),
+              str(payload)[:200])
+        # The account is written when the round ENDS: wait for the verdict,
+        # not for the attempt counter (that one is written when it starts).
+        got = wait_for(lambda: recorded().get("outcome") == "missing", 60)
+        check("the failed round is accounted for", got, str(recorded())[:200])
+        rec = recorded()
+        check("a round without a page is recorded as missing",
+              rec.get("outcome") == "missing", str(rec)[:200])
+        check("the record counts the second attempt", rec.get("attempts") == 2,
+              str(rec)[:200])
+        check("the record says how the round stopped", "stop_reason" in rec,
+              str(rec)[:200])
+
+        # The third try is refused - and it does not reach the model.
+        calls_before = len(records)
+        status, payload = call(agent_port, "POST",
+                               "/api/workspaces/%s/journal/nightly" % wid, {})
+        check("the day is not tried for ever", not payload.get("ok"),
+              str(payload)[:200])
+        check("the day says why it stopped",
+              "no page" in str(payload.get("skipped", "")), str(payload)[:200])
+        check("the refused round did not reach the model", len(records) == calls_before,
+              len(records))
+        NO_PAGE[0] = False
 
         # ---- 6. tonight does not inherit last night's transcript -----------
         # The round keeps one session per workspace, and it used to carry the

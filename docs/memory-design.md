@@ -241,7 +241,15 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 落点：指针在尾块里（`Workspace::journal_pointers` → `Agent::build_tail_block`），
 按**本地日**算今天/昨天（`util.cpp::local_date_string`）；nightly 轮在
 `src/server.cpp::journal_nightly_fire`，一天一轮，状态在 `journal_nightly.json`。
-测试：`tests/smoke_memory_journal_nightly.py`（21 项）。
+
+**轮次自己记账，而且记在它结束的时候**（2026-12-09 改）：状态文件里的 `outcome` 有三种——
+`running`（开跑了，还没说话）、`written`（那天的页在）、`missing`（结束了但没写页），
+另有 `stop_reason`（为什么停：`budget` = 撞了天花板）。⚠️ 之前是**开跑那一刻**就记成功，
+于是撞预算被砍断的轮次看起来跟写成了的轮次一样，失败是隐形的、那天也不会再跑一次。
+现在：撞预算且没写页 ⇒ 记成 `missing` + 日志告警 + **当天允许再跑一次**（上限两次），
+页已经在了（白天会话写的也算）就不再折腾。
+
+测试：`tests/smoke_memory_journal_nightly.py`（42 项）。
 
 ### P3（可选，不排期）
 
@@ -273,7 +281,7 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 
 | # | 待办 | 下次怎么做 | 落点 |
 | --- | --- | --- | --- |
-| R1 | ~~**日记的 nightly 触发器**~~ | **已落地（2026-11-29，C++ 层）**：不再走任务队列的 schedule，改成 tea_a2 自己的后台线程——server 起来后每分钟看一眼本地钟，到了 `journal_nightly_hour`（默认 23，可按工作区在 `settings.yaml` 里改，`-1` 关掉）就给**当天用过**的工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。一天只发一次（状态写在 `journal_nightly.json`）；错过的那天开机后也会补上。也可以随时手动补：`POST /api/workspaces/{id}/journal/nightly`（可带 `{"date":"YYYY-MM-DD"}`） | `src/server.cpp::journal_nightly_fire` + `src/workspace.cpp::journal_nightly_state` |
+| R1 | ~~**日记的 nightly 触发器**~~ | **已落地（2026-11-29，C++ 层）**：不再走任务队列的 schedule，改成 tea_a2 自己的后台线程——server 起来后每分钟看一眼本地钟，到了 `journal_nightly_hour`（默认 23，可按工作区在 `settings.yaml` 里改，`-1` 关掉）就给**当天用过**的工作区发一轮「把今天的过程写进 journal/YYYY-MM-DD.md」。一天一轮（状态写在 `journal_nightly.json`）；错过的那天开机后也会补上。也可以随时手动补：`POST /api/workspaces/{id}/journal/nightly`（可带 `{"date":"YYYY-MM-DD"}`）。**轮次在结束时才记账**（`outcome`: `running`/`written`/`missing` + `stop_reason`）：撞了预算且没写页的那天**允许再跑一次**（上限两次），不再被当成「跑过了」 | `src/server.cpp::journal_nightly_fire` + `src/workspace.cpp::journal_nightly_state` |
 | R2 | ~~**跨会话「近期原文块」**~~ | **已落地（2026-11-29）**：尾块里引用**其它会话**最近的几轮原话——问句 + 收尾的回答，带 `conv:<sid>#m<idx>` 的 ref（要读整轮就 `toolkit_memory_read`）。当前会话自己的话不重复；nightly 轮的会话跳过；fork 带过来的同一轮按「时间 + 原话」去重。时间窗/条数/字符预算都可配（`memory_recent_days` 默认 3、`memory_recent_turns` 默认 4、`memory_recent_chars` 默认 2000，0 = 不注入）；被预算或上限砍掉的轮次**写明还有几轮没放进来**，没读完的会话数也写明。来源端见 `Workspace::recent_conversation`，接入点在 `Agent::build_tail_block` | `src/workspace.cpp::recent_conversation` + `src/agent.cpp::build_tail_block` |
 | R3 | ~~**记忆里的图片占位符 + 取回**~~ | **已落地（2026-11-29）**：图片在记忆里存成一行占位符（`[图片 sha256:949e22933c7b image/png 4x3 73 字节]`），新工具 `toolkit_memory_image` 凭那一行把图片取回。**图片按内容寻址存储**：存进 artifacts 目录时文件名就是它的 sha256，所以同一张图只存一份，指纹直接就是文件名（短前缀即可定位）。会话里记着指纹、类型、像素尺寸和字节数；`memory_find` 命中带图的消息时给 `images` 数组（一行一张），`memory_read` 同理 | `src/workspace.cpp::image_placeholder_line` + `src/tools.cpp::tool_memory_image` |
 | R4 | ~~**目录块里报告断链**~~ | **已落地（2026-11-29）**：目录块现在点名「哪些链接指向了还没写的页」（`[[Nowhere]] (from MQTT Broker)`），不用等模型自己撞上 | `src/workspace.cpp::knowledge_catalog` |
@@ -289,7 +297,7 @@ R1、R2、R3、R4 都已做完（见上），§8 的待办清单清空。
 | `tests/smoke_memory_layers.py`（30 项） | 四层一次查完、ref 读原文、coverage、零命中提示、游标翻页与失效、目录块的排序与省略提示 |
 | `tests/ui_memory_layers.mjs`（10 项） | 网页里列出/打开/保存/新建/删除主题页 |
 | `tests/smoke_memory_weights.py`（45 项） | 结论层的权重基线（尾块之后仍成立） |
-| `tests/smoke_memory_journal_nightly.py`（21 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘 |
+| `tests/smoke_memory_journal_nightly.py`（42 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘；**轮次结束时才记账**（`written`/`missing` + `stop_reason`）、没写页当天可再跑一次（上限两次） |
 | `tests/smoke_memory_recent.py`（21 项） | 跨会话近期原文块：只引其它会话、原话而非摘要、时间窗、nightly 会话跳过、自会话不重复、预算与「砍了几轮」、没答完的轮次、图片占位行、`memory_recent_turns: 0` 关掉 |
 | `tests/smoke_memory_images.py`（34 项） | 记忆里的图片：指纹进会话、检索给占位行、凭指纹取回原图、找不到就拒绝、四种格式的尺寸从各自文件头读出、目录块报告断链 |
 | `tests/e2e.ps1`（158 项） | 整体回归 |
