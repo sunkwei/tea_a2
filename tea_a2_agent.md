@@ -4507,3 +4507,18 @@ a2_broker ch_pass  <user> <pass>                    [--turn-db <file>]   # 改�
 
 **回归**：`tests/smoke_mqtt_hash_pass.py`（45 项：迁移/幂等/回填/冲突行/坏哈希/空口令/
 只读库降级/`ch_pass`/`add_user`/user_version 闸门/哈希口径对 `md5sum` 与 `hashlib`）。
+
+**认证失败计数与退避（测认证时必踩）**：`src/mqtt_server.cpp` 的 `authenticate()` 按**用户**
+记失败次数（`failures` map），**连错 5 次后该账号被锁 `1<<n` 秒**（第 5 次失败后锁
+`1<<5`=32s，第 6 次起封顶 `1<<6`=64s），锁定期内**连正确的口令也返回 connack=4**。
+认证成功会 `failures.erase(user)` 清零。⇒ **写「错误口令被拒」的测试时，正向用例
+必须排在负向用例前面**，否则会误判成「正确的口令也登不上」。
+**别拿真账号去压测这个脚本**——它本来就会把账号锁住。
+
+**协议级认证矩阵**：`tests/mqtt_raw_auth.py`（纯标准库裸 MQTT，直发 CONNECT 看
+CONNACK 返回码）：正确口令 `ACCEPTED(0)`；**空口令 / 无 password 字段 / 错误口令 /
+无凭据 全部 `connack=4` 被拒**。
+⚠️ `mqtt_cli.py` 测不到这一层：它 `--pass ""` 在**客户端侧**就被参数校验挡了
+（报「--user and --pass are required」），根本打不到 broker ⇒ 验「空口令进不去」
+必须用裸 MQTT 或协议级工具。`mqtt_cli.py` 的 `stop` 要带 `--session`（位置参数是
+device，不是 session 码）。
