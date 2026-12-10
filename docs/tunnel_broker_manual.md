@@ -193,6 +193,31 @@ sysctl net.core.rmem_default net.core.wmem_default
 的别名）。**写错不会把 broker 搞崩**：它打印原因、退出码 2，
 不会变成 systemd 的崩溃循环。
 
+### 两个不改配置的命令
+
+`a2_broker` 还有两个**子命令**（第一个参数是命令名，不是 `--flag`），
+它们只动账号簿、不起任何服务：
+
+```bash
+a2_broker add_user <user> <password> [device|operator] [--turn-db <file>]
+a2_broker ch_pass  <user> <password>             [--turn-db <file>]
+```
+
+- `add_user` 建一个 MQTT 账号（角色 `device` 或 `operator`，默认 `device`）；
+  `ch_pass` 改一个已存在账号的口令。**都立即生效**，不用重启 broker。
+- **口令在库里只存 md5**（`mqtt_accounts.hash_pass`），不存明文 —— 拿到这个文件
+  的人拿不到口令，只能拿一个 md5 去撞。
+- 口令不想出现在 `ps` 里：`ch_pass <user> --pass-stdin`（从标准输入读）。
+- **命令的路径跟 broker 同源**：`--turn-db` 不给就是当前目录的 `a2_broker.db`；
+  在 shell 里手敲记得给全路径（`--turn-db ~/.tea_agent/tunnel/a2_broker.db`）。
+- 这两个命令**只认本版 broker 准备过的账号簿**（`PRAGMA user_version`）：一个还
+  被旧版 broker 服务着的账号簿，口令列被清空后旧版会当成「空口令」放人进来，
+  所以命令会拒绝并让你先起一次新版 broker。
+  准备它的是**带 `--mqtt` 的那次启动**（只有它会碰 `mqtt_accounts` 这张表）；
+  只跑 TURN 的 broker 不算。
+- 旧的账号簿（没有 `hash_pass` 列）**不用管**：新版 broker 第一次启动就把它
+  迁移掉（明文口令就地变成 md5），日志里会说迁了几个。
+
 ### broker 在内网、映射到公网
 
 `--broker_addr` 是 broker 对外的自我介绍：「对端请用这个地址找我」。它同时喂给三处：
@@ -488,6 +513,8 @@ a2_broker --help
 | 中继不工作 | 3478/UDP 或端口池没开 | 三个端口都放开 |
 | `bad token` | 客户端的码是旧的 | 让设备侧重新起侧载，拿新的码 |
 | 客户端说 `not the one that was pinned` | broker 换了证书 | **只是提醒**，隧道照用（1.2.10 起不再拦） |
+| `ch_pass` 说「这个账号簿不是本版准备的」 | 还没用**带 `--mqtt` 的**新版 broker 打开过这个文件 | 先用 `a2_broker --mqtt` 起一次（它会就地迁移），再来改口令 |
+| MQTT 客户端登不进去，密码明明没错 | 账号簿里的口令是 md5（`hash_pass`），不是明文 | 用 `a2_broker ch_pass` 改，别手写 `UPDATE ... SET pass=`（哈希优先，那条会被忽略） |
 | 打洞一直失败 | 客户那边是对称 NAT | **正常**，走中继（这是主路径） |
 | 日志里 `the relay is full: 512 allocations are in use` | 到了能力上限 | 加 `--max-peer-pair`（**同时**把 `--relay-begin/--relay-end` 的池子放大） |
 | 日志里 `the relay is full for the account 'xxx'` | 这个账号的配额用完了 | 账号簿里换一套账号，或把 `--max-peer-pair` 调大 |

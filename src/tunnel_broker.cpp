@@ -70,6 +70,7 @@ using json = nlohmann::json;
 #include "tunnel_net.h"
 #include "tunnel_proc_stat.h"
 #include "tunnel_paths.h"
+#include "mqtt_accounts.h"
 #include "mqtt_server.h"
 #include "tunnel_conn.h"
 #include "tunnel_tls.h"
@@ -737,6 +738,8 @@ bool looks_private_ipv4(const std::string& host) {
         "          [--turn-db <file>] [--usage] [--usage-days <n>]\n"
         "          [--cert-name <name>]... [--no-tls] [--mqtt]\n"
         "          [--broker_addr <host:port>]\n"
+        "a2_broker ch_pass <user> [<password>] [--turn-db <file>] [--pass-stdin]\n"
+        "a2_broker add_user <user> [<password>] [role] [--turn-db <file>] [--pass-stdin]\n"
         "\n"
         "  One process, one file: STUN + TURN + the signalling (with TLS).\n"
         "  The signalling port speaks TLS by default; the certificate is made\n"
@@ -920,9 +923,196 @@ Capacity derive_capacity(const BrokerOptions& opts) {
   return capacity;
 }
 
+/// The help of the two account commands.
+void print_account_usage(const std::string& command) {
+  if (command == "ch_pass") {
+    std::fprintf(stderr,
+        "a2_broker ch_pass <user> [<password>] [--turn-db <file>] [--pass-stdin]\n"
+        "\n"
+        "  Sets the password of an MQTT account. The account has to exist\n"
+        "  already. The password is stored as its md5 and never in the clear.\n"
+        "  --pass-stdin  read the password from stdin instead of the command\n"
+        "               line (there it would show up in the process list)\n");
+  } else {
+    std::fprintf(stderr,
+        "a2_broker add_user <user> [<password>] [role] [--turn-db <file>] [--pass-stdin]\n"
+        "\n"
+        "  Creates an MQTT account. The role is device or operator (device is\n"
+        "  the default). The password is stored as its md5 and never in the\n"
+        "  clear.\n"
+        "  --pass-stdin  read the password from stdin instead of the command\n"
+        "               line (there it would show up in the process list)\n");
+  }
+}
+
+/// Read one line from stdin, without its newline. The password may come
+/// this way so that it does not show up in the process list.
+bool read_stdin_line(std::string* out) {
+  out->clear();
+  char buffer[512];
+  bool got = false;
+  while (std::fgets(buffer, sizeof(buffer), stdin)) {
+    got = true;
+    out->append(buffer);
+    if (!out->empty() && out->back() == '\n') break;
+  }
+  if (!got) return false;
+  while (!out->empty() && (out->back() == '\n' || out->back() == '\r')) out->pop_back();
+  return true;
+}
+
+/// Change a password or create an account in the account book.
+///
+/// They live in the broker rather than in a script: the broker is what
+/// has to understand the book - the digest it writes is the digest it
+/// checks against, and there is exactly one implementation of it. A
+/// script would have to keep the two in step by hand.
+///
+/// The book has to be one this build has prepared. An older broker
+/// reads an empty password as "the password is empty", so a book it
+/// still serves must not be emptied behind its back - hence the check.
+int run_account_command(const std::string& command, int argc, char** argv) {
+  std::string db_path;
+  std::string password;
+  std::string role = "device";
+  bool pass_stdin = false;
+  std::vector<std::string> positional;
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--turn-db") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "broker: --turn-db needs a value\n");
+        return 2;
+      }
+      db_path = argv[++i];
+    } else if (arg.compare(0, 10, "--turn-db=") == 0) {
+      db_path = arg.substr(10);
+    } else if (arg == "--pass-stdin") {
+      pass_stdin = true;
+    } else if (arg == "--help" || arg == "-h") {
+      print_account_usage(command);
+      return 0;
+    } else if (arg.size() > 1 && arg[0] == '-') {
+      std::fprintf(stderr, "broker: unknown option '%s'\n", arg.c_str());
+      print_account_usage(command);
+      return 2;
+    } else {
+      positional.push_back(arg);
+    }
+  }
+  if (positional.empty()) {
+    std::fprintf(stderr, "broker: %s needs a user\n", command.c_str());
+    print_account_usage(command);
+    return 2;
+  }
+  const std::string user = positional[0];
+  size_t next = 1;
+  if (pass_stdin) {
+    if (!read_stdin_line(&password)) {
+      std::fprintf(stderr, "broker: no password on stdin\n");
+      return 2;
+    }
+  } else {
+    if (positional.size() < 2) {
+      std::fprintf(stderr, "broker: %s needs a password\n", command.c_str());
+      print_account_usage(command);
+      return 2;
+    }
+    password = positional[1];
+    next = 2;
+  }
+  if (command == "add_user" && positional.size() > next) role = positional[next];
+  if (command == "add_user" && role != "device" && role != "operator") {
+    std::fprintf(stderr, "broker: the role must be device or operator\n");
+    return 2;
+  }
+  if (password.empty()) {
+    std::fprintf(stderr, "broker: the password cannot be empty\n");
+    return 2;
+  }
+
+  if (db_path.empty()) db_path = tea_tunnel::turn_db_path();
+  const bool existed = tea_tunnel::file_exists(db_path);
+  sqlite3* db = nullptr;
+  const int flags = SQLITE_OPEN_READWRITE | (existed ? 0 : SQLITE_OPEN_CREATE);
+  if (sqlite3_open_v2(db_path.c_str(), &db, flags, nullptr) != SQLITE_OK) {
+    std::fprintf(stderr, "broker: cannot open the account book '%s': %s\n", db_path.c_str(),
+                 db ? sqlite3_errmsg(db) : "out of memory");
+    if (db) sqlite3_close(db);
+    return 1;
+  }
+  sqlite3_busy_timeout(db, 1000);
+  if (existed) {
+    const int version = tea_tunnel::mqtt_accounts::book_version(db);
+    if (version != tea_tunnel::mqtt_accounts::kBookVersion) {
+      std::fprintf(stderr,
+          "broker: the account book '%s' was not prepared by this build (book version %d);\n"
+          "        start the upgraded broker with --mqtt once so it prepares the book, then "
+          "run this command again\n",
+          db_path.c_str(), version);
+      sqlite3_close(db);
+      return 1;
+    }
+  }
+  std::string problem;
+  if (!tea_tunnel::mqtt_accounts::ensure_accounts_table(db, &problem) ||
+      !tea_tunnel::mqtt_accounts::ensure_hash_column(db, &problem)) {
+    std::fprintf(stderr, "broker: cannot prepare the account book '%s': %s\n", db_path.c_str(),
+                 problem.c_str());
+    sqlite3_close(db);
+    return 1;
+  }
+  if (!existed && !tea_tunnel::mqtt_accounts::ensure_book_version(db, &problem)) {
+    std::fprintf(stderr, "broker: cannot record the book version in '%s': %s\n", db_path.c_str(),
+                 problem.c_str());
+    sqlite3_close(db);
+    return 1;
+  }
+
+  if (command == "ch_pass") {
+    if (!tea_tunnel::mqtt_accounts::account_exists(db, user)) {
+      std::fprintf(stderr, "broker: there is no MQTT account '%s'\n", user.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    if (!tea_tunnel::mqtt_accounts::set_password(db, user, password, &problem)) {
+      std::fprintf(stderr, "broker: cannot set the password of '%s': %s\n", user.c_str(),
+                   problem.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    std::printf("mqtt account \"%s\": password updated (hash %s)\n", user.c_str(),
+                tea_tunnel::mqtt_accounts::md5_hex(password).c_str());
+  } else {
+    if (tea_tunnel::mqtt_accounts::account_exists(db, user)) {
+      std::fprintf(stderr, "broker: the MQTT account '%s' exists already\n", user.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    if (!tea_tunnel::mqtt_accounts::add_account(db, user, password, role, &problem)) {
+      std::fprintf(stderr, "broker: cannot create the account '%s': %s\n", user.c_str(),
+                   problem.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    std::printf("mqtt account \"%s\" created (role %s, hash %s)\n", user.c_str(), role.c_str(),
+                tea_tunnel::mqtt_accounts::md5_hex(password).c_str());
+  }
+  sqlite3_close(db);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  // The account commands are not options - the option parser would turn
+  // them into "unknown option", so they are caught before it runs.
+  if (argc >= 2) {
+    const std::string command = argv[1];
+    if (command == "ch_pass" || command == "add_user") {
+      return run_account_command(command, argc, argv);
+    }
+  }
   BrokerOptions opts;
   parse_options(argc, argv, &opts);
 

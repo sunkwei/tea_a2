@@ -102,7 +102,8 @@
 
 > [机制层 subagent：池、闭包子任务、`rw` 独占（2026-12-07）](#机制层-subagent池闭包子任务rw-独占2026-12-07) ·
 > [思考强度这条链：`auto` 到底算什么（2026-12-07）](#思考强度这条链auto-到底算什么2026-12-07))
-> [角色：钉死思考档位与只有两个工具的内置角色（2026-12-08）](#角色钉死思考档位与只有两个工具的内置角色2026-12-08)
+> [角色：钉死思考档位与只有两个工具的内置角色（2026-12-08）](#角色钉死思考档位与只有两个工具的内置角色2026-12-08) ·
+> [MQTT 账号口令只存 md5（hash_pass）](#mqtt-账号口令只存-md5hash_pass2026-12-10)
 
 ---
 
@@ -4449,3 +4450,60 @@ exclude_session_ids`）。顺带把「子任务不能套娃」也钉住。
   线上看不到那个字段）、`supports_vision: true`（否则看图工具被摘掉）。
 - 内置角色数从 5 变 6 ⇒ `tests/smoke_role.py` 与 `tests/ui_role.mjs` 里钉住「五个」的地方
   都要改成 6。
+
+## MQTT 账号口令只存 md5（hash_pass）（2026-12-10）
+
+`a2_broker.db` 的 `mqtt_accounts` 多了一列 `hash_pass`（可空），**口令的 md5 放这里**，
+`pass` 列（明文）迁移后是空的。broker 认证时算 `md5(客户端发来的口令)` 再比 `hash_pass`。
+
+**为什么是 md5 而不是 bcrypt/argon2**：要跟**已有的**客户端和运维脚本对齐（客户端发的是
+明文口令，broker 自己哈希），而且 `hash_pass` 要能被别的工具算出来（运维手工改库、
+脚本核对）。代价是**无盐 md5 可被字典表撞** ⇒ 口令本身必须够强。将来换 KDF 时，
+`hash_pass` 换列、认证路径换实现，老的明文口令列仍然是迁移入口。
+
+**哈希口径**（错了就是「改了口令却登不上」，且没有任何报错）：
+输入是口令的原始 UTF-8 字节，**无盐、无换行、不 trim**；输出是**小写 16 进制 32 字符**。
+⚠️ `echo "pw" | md5sum` **多带一个换行**，算出来的哈希对不上 ⇒ 手工算要用
+`printf '%s' "pw" | md5sum`（macOS 是 `md5 -q`）。
+
+**谁改口令**：只有 broker 自己的两个子命令，它们跟认证用**同一份** md5 实现，
+不会出现「自己算的哈希和 broker 认的不一样」：
+
+```bash
+a2_broker add_user <user> <pass> [device|operator] [--turn-db <file>]   # 建号
+a2_broker ch_pass  <user> <pass>                    [--turn-db <file>]   # 改口令
+```
+
+子命令必须在 **argv[1]** 判定（`parse_options` 循环把任何非 `--xxx` 的参数当
+「unknown option」）。`--turn-db` **复用**已有的那个 flag（`a2_broker.db` 是同一个账号簿
+文件：`turn_accounts` + `mqtt_accounts` + `turn_usage` 三张表都在里面，broker 启动时
+`opts.turn_db` 直接当 `mqtt_options.db_path` 传下去）⇒ 运维只需记一个 flag。
+`--pass-stdin` 让口令从标准输入进来（argv 里会出现在 `ps`）。
+
+**两条安全闸**（都是「宁可拒绝，也不弄出一个能被人钻的空子」）：
+
+- **`PRAGMA user_version` = 账号簿的 schema 版本**。新 broker 启动时在加完 `hash_pass`
+  列后置 1；`ch_pass`/`add_user` 读到 ≠1 就**拒绝执行**并提示「先用新版 broker 起一次」。
+  理由：**旧 broker 读到 `pass=''` 的行时空口令可以登录** —— `sqlite3_column_text`
+  对空串返回的是**非 NULL** 指针，`src/mqtt_server.cpp` 里那句 `password == stored`
+  于是成立，而 MQTT CONNECT 不带 password flag 时 `out->password` 默认就是 `""`。
+  所以绝不能让工具在旧 broker 仍在服务同一文件时把 `pass` 清空。
+  ⚠️ **回滚必须连库一起还原**（迁移前备份 `a2_broker.db`），不能只换回旧二进制：
+  否则 user_version 还是 1，旧 broker 照样读出空口令可登录。
+- **空口令永远不匹配**（认证路径直接拒），并且账号簿里 `pass` 为空的行迁移时**跳过**
+  （不给它算一个 `md5("")`）。
+
+**启动时的迁移**（幂等、单事务、并发安全）：哈希优先于明文 —— 一行既有 `hash_pass`
+又有明文 `pass` 时**哈希赢**，明文被丢掉并在日志里**点名那个 user**（让人知道
+`UPDATE ... SET pass=` 是无效的，命令行里那条被静默忽略）。哈希格式不对的行当成
+「没有哈希」处理（用它的明文口令重算一份）。**迁移失败不阻止 broker 启动**：
+只读库/被锁的库降级成明文路径继续服务，并打印「口令仍是明文」。
+
+**运维侧**：库里只有 md5，**operator 的明文口令要自己另存一份**（密码管理器/离线笔记）。
+本机取口令的脚本（`.tea_agent_run/scripts/op_pass.py` 等 7 个）已改成从
+`~/.tea_agent/mqtt_operator.pass`（`TEA_MQTT_PASS_FILE` 可改路径）读，并拿它跟库里的
+哈希对一遍再吐出来。文档：`docs/ops_manual.md` §5.4.1、`docs/mqtt_control.md`、
+`docs/tunnel_broker_manual.md` §六。
+
+**回归**：`tests/smoke_mqtt_hash_pass.py`（45 项：迁移/幂等/回填/冲突行/坏哈希/空口令/
+只读库降级/`ch_pass`/`add_user`/user_version 闸门/哈希口径对 `md5sum` 与 `hashlib`）。

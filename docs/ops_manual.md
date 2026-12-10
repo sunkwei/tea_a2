@@ -315,19 +315,19 @@ broker: certificate fingerprint (sha256): ...
 另开一个终端，建两个账号（**只做一次**）：
 
 ```bash
-sqlite3 ~/.tea_agent/tunnel/a2_broker.db <<'SQL'
--- 设备账号：可被多台设备共用；权限由设备自己的注册名决定
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('plant-device', '<设备口令>', 'device', 1);
+cd ~/.tea_agent/tunnel
 
--- 运维账号：可以列目录、给任何设备下命令、读回执
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('ops', '<运维口令>', 'operator', 1);
-SQL
+# 设备账号：可被多台设备共用；权限由设备自己的注册名决定
+./a2_broker add_user plant-device '<设备口令>' device
+
+# 运维账号：可以列目录、给任何设备下命令、读回执
+./a2_broker add_user ops '<运维口令>' operator
 ```
 
 > **改库即生效，不用重启 broker**（每次 CONNECT 都查库）。
-> 口令是明文存的，所以 `a2_broker.db` 要 `chmod 600`。
+> **口令在库里只存 md5**（`mqtt_accounts.hash_pass`），不存明文；`a2_broker.db`
+> 仍要 `chmod 600`（TURN 账号还在里面）。
+> **operator 口令自己留一份**：库里只有 md5，取不回来。
 >
 > TURN 账号（`turn_accounts`）第一次启动时是内置的那一对，只保护中继带宽。
 > 正式环境建议改掉：见 [5.4.3](#543-turn-账号)（改完要重启 broker）。
@@ -987,7 +987,7 @@ curl -s http://127.0.0.1:8383/api/health
 | 终端页 | 是设备上的真实 shell | 隧道口只绑 127.0.0.1；session 码当钥匙管 |
 | `--api-token` | 打开 `/api/exec`、`/api/status`，并要求 Bearer | 不用机群通道就别设；设了要保管好 |
 | `--allow-outside-workspace` | 文件工具可碰工作区之外 | 不要给客户设备开 |
-| MQTT 口令 | 明文在 `ps` 和 unit 里 | unit `chmod 600`；账号用最小权限（device 角色） |
+| MQTT 口令 | 设备侧明文在 `ps` 和 unit 里；broker 侧只存 md5 | unit `chmod 600`；账号用最小权限（device 角色）；**operator 口令另存一份**（库里只有 md5） |
 | provider key | 在 `provider.yaml` | 权限 `0600`，不要打进镜像/工单 |
 
 ---
@@ -1471,27 +1471,39 @@ sysctl net.core.rmem_default net.core.wmem_default
 | --- | --- | --- |
 | `turn_accounts(user, pass)` | TURN 中继账号（**启动时加载**） | 人手工加 |
 | `turn_usage` / `turn_usage_daily` | 中继用量 | broker |
-| `mqtt_accounts(user, pass, role, enabled, ...)` | MQTT 登录账号（**每次 CONNECT 查库**） | 人手工加 |
+| `mqtt_accounts(user, hash_pass, role, enabled, ...)` | MQTT 登录账号（**每次 CONNECT 查库**）；`hash_pass` 是口令的 md5 | `a2_broker add_user` / `ch_pass` |
 | `mqtt_devices(client_id, account, ip, mac, version, port, oper_name, online, first_seen, last_seen)` | 设备实例、在线状态与所属 zone | broker |
 
 #### 5.4.1 建 MQTT 账号
 
 ```bash
-sqlite3 ~/.tea_agent/tunnel/a2_broker.db <<'SQL'
--- 设备账号（role=device）：只能碰自己注册名的 topic
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('plant-device', '强口令', 'device', 1);
+cd ~/.tea_agent/tunnel
 
--- 运维账号（role=operator）：列目录、下命令、读回执
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('ops', '另一个强口令', 'operator', 1);
-SQL
-chmod 600 ~/.tea_agent/tunnel/a2_broker.db
+# 设备账号（role=device）：只能碰自己注册名的 topic
+./a2_broker add_user plant-device '强口令' device
+
+# 运维账号（role=operator）：列目录、下命令、读回执
+./a2_broker add_user ops '另一个强口令' operator
 ```
+
+> **口令在库里只存 md5**（`mqtt_accounts.hash_pass` 列），不存明文。`pass` 列是
+> 老库的遗留，迁移后是空的。`a2_broker.db` 仍要 `chmod 600`（TURN 账号还在里面）。
+>
+> **operator 的明文口令要自己另存一份**（密码管理器、离线笔记……）：库里只有
+> md5，**取不回来**。迁移时旧的明文口令也是就地哈希掉的。
 
 - **改库即生效**，不用重启 broker（MQTT 每次 CONNECT 查库）；
 - 禁用账号：`UPDATE mqtt_accounts SET enabled=0 WHERE user='ops';`
-- 改口令：`UPDATE mqtt_accounts SET pass='新口令' WHERE user='ops';`
+- **改口令用 `ch_pass`（不要手写 SQL）**：
+  ```bash
+  ./a2_broker ch_pass ops '新口令'
+  ```
+  它把新口令的 md5 写进 `hash_pass`、把 `pass` 清空，**立即生效**。
+  ⚠️ **别再写 `UPDATE mqtt_accounts SET pass='新口令'`** —— 库里已经有
+  `hash_pass` 时哈希优先，那条 UPDATE 会被**默默忽略**（你以为改了，其实没改）。
+- 口令不想出现在 `ps` 里：`./a2_broker ch_pass ops --pass-stdin`（从标准输入读）。
+- 手工算 md5（要自己写库时）：`printf '%s' '新口令' | md5sum`
+  ⚠️ **别用 `echo`** —— 它多带一个换行，算出来的哈希对不上。
 - 设备掉线/重启 broker 不会丢 `mqtt_devices` 记录（表落盘）；
 - **zone（设备组）**：设备用 `--mqtt_oper_name` 报一个 operator 账号的名字（默认
   `zonekey`），broker 只认自己库里 role=operator 的账号，没有就落回 `zonekey`。
@@ -1879,7 +1891,7 @@ STUN/TURN 地址会跟着 broker 走；`pin` 不用改（证书没换）。
 | 隧道能建但没数据 | 中继 UDP 端口没放行 | 放行 3478 和 49160-50175/udp |
 | `bad token` | session 码旧了 | 让设备重新起/重新 wake |
 | MQTT 客户端 `closed by the broker` | 账号能登录，但订阅被 ACL 拒 | 注册名必须和 topic 中的名字完全一致 |
-| MQTT 认证失败 | 账号/口令错 / `enabled=0` | 查 `mqtt_accounts`；改库即生效 |
+| MQTT 认证失败 | 账号/口令错 / `enabled=0` | 查 `mqtt_accounts`；改库即生效；口令用 `a2_broker ch_pass` 改 |
 | `--mqtt needs TLS` | 同时给了 `--mqtt --no-tls` | 去掉 `--no-tls` |
 | 设备列表 online 一直是 1 | 半断链路，keepalive 还没到 | 等 `--peer-idle-timeout`/keepalive；查设备网络 |
 

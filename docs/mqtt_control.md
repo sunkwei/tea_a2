@@ -145,16 +145,18 @@ a2 找侧载的规则是「自己所在目录 + `a2_tunnel`」，所以这两者
 建账号（两种角色）。**账号只回答「谁能登录」，不绑定某一台设备**：
 
 ```bash
-sqlite3 ~/.tea_agent/tunnel/a2_broker.db <<'SQL'
--- 设备账号：可以被多台设备共用，每台用自己的注册名
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('va', '<secret>', 'device', 1);
+cd ~/.tea_agent/tunnel
 
--- 运维账号：能订阅目录、能给任何设备下命令
-INSERT INTO mqtt_accounts(user, pass, role, enabled)
-VALUES ('zonekey', '<secret>', 'operator', 1);
-SQL
+# 设备账号：可以被多台设备共用，每台用自己的注册名
+./a2_broker add_user va '<secret>' device
+
+# 运维账号：能订阅目录、能给任何设备下命令
+./a2_broker add_user zonekey '<secret>' operator
 ```
+
+> **口令在库里只存 md5**（`mqtt_accounts.hash_pass`），不存明文；改口令用
+> `./a2_broker ch_pass zonekey '<新口令>'`（立即生效）。
+> **operator 的明文口令自己留一份** —— 库里只有 md5，取不回来。
 
 > `mqtt_accounts.device_name` 列还在（旧库兼容），但**已经不用了**：设备能碰哪些
 > topic，由它 CONNECT 时声明的 client_id（注册名）决定 —— 见下面的实例表。

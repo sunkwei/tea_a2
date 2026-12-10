@@ -30,6 +30,7 @@
 #include <sys/time.h>
 #endif
 
+#include "mqtt_accounts.h"
 #include "mqtt_codec.h"
 #include "tunnel_conn.h"
 #include "tunnel_net.h"
@@ -196,6 +197,9 @@ struct Server::Impl {
   sqlite3* db = nullptr;
   std::mutex db_mutex;
   std::map<std::string, std::pair<int, long long>> failures;
+  /// Does the book have the hash column? A book that cannot be written
+  /// (read-only) does not, and then the passwords are compared as they are.
+  bool hash_column = false;
 
   /// Which operator account owns which device (client_id -> account). The
   /// table survives a broker restart, the retained registrations do not.
@@ -217,6 +221,8 @@ struct Server::Impl {
   }
 
   bool open_database(const std::string& path, std::string* err);
+  /// Hash the passwords that are still in the clear (once, at startup).
+  void migrate_accounts();
   bool authenticate(const std::string& user, const std::string& password, Account* out);
   /// Remember that this registration name is (or was) online, and who used it.
   void touch_device(const std::string& client_id, const std::string& account, bool online);
@@ -248,18 +254,15 @@ bool Server::Impl::open_database(const std::string& path, std::string* err) {
     return false;
   }
   sqlite3_busy_timeout(db, 1000);
+  // The accounts table: the shared definition, so that the broker and the
+  // offline commands (ch_pass, add_user) always agree on it.
+  std::string problem;
+  if (!tea_tunnel::mqtt_accounts::ensure_accounts_table(db, &problem)) {
+    *err = std::string("cannot create mqtt_accounts: ") + problem;
+    return false;
+  }
   // The rest of the file (turn_accounts, the usage tables) is left alone.
   const char* ddl =
-      "CREATE TABLE IF NOT EXISTS mqtt_accounts ("
-      " id INTEGER PRIMARY KEY,"
-      " user TEXT NOT NULL UNIQUE,"
-      " pass TEXT NOT NULL,"
-      " role TEXT NOT NULL,"
-      " device_name TEXT,"
-      " enabled INTEGER NOT NULL DEFAULT 1,"
-      " note TEXT,"
-      " created_at TEXT);"
-      "CREATE INDEX IF NOT EXISTS idx_mqtt_accounts_user ON mqtt_accounts(user);"
       // One row per registration name. The account column says who is allowed
       // to use it; several devices may share one account. This is the part
       // that survives a broker restart (retained messages do not).
@@ -305,7 +308,67 @@ bool Server::Impl::open_database(const std::string& path, std::string* err) {
       if (why) sqlite3_free(why);
     }
   }
+  // The hash column came later: a book that exists already gets it now.
+  // A book that cannot be written (read-only) does not, and then the
+  // passwords stay in the clear - the broker says so and goes on.
+  if (!tea_tunnel::mqtt_accounts::ensure_hash_column(db, &problem)) {
+    std::printf("broker: cannot add the hash_pass column to mqtt_accounts (%s) - the MQTT "
+                "passwords stay in the clear\n",
+                problem.c_str());
+    std::fflush(stdout);
+  }
+  hash_column = tea_tunnel::mqtt_accounts::has_hash_column(db);
+  // This build has prepared the book: the offline commands may work on it.
+  if (hash_column && !tea_tunnel::mqtt_accounts::ensure_book_version(db, &problem)) {
+    std::printf("broker: cannot record the book version (%s) - the offline commands "
+                "(ch_pass, add_user) will not work on this book\n",
+                problem.c_str());
+    std::fflush(stdout);
+  }
   return true;
+}
+
+/// Hash the passwords that are still in the clear.
+///
+/// The broker does this once, at startup: a book an older broker wrote
+/// has its passwords in the clear, and the point of this build is that
+/// they are not. A book that cannot be written keeps them in the clear -
+/// the broker says so and goes on serving.
+void Server::Impl::migrate_accounts() {
+  std::lock_guard<std::mutex> lock(db_mutex);
+  if (!hash_column) {
+    std::printf("broker: the account book cannot hold hashed passwords - the MQTT passwords stay "
+                "in the clear\n");
+    std::fflush(stdout);
+    return;
+  }
+  tea_tunnel::mqtt_accounts::Migration report;
+  std::string error;
+  if (!tea_tunnel::mqtt_accounts::migrate_plaintext(db, &report, &error)) {
+    std::printf("broker: the MQTT passwords could not be hashed (%s) - they stay in the clear\n",
+                error.c_str());
+    std::fflush(stdout);
+    return;
+  }
+  if (report.hashed == 0 && report.conflicts == 0 && report.invalid == 0 &&
+      report.without_password == 0) {
+    return;
+  }
+  std::printf("broker: mqtt accounts: %d hashed", report.hashed);
+  if (report.conflicts) {
+    std::printf(", %d kept their hash (a clear password was dropped)", report.conflicts);
+  }
+  if (report.invalid) {
+    std::printf(", %d had an unusable hash", report.invalid);
+  }
+  if (report.without_password) {
+    std::printf(", %d have no password", report.without_password);
+  }
+  std::printf("\n");
+  for (size_t i = 0; i < report.notes.size(); ++i) {
+    std::printf("broker: %s\n", report.notes[i].c_str());
+  }
+  std::fflush(stdout);
 }
 
 bool Server::Impl::authenticate(const std::string& user, const std::string& password,
@@ -318,24 +381,59 @@ bool Server::Impl::authenticate(const std::string& user, const std::string& pass
   if (known != failures.end() && known->second.first >= 5 && now < known->second.second) {
     return false;
   }
-  sqlite3_stmt* statement = nullptr;
-  const char* sql = "SELECT pass, role, enabled FROM mqtt_accounts WHERE user = ?";
-  if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) return false;
-  sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
   bool ok = false;
-  if (sqlite3_step(statement) == SQLITE_ROW) {
-    const char* stored = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
-    const char* role = reinterpret_cast<const char*>(sqlite3_column_text(statement, 1));
-    const int enabled = sqlite3_column_int(statement, 2);
-    if (enabled != 0 && stored && password == stored) {
-      out->user = user;
-      out->role = role ? role : "";
-      out->enabled = true;
-      ok = true;
-      failures.erase(user);
+  // The password that matched, when it matched as it is: it can be
+  // replaced by its hash right away.
+  std::string clear_password;
+  // The role of the account that matched.
+  std::string role_text;
+  // An empty password never matches. A book an older broker wrote may
+  // hold an empty password, and a client that sends nothing must not get
+  // in - not even into an account that has no password at all.
+  if (!password.empty()) {
+    sqlite3_stmt* statement = nullptr;
+    const char* sql = hash_column
+                          ? "SELECT pass, COALESCE(hash_pass, ''), role, enabled FROM "
+                            "mqtt_accounts WHERE user = ?"
+                          : "SELECT pass, role, enabled FROM mqtt_accounts WHERE user = ?";
+    if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(statement) == SQLITE_ROW) {
+      const char* stored = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+      const char* stored_hash =
+          hash_column ? reinterpret_cast<const char*>(sqlite3_column_text(statement, 1)) : "";
+      const char* role =
+          reinterpret_cast<const char*>(sqlite3_column_text(statement, hash_column ? 2 : 1));
+      const int enabled = sqlite3_column_int(statement, hash_column ? 3 : 2);
+      if (role) role_text = role;
+      if (enabled != 0) {
+        if (tea_tunnel::mqtt_accounts::is_hash(stored_hash)) {
+          // The hash is the truth: a clear password lying next to it is
+          // ignored.
+          ok = (tea_tunnel::mqtt_accounts::md5_hex(password) ==
+                tea_tunnel::mqtt_accounts::to_lower(stored_hash));
+        } else if (stored && *stored) {
+          // Still in the clear: compare it as it is, and hash it below.
+          ok = (password == stored);
+          if (ok) clear_password = stored;
+        }
+      }
+    }
+    sqlite3_finalize(statement);
+    if (ok && !clear_password.empty() && hash_column) {
+      // The password worked: from now on the book only holds its hash. A
+      // book without the hash column (one that could not be written) keeps
+      // the password as it is - there is nowhere to put the hash.
+      std::string error;
+      tea_tunnel::mqtt_accounts::backfill_password(db, user, clear_password, &error);
     }
   }
-  sqlite3_finalize(statement);
+  if (ok) {
+    out->user = user;
+    out->role = role_text;
+    out->enabled = true;
+    failures.erase(user);
+  }
   if (!ok) {
     std::pair<int, long long>& failure = failures[user];
     failure.first += 1;
@@ -770,6 +868,9 @@ Server::~Server() = default;
 bool Server::start(const Options& options, std::string* err) {
   impl_->options = options;
   if (!impl_->open_database(options.db_path, err)) return false;
+  // The passwords that are still in the clear are hashed now, before a
+  // single client is served.
+  impl_->migrate_accounts();
   // Nothing is connected yet: every row in the table is from the previous run.
   std::map<std::string, std::string> known_zones;
   {
