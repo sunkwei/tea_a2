@@ -87,6 +87,9 @@
     /// 抽屉里正在看的那个子任务（state.subagents 的下标）；-1 = 没打开。
     /// 打开时父轮次照跑：它的气泡、滚动位置、输入框都原样留在下面。
     subagentOpen: -1,
+    /// 浮窗被拖到哪儿了（{left, top}）。null = 还贴着对话列的锚点。
+    /// 拖过之后不再被锚点拽回去（不然每来一个 SSE 事件就被拉回原处）。
+    subagentPos: null,
     /// 本会话产出的文件（工具写出的文档、生成的图表/视频等）。agent 每发现一个新
     /// 文件就发一个 artifacts 事件；这里按 turn 分组，只在这一轮的**最终回答**下面
     /// 列出下载链接。
@@ -1831,30 +1834,53 @@
   /// 展开那一个），所以点击用事件委托读这个属性，而不是给每个节点挂 onclick
   /// （副本是克隆出来的，onclick 不会跟着克隆走）。
   function subagentItem(t) {
-    var li = el('li', 'subagent-item ' + (t.status || 'pending'));
-    li.dataset.index = t.index;
-    var mark = el('span', 'subagent-mark',
-      t.status === 'done' ? '\u2713' :
-      (t.status === 'failed' ? '\u2715' :
-      (t.status === 'running' ? '\u25cf' :
-      (t.status === 'cancelled' ? '\u2013' : '\u25cb'))));
+    var li = el('li', 'subagent-item');
+    var mark = el('span', 'subagent-mark');
     mark.setAttribute('aria-hidden', 'true');
     li.appendChild(mark);
-    li.appendChild(el('span', 'subagent-text', t.title));
-    li.appendChild(el('span', 'subagent-mode', t.mode === 'ro' ? 'ro' : 'rw'));
+    li.appendChild(el('span', 'subagent-text'));
+    li.appendChild(el('span', 'subagent-mode'));
     // 秒数**始终占位**（宽度写死）：否则它一出现，牌子就变宽，跑马灯的
     // 位移量跟着变，整条会跳一下。
-    li.appendChild(el('span', 'subagent-time',
-      t.elapsed_ms ? (t.elapsed_ms / 1000).toFixed(1) + 's' : ''));
+    li.appendChild(el('span', 'subagent-time'));
+    updateSubagentItem(li, t);
+    return li;
+  }
+
+  /// 把一枚牌子更新成某个子任务现在的样子——**原地改，不换节点**。
+  ///
+  /// 这一条是「点牌子没反应」的根因：以前每来一个事件就把整个列表 clear()
+  /// 重建一遍（子任务是**逐字**来的，delta 一字一个），mousedown 与 mouseup
+  /// 于是落在两个不同的节点上，浏览器把 click 派发给它们的共同祖先，
+  /// closest('.subagent-item') 落空 —— 看着像点了没反应。
+  function updateSubagentItem(li, t) {
+    if (!li || !t) return;
+    var status = t.status || 'pending';
+    var cls = 'subagent-item ' + status;
+    if (li.className !== cls) li.className = cls;
+    if (li.dataset.index !== String(t.index)) li.dataset.index = String(t.index);
+    var mark = li.children[0];
+    var text = li.children[1];
+    var mode = li.children[2];
+    var time = li.children[3];
+    var glyph = status === 'done' ? '\u2713' :
+      (status === 'failed' ? '\u2715' :
+      (status === 'running' ? '\u25cf' :
+      (status === 'cancelled' ? '\u2013' : '\u25cb')));
+    if (mark.textContent !== glyph) mark.textContent = glyph;
+    if (text.textContent !== t.title) text.textContent = t.title;
+    var m = t.mode === 'ro' ? 'ro' : 'rw';
+    if (mode.textContent !== m) mode.textContent = m;
+    var secs = t.elapsed_ms ? (t.elapsed_ms / 1000).toFixed(1) + 's' : '';
+    if (time.textContent !== secs) time.textContent = secs;
     var tip = t.title + '（' + (t.mode === 'ro' ? '只读' : '读写') + '）';
-    if (t.status === 'done') tip += '：完成';
-    else if (t.status === 'failed') tip += '：失败';
-    else if (t.status === 'cancelled') tip += '：被取消';
-    else if (t.status === 'running') tip += '：进行中';
-    else if (t.status === 'skipped') tip += '：没跑起来';
+    if (status === 'done') tip += '：完成';
+    else if (status === 'failed') tip += '：失败';
+    else if (status === 'cancelled') tip += '：被取消';
+    else if (status === 'running') tip += '：进行中';
+    else if (status === 'skipped') tip += '：没跑起来';
     tip += '（点开看它这一轮在说什么）';
     li.title = tip;
-    return li;
   }
 
   /// 跑马灯的排布：一份真的 + 若干份回卷的副本。
@@ -1868,15 +1894,26 @@
     var list = $('subagent-list');
     var echo = $('subagent-list-echo');
     if (!list) return;
-    clear(list);
-    state.subagents.forEach(function (t) { list.appendChild(subagentItem(t)); });
+    // 真牌子：只增删、只改内容，**不重建**（重建 = 牌子点不动，见 updateSubagentItem）。
+    while (list.children.length > state.subagents.length) list.removeChild(list.lastChild);
+    state.subagents.forEach(function (t, i) {
+      var li = list.children[i];
+      if (!li) { li = subagentItem(t); list.appendChild(li); }
+      else updateSubagentItem(li, t);
+    });
     if (echo) {
-      clear(echo);
-      state.subagents.forEach(function (t) { echo.appendChild(subagentItem(t)); });
+      // 回卷副本：份数由 subagentFit 管（那边才知道要几份才够宽），这里只改内容。
+      var n = state.subagents.length;
+      for (var i = 0; i < echo.children.length && n; i++) {
+        updateSubagentItem(echo.children[i], state.subagents[i % n]);
+      }
     }
     var done = 0;
     state.subagents.forEach(function (t) {
-      if (t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') done++;
+      // skipped 也算「有结果了」：池子被取消时没跑起来的那些就是 skipped，
+      // 不数它们的话计数永远停在 0/N，看着像卡住了。
+      if (t.status === 'done' || t.status === 'failed' || t.status === 'cancelled' ||
+          t.status === 'skipped') done++;
     });
     var count = $('subagent-count');
     if (count) count.textContent = done + '/' + state.subagents.length;
@@ -1947,10 +1984,73 @@
   function subagentPlace() {
     var box = $('subagent-panel');
     if (!box) return;
-    var a = subagentAnchor();
-    if (!a) return;
-    box.style.left = a.left + 'px';
-    box.style.bottom = a.bottom + 'px';
+    // 拖过的位置说了算：不然每来一个 SSE 事件就被拽回锚点，等于拖不动。
+    var p = state.subagentPos;
+    if (p) {
+      var w = box.offsetWidth || 0;
+      var h = box.offsetHeight || 0;
+      var left = Math.min(Math.max(4, p.left), Math.max(4, window.innerWidth - w - 4));
+      var top = Math.min(Math.max(4, p.top), Math.max(4, window.innerHeight - h - 4));
+      state.subagentPos = { left: left, top: top };
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+      box.style.bottom = 'auto';
+    } else {
+      var a = subagentAnchor();
+      if (!a) return;
+      box.style.left = a.left + 'px';
+      box.style.bottom = a.bottom + 'px';
+      box.style.top = 'auto';
+    }
+    subagentDrawerPlace();
+  }
+
+  /// 抽屉（点开某个子任务的那块）贴在跑马灯**上方**：它只盖住一小块，
+  /// 不像从前那样从顶栏铺到底、把半个屏幕都盖住（那样父轮次还在跑，
+  /// 人却什么都点不着 —— 看着就像卡住了）。
+  function subagentDrawerPlace() {
+    var box = $('subagent-drawer');
+    var band = $('subagent-panel');
+    if (!box || !band || box.classList.contains('hidden')) return;
+    var b = band.getBoundingClientRect();
+    var w = box.offsetWidth || 0;
+    var h = box.offsetHeight || 0;
+    var left = Math.min(Math.max(8, b.left), Math.max(8, window.innerWidth - w - 8));
+    var top = b.top - h - 8;                       // 默认在带子上方
+    if (top < 8) top = Math.min(window.innerHeight - h - 8, b.bottom + 8);
+    box.style.left = left + 'px';
+    box.style.top = Math.max(8, top) + 'px';
+  }
+
+  /* ---------- 浮窗的拖动 ----------
+     按住带子上**不是牌子**的地方（标题、计数、空白）拖动；牌子留给点击。
+     拖动时记下位置，之后锚点不再把它拽回去。 */
+  var subagentDrag = null;
+  function subagentDragStart(e) {
+    if (e.button !== 0) return;
+    var box = $('subagent-panel');
+    if (!box) return;
+    if (e.target && e.target.closest && e.target.closest('.subagent-item')) return;
+    var r = box.getBoundingClientRect();
+    subagentDrag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    box.classList.add('dragging');
+    e.preventDefault();
+  }
+  function subagentDragMove(e) {
+    if (!subagentDrag) return;
+    var box = $('subagent-panel');
+    var w = box.offsetWidth || 0;
+    var h = box.offsetHeight || 0;
+    var left = Math.min(Math.max(4, e.clientX - subagentDrag.dx), Math.max(4, window.innerWidth - w - 4));
+    var top = Math.min(Math.max(4, e.clientY - subagentDrag.dy), Math.max(4, window.innerHeight - h - 4));
+    state.subagentPos = { left: left, top: top };
+    subagentPlace();
+  }
+  function subagentDragEnd() {
+    if (!subagentDrag) return;
+    var box = $('subagent-panel');
+    if (box) box.classList.remove('dragging');
+    subagentDrag = null;
   }
   var subagentPlaceRaf = 0;
   function subagentPlaceSoon() {
@@ -1999,6 +2099,7 @@
     renderSubagentDrawer();
     var box = $('subagent-drawer');
     if (box) box.classList.remove('hidden');
+    subagentDrawerPlace();
     // 它自己的会话：展开要看的「会话内容」在这里（闭包提示词 + 它的回答）。
     loadSubagentSession(one, true);
   }
@@ -2131,6 +2232,8 @@
       body.appendChild(md);
     }
     if (stick) body.scrollTop = body.scrollHeight;
+    // 内容长了（子任务还在跑）⇒ 高度变了，重新贴一次位置，别让它盖住带子。
+    subagentDrawerPlace();
   }
 
 
@@ -3158,6 +3261,15 @@
     // 本轮结束时还没被采纳的消息：服务端已经把它们从队列里摘掉，这里放回输入框，
     // 而不是留在看不见的地方。停止/报错时同样成立——用户按了停止，就不该自动
     // 再发一轮，但打过的字必须还给他。
+    // 这一轮结束了：还在跑/还没排上的子任务按「被取消」算。
+    // 池子被中断时内核来不及发 done（计数会永远停在 0/N，看着像卡住）。
+    if (state.subagents.length) {
+      var settle = false;
+      state.subagents.forEach(function (t) {
+        if (t.status === 'pending' || t.status === 'running') { t.status = 'cancelled'; settle = true; }
+      });
+      if (settle) renderSubagents();
+    }
     if (state.queueRestore.length) {
       var restoredCount = state.queueRestore.length;
       var restored = state.queueRestore.join('\n\n');
@@ -3781,6 +3893,13 @@
     }
     if (!state.workspace) { toast('请先选择工作区'); return; }
     ta.value = ''; autoGrow();
+    // 子 agent 池属于**上一轮**：新一轮开始就把旧的那一摞收掉（连带它的
+    // 抽屉），不然上一轮被打断时留下的「0/4」会一直挂在那儿，看着像卡住。
+    if (state.subagents.length || state.subagentOpen >= 0) {
+      state.subagents = [];
+      closeSubagent();
+      renderSubagents();
+    }
     // 队列属于上一轮：新一轮开始时不可能还有可被采纳的旧条目。
     state.queue = []; state.queueDone = {}; renderQueue();
     state.recovered = null;                          // 新的一轮开始了，旧的提示条作废
@@ -8675,6 +8794,32 @@
         var li = e.target && e.target.closest ? e.target.closest('.subagent-item') : null;
         if (!li || li.dataset.index === undefined) return;
         openSubagent(parseInt(li.dataset.index, 10));
+      };
+    }
+    // 浮窗可以拖着走（按住不是牌子的地方）。
+    var saPanel = $('subagent-panel');
+    if (saPanel) {
+      saPanel.addEventListener('mousedown', subagentDragStart);
+      document.addEventListener('mousemove', subagentDragMove);
+      document.addEventListener('mouseup', subagentDragEnd);
+    }
+    // 点浮窗外面就收起它（跟右下角那个并行浮层一个规矩）。
+    document.addEventListener('mousedown', function (e) {
+      var box = $('subagent-drawer');
+      if (!box || box.classList.contains('hidden')) return;
+      if (box.contains(e.target)) return;
+      if (saPanel && saPanel.contains(e.target)) return;
+      closeSubagent();
+    });
+    // 「展开 / 收起」：正文长的子任务看得全一点。
+    var saMore = $('subagent-drawer-more');
+    if (saMore) {
+      saMore.onclick = function () {
+        var box = $('subagent-drawer');
+        if (!box) return;
+        var big = box.classList.toggle('big');
+        saMore.textContent = big ? '收起' : '展开';
+        subagentDrawerPlace();
       };
     }
     Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) {

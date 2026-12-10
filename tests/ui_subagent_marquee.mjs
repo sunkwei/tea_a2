@@ -101,6 +101,42 @@ const evalJs = async (expr) => {
   return r.result && r.result.result ? r.result.result.value : undefined;
 };
 
+// ---- real mouse ----------------------------------------------------------
+// **Real** mouse events, not el.click(). The bug pinned below is that the
+// chips used to be rebuilt between mousedown and mouseup (the pool streams
+// its text one character at a time, and every event redrew the whole list),
+// so the browser delivered the click to the common ancestor and the chip
+// never saw it. A synthetic click() cannot reproduce that - only a real
+// press/release can.
+const mouseTo = (x, y) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+const mouseDown = (x, y) => send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+const mouseUp = (x, y) => send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+const mouseClick = async (x, y) => { await mouseDown(x, y); await mouseUp(x, y); };
+const centerOf = async (sel) => evalJs(`(function(){
+  var el = document.querySelector(${JSON.stringify(sel)});
+  if (!el) return null;
+  var b = el.getBoundingClientRect();
+  if (!b.width || !b.height) return null;
+  return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+})()`);
+/// A chip that is actually inside the marquee window (the band scrolls, so
+/// chip 0 may be half outside it). Returns its own index - the drawer is
+/// titled with the TASK title, not with the chip's whole text.
+const visibleChip = () => evalJs(`(function(){
+  var win = document.querySelector('.subagent-marquee');
+  if (!win) return null;
+  var w = win.getBoundingClientRect();
+  var chips = document.querySelectorAll('#subagent-list .subagent-item');
+  for (var i = 0; i < chips.length; i++) {
+    var r = chips[i].getBoundingClientRect();
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx >= w.left + 4 && cx <= w.right - 4 && cy >= w.top && cy <= w.bottom) {
+      return { x: Math.round(cx), y: Math.round(cy), index: parseInt(chips[i].dataset.index, 10) };
+    }
+  }
+  return null;
+})()`);
+
 try {
   // A provider with the three roles the pool needs: the parent (hands the
   // task to the pool), the children (answer with text + thinking), and the
@@ -300,7 +336,14 @@ providers:
   check('the band is actually moving', trackBefore !== trackAfter, trackBefore + ' -> ' + trackAfter);
 
   // ---- click a chip: the drawer opens with THAT subtask -----------------
-  await evalJs(`document.querySelectorAll('#subagent-list .subagent-item')[0].click(); true`);
+  let chip = await waitFor(async () => await visibleChip(), 8000);
+  check('a chip is visible in the band', !!chip, JSON.stringify(chip));
+  if (chip) {
+    await mouseTo(chip.x, chip.y);            // hover: the marquee stops
+    await sleep(150);
+    chip = (await visibleChip()) || chip;     // re-read: it may have moved
+    await mouseClick(chip.x, chip.y);
+  }
   const opened = await waitFor(async () => await evalJs(`(function(){
     var d = document.getElementById('subagent-drawer');
     if (!d || d.classList.contains('hidden')) return null;
@@ -308,9 +351,22 @@ providers:
              meta: (document.getElementById('subagent-drawer-meta') || {}).textContent || '',
              body: (document.getElementById('subagent-drawer-body') || {}).textContent || '' };
   })()`), 8000);
-  check('clicking a chip opens the drawer', !!opened);
-  check('the drawer is titled with that subtask', opened && opened.title.indexOf(TASKS[0].title) >= 0,
-    opened && opened.title);
+  check('a real mouse click on a chip opens the drawer', !!opened);
+  const chipTask = chip && TASKS[chip.index] ? TASKS[chip.index] : null;
+  check('the drawer is titled with that subtask',
+    opened && chipTask && opened.title.indexOf(chipTask.title) >= 0,
+    opened ? (opened.title + ' vs ' + (chipTask && chipTask.title)) : '');
+
+  // The drawer must not take over the screen: the parent turn is still
+  // running underneath, and the person has to be able to carry on.
+  const fits = await evalJs(`(function(){
+    var d = document.getElementById('subagent-drawer');
+    if (!d) return null;
+    var r = d.getBoundingClientRect();
+    return { h: Math.round(r.height), vh: window.innerHeight };
+  })()`);
+  check('the drawer does not cover the screen (it does not block)',
+    fits && fits.h < fits.vh * 0.8, JSON.stringify(fits));
 
   // ---- the drawer shows the subtask's OWN session (read from disk) -------
   // The closed prompt is the kernel's own words ("You are one of N
@@ -330,6 +386,27 @@ providers:
     return d.indexOf(CHILD_TEXT) >= 0 ? d : null;
   }, 20000);
   check('the subtask\'s own words reach the drawer', !!gotChild);
+
+  // ---- the band can be dragged with the mouse --------------------------
+  const bandBefore = await evalJs(`(function(){
+    var b = document.getElementById('subagent-panel').getBoundingClientRect();
+    return { left: Math.round(b.left), top: Math.round(b.top) };
+  })()`);
+  const head = await centerOf('.subagent-head');
+  if (head) {
+    await mouseTo(head.x, head.y);
+    await mouseDown(head.x, head.y);
+    await mouseTo(head.x + 130, head.y + 70);
+    await mouseUp(head.x + 130, head.y + 70);
+  }
+  await sleep(250);
+  const bandAfter = await evalJs(`(function(){
+    var b = document.getElementById('subagent-panel').getBoundingClientRect();
+    return { left: Math.round(b.left), top: Math.round(b.top) };
+  })()`);
+  check('the band can be dragged with the mouse',
+    bandAfter.left !== bandBefore.left || bandAfter.top !== bandBefore.top,
+    JSON.stringify(bandBefore) + ' -> ' + JSON.stringify(bandAfter));
 
   // ---- back --------------------------------------------------------------
   await evalJs(`document.getElementById('subagent-drawer-back').click(); true`);

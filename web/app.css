@@ -755,7 +755,9 @@ button{font-family:inherit}
   background:var(--dsw-alias-bg-layer-1);
   box-shadow:0 8px 22px #0006;
 }
-.subagent-head{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.subagent-head{display:flex;align-items:center;gap:8px;flex:0 0 auto;cursor:grab}
+.subagent-panel.dragging .subagent-head{cursor:grabbing}
+.subagent-panel.dragging{user-select:none}
 .subagent-title{font-weight:600;font-size:12px;color:var(--dsw-alias-subagent-accent)}
 .subagent-count{
   font:11px/16px var(--ds-font-family-code);color:var(--dsw-alias-subagent-accent);
@@ -800,17 +802,30 @@ button{font-family:inherit}
    输入框都原样留在下面，回来时一点没动。 */
 .subagent-item{cursor:pointer}
 .subagent-item:hover .subagent-text{text-decoration:underline}
+/* 点开某个子 agent 后的浮层：贴在跑马灯**上方**，只占一小块。
+   从前它是 top:0;right:0;bottom:0 的全高抽屉，盖住半个屏幕——父轮次还在
+   跑，人却什么都点不着，看着就像卡住了。位置由 app.js 摆（subagentDrawerPlace）。 */
 .subagent-drawer{
-  position:fixed;top:0;right:0;bottom:0;width:min(560px,92vw);z-index:55;
-  display:flex;flex-direction:column;
+  position:fixed;left:0;top:0;width:min(560px,92vw);max-height:min(62vh,520px);z-index:55;
+  display:flex;flex-direction:column;overflow:hidden;
   background:var(--dsw-alias-bg-layer-1);
-  border-left:.5px solid var(--dsw-alias-border-l3);
-  box-shadow:-8px 0 24px #0004;
+  border:.5px solid var(--dsw-alias-border-l3);
+  border-radius:var(--dsw-radius-lg);
+  box-shadow:0 10px 30px #0005;
 }
+/* 「展开」：正文长的子任务看得全一点（跟「同工作区多主题」那个展开一个意思）。 */
+.subagent-drawer.big{width:min(780px,96vw);max-height:min(86vh,860px)}
 .subagent-drawer-head{
   display:flex;align-items:center;gap:10px;flex:0 0 auto;
   padding:10px 12px;border-bottom:.5px solid var(--dsw-alias-border-l1);
 }
+/* 「展开 / 收起」按钮：跟并行卡片那个同名同义。 */
+.subagent-drawer-more{
+  flex:0 0 auto;border:.5px solid var(--dsw-alias-border-l1);border-radius:4px;
+  background:transparent;color:var(--dsw-alias-label-secondary);
+  font-size:12px;padding:2px 9px;cursor:pointer;white-space:nowrap;
+}
+.subagent-drawer-more:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .subagent-drawer-title{
   flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;
   color:var(--dsw-alias-label-primary);
