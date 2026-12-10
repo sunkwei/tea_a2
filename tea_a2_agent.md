@@ -4522,3 +4522,40 @@ CONNACK 返回码）：正确口令 `ACCEPTED(0)`；**空口令 / 无 password �
 （报「--user and --pass are required」），根本打不到 broker ⇒ 验「空口令进不去」
 必须用裸 MQTT 或协议级工具。`mqtt_cli.py` 的 `stop` 要带 `--session`（位置参数是
 device，不是 session 码）。
+
+---
+
+## 打转闸门改成两段式：「停在哪一轮」是不变量（2026-12-10）
+
+模型**同名同参调同一个工具、而且连回来的结果也一样**连着来几次，内核就当成「在原地打转」
+掐掉这一轮（`max_identical_outputs`，默认 3）。但内核分不出两件**长得一样**的事：模型在原地
+打转，和模型在**等**一个还没变的东西（构建还在编译、端口还没起来、日志还没长出来）——在它
+眼里两者都是「同一个调用、同一个结果」。**只有模型自己分得出**它在等什么。
+
+⇒ 闸门改成两段式（提交 `e2c8bb0`，1.12.5）：
+
+- **阈值前一轮先提醒**：新增 SSE 事件 `repeat_warning`；提醒随**下一次**请求进模型的上下文
+  （走 `build_tail_block` 的尾块，每轮重建、不落盘），教它把等待变成看得见的差异（命令里
+  带上时间或计数，或换一个信号看）。
+- **被提醒过的那个调用再原样重复**，才判定打转并停这一轮（`stop_reason: "repeated_output"`）。
+- 模型改了做法 ⇒ 一轮跑到模型自己收尾，**不算打转**。
+- 阈值 **≤ 2 时不提醒**：提醒至少要等到**第二次**相同结果才说得出口，而那一次就是停下来的
+  那一次，发一个模型根本没机会反应的提醒只是噪声。此时闸门与从前一字不差。
+
+⚠️ **不变量：停下来的那一轮与从前一模一样**（阈值 3 ⇒ 第 3 次相同结果上停）。这条不能动。
+
+早先的版本让闸门「到阈值才提醒、再原样重复一次才停」，停的那一轮**往后挪了一轮** ⇒ 撞上
+轮次预算，「在原地打转」被记成「**预算用完**」，在任务队列里就是一次「**正常完成**」，比停下
+来更糟。**是基线对照抓到的**：`smoke_task_budget` 在旧代码上 21/21 全绿，改完红 3 项
+（症状：任务状态变成 done、`stop_reason` 变成 budget）。
+
+⇒ **闸门与轮次预算会撞车**。凡是要动「停在哪一轮」，先拿 `smoke_task_budget` 做基线对照。
+
+另：收尾消息只在提醒**真的进了模型的请求**时（`notice_delivered`）才说「提醒过它之后它仍然
+这样」——阈值 ≤ 2 时模型没机会反应，说那句话就是假的。
+
+代码：`src/agent.cpp`（`build_repeat_notice` / `run_turn` 里的 `streak_warned`、`repeat_notice`、
+`notice_delivered`）、`src/agent.h`（`build_tail_block` 与 `build_context` 各多一个
+`repeat_notice` 参数）、`web/app.js`（`repeat_warning` → 一条 notice）。
+文档：`docs/api.md`（事件表）、`docs/config.md`、`docs/tools.md`、`docs/testing.md`。
+测试：`tests/smoke_repeat_guard.py`（34 项）。
