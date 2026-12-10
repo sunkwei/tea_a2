@@ -87,6 +87,31 @@ std::string describe_iteration(const ChatResult& chat) {
   return out;
 }
 
+/// 提醒模型：它连着几次给出同一个调用、连回来的结果也一样。
+///
+/// 内核分不出「在等某样东西变」与「在原地打转」——两者在它眼里都是同一个
+/// 调用、同一个结果。**模型自己分得出**，所以由它来说明自己在等什么，并且
+/// 把等待变成看得见的差异（命令里带上时间/计数），这样下一轮的结果就不一样了。
+/// 提醒之后仍然原样重复，那才是真的打转。
+std::string build_repeat_notice(int count, int remaining, const std::string& detail) {
+  std::ostringstream out;
+  out << "[repeat notice] You have called " << detail
+      << " with exactly the same arguments and got exactly the same result " << count
+      << " times in a row. The harness sees the same call and the same output every round and "
+         "cannot tell waiting from going in circles - only you can.\n"
+      << "If you are waiting for something to change (a build, a service, a port), keep waiting "
+         "but make the wait visible: put the current time or a counter into the command, or watch "
+         "a different signal, so the output differs from round to round.\n"
+      << "If you are going in circles, stop repeating and do something else now.\n";
+  if (remaining > 0) {
+    out << "One more call with exactly the same arguments and exactly the same result ends "
+           "this turn.";
+  } else {
+    out << "This turn ends here.";
+  }
+  return out.str();
+}
+
 /// 一次工具结果的指纹：长度 + FNV-1a。打转的判据是「调用和结果都一样」，
 /// 结果文本可能很长，签名里只放指纹。
 std::string result_fingerprint(const std::string& text) {
@@ -623,7 +648,8 @@ std::string truncate_middle(const std::string& text, std::size_t keep_bytes) {
 }  // namespace
 
 std::string Agent::build_tail_block(const Workspace& workspace, const Session& session,
-                                     const std::string& task_context) const {
+                                     const std::string& task_context,
+                                     const std::string& repeat_notice) const {
   std::ostringstream out;
 
   // The compact history travels with the other blocks that change while the
@@ -802,6 +828,14 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
            "and carry on with what the user asked for now.\n";
   }
 
+  // The agent's own nudge about a repetition. It goes last on purpose: it is
+  // the freshest thing in the prompt, and the model has to act on it in the
+  // next round. It lives here (not in the history) because it is about this
+  // turn, not about what was said.
+  if (!repeat_notice.empty()) {
+    out << "\n" << repeat_notice << "\n";
+  }
+
   return out.str();
 }
 
@@ -809,7 +843,7 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
                           const ModelInfo* model, std::vector<Message>* out,
                           ContextStats* stats, const std::string& persona_override,
                           const std::string& task_context, const Role* role,
-                          std::string* tail_out) const {
+                          std::string* tail_out, const std::string& repeat_notice) const {
   const Settings& st = workspace.settings();
   out->clear();
   Message system;
@@ -823,7 +857,7 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
   // list) are **not** part of the system prompt. They go to the end of the
   // context as one message: a change to any of them then costs the tail of
   // the prompt cache instead of the whole conversation.
-  const std::string tail_block = build_tail_block(workspace, session, task_context);
+  const std::string tail_block = build_tail_block(workspace, session, task_context, repeat_notice);
   if (tail_out) *tail_out = tail_block;
 
   const long long max_context =
@@ -1633,6 +1667,17 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
   std::string last_signature;
   std::string last_results;
   int identical_run = 0;
+  // 打转闸是**两段式**的，但**停在哪一轮不变**：同名同参同结果连着来
+  // max_identical_outputs 次，这一轮照旧到此为止。新增的是「停之前先提醒
+  // 一轮」——内核分不出「在等一个还没变的东西」和「在原地打转」（在它眼里
+  // 两者都是同一个调用、同一个结果），只有模型自己分得出，所以先把这个
+  // 事实告诉它，让它有机会改做法：等东西就把等待变成看得见的差异（命令里
+  // 带上时间/计数），转圈就换个动作。它若照原样再来一次，才算打转。
+  //
+  // 提醒的那一轮不白跑：模型改做法 ⇒ 这一轮继续；不改 ⇒ 与从前一样停。
+  bool streak_warned = false;   // 这一串重复已经提醒过了
+  bool notice_delivered = false;// 提醒真的进了模型的请求（否则别说「提醒过它」）
+  std::string repeat_notice;    // 提醒的内容（进尾块，模型下一轮看得见）
   // Per-turn bookkeeping for the tools that hand out pictures
   // (toolkit_load_image, toolkit_memory_image): the collected attachments, the
   // tool each came from, and the budget that keeps one turn from filling the
@@ -1734,7 +1779,10 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     ContextStats ctx_stats;
     std::string tail_content;
     build_context(workspace, *session, model_info, &context, &ctx_stats, options.system_prompt,
-                  options.task_context, role, &tail_content);
+                  options.task_context, role, &tail_content, repeat_notice);
+    // The notice rides in the trailing block of this very request: from here on
+    // the model has been told.
+    if (!repeat_notice.empty()) notice_delivered = true;
 
     // The pressure check has to happen *inside* the turn. A long turn grows
     // the context with every tool result, and a check that only runs before
@@ -1746,7 +1794,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
                         options.system_prompt, options.task_context, role)) {
         // The history was folded: the request has to be built again.
         build_context(workspace, *session, model_info, &context, &ctx_stats, options.system_prompt,
-                      options.task_context, role);
+                      options.task_context, role, nullptr, repeat_notice);
       }
     }
 
@@ -1981,7 +2029,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
         if (maybe_compact(workspace, session, provider, model, model_info, cancel, emit_all, true,
                           options.system_prompt, options.task_context, role)) {
           build_context(workspace, *session, model_info, &context, &ctx_stats,
-                      options.system_prompt, options.task_context, role);
+                      options.system_prompt, options.task_context, role, nullptr, repeat_notice);
           continue;
         }
         break;
@@ -2476,9 +2524,11 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
 
     if (out.cancelled) break;
 
-    // 同样的结果连着来了几次：模型在原地打转（同一个工具、同样的参数，连回来
-    // 的东西都一样）。再跑下去只是烧钱——这一轮到此为止，下面会补一条说明告诉
-    // 用户为什么停。结果在变的调用（轮询）不算：那是在等，不是在打转。
+    // 同样的结果连着来了几次。可能是模型在原地打转，也可能是在**等**——等一个
+    // 还没变的东西（构建还在跑、日志还没长出来）。内核分不出这两者：同一个调用、
+    // 同样的结果，既像空转也像等待。**模型自己分得出**，所以第一次到阈值时只
+    // 提醒它一声（把「等」变成看得见的差异），它改了做法这一轮就继续；提醒之后
+    // 仍然一模一样地重复，那才是真的打转，这一轮到此为止。
     const std::string signature = iteration_signature(chat);
     if (!signature.empty() && max_identical_outputs > 0) {
       if (signature == last_signature && iteration_results == last_results) {
@@ -2487,13 +2537,48 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
         identical_run = 1;
         last_signature = signature;
         last_results = iteration_results;
+        // 换了一件事做：这一串重复过去了，提醒也就不适用了（尾块每轮重建、
+        // 不落盘；留着它会让模型以为刚刚还在重复）。
+        streak_warned = false;
+        repeat_notice.clear();
       }
-      if (identical_run >= max_identical_outputs) {
+      // 提醒提前一轮（阈值 >= 3 时）：提醒随**下一次**请求进模型的上下文（尾块
+      // 重建，不落盘），模型看得见自己被提醒过，于是还有一轮的机会改做法。
+      //
+      // 真正停下来的那一轮**与从前一模一样**，这条不变量不能动：闸门与轮次
+      // 预算会撞车，多跑一轮会让「在原地打转」被记成「预算用完」——那在任务
+      // 队列里就是一次「正常完成」，比停下来更糟。阈值是 2 时没有「前一轮」
+      // 可提醒，就在同一轮里既提醒也停。
+      // 阈值 <= 2 时没有「让出一轮」的余地：提醒至少要等到**第二次**相同结果
+      // 才说得出口，而那一次就是停下来的那一次。于是这道闸与从前一字不差——
+      // 到阈值就停，不提醒（发一个模型根本没机会反应的提醒只是噪声）。
+      const bool can_warn = max_identical_outputs > 2;
+      if (can_warn && !streak_warned && identical_run >= max_identical_outputs - 1) {
+        // It may be waiting for something that has not changed yet, and only
+        // the model knows. So it is told, and the turn goes on.
+        streak_warned = true;
+        repeat_notice = build_repeat_notice(identical_run,
+                                           max_identical_outputs - identical_run,
+                                           describe_iteration(chat));
+        LOG_WARN("agent: the model gave the same call and the same result ", identical_run,
+                 " times in a row (", describe_iteration(chat),
+                 ") - telling it to make the wait visible instead of stopping the turn");
+        nlohmann::json event = nlohmann::json::object();
+        event["type"] = "repeat_warning";
+        event["count"] = identical_run;
+        event["detail"] = describe_iteration(chat);
+        emit(event);
+      }
+      if (identical_run >= max_identical_outputs && (streak_warned || !can_warn)) {
+        // It was told, and it repeated the very same call with the very same
+        // result: that is going in circles. The turn stops here - the same
+        // round it always stopped on.
         out.repeated_output = true;
         out.repeated_detail = describe_iteration(chat);
         out.stop_reason = "repeated_output";
         LOG_WARN("agent: the model gave the same call and the same result ", identical_run,
-                 " times in a row (", out.repeated_detail, ") - the turn stops here");
+                 " times in a row (", out.repeated_detail,
+                 ") after being told to change course - the turn stops here");
         break;
       }
     }
@@ -2514,10 +2599,12 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
   if (out.repeated_output && !out.cancelled) {
     Message final_msg;
     final_msg.role = "assistant";
-    final_msg.content = "模型连续 " + std::to_string(max_identical_outputs) +
+    final_msg.content = "模型连续 " + std::to_string(identical_run) +
                         " 次给出相同的结果（同一个工具、同样的参数，连回来的东西都一样：" +
-                        out.repeated_detail + "），它停在原地打转了。这一轮到此为止："
-                        "发一条消息说说下一步，我换个做法。";
+                        out.repeated_detail + "），" +
+                        (notice_delivered ? "提醒过它之后它仍然这样，" : "") +
+                        "它停在原地打转了。"
+                        "这一轮到此为止：发一条消息说说下一步，我换个做法。";
     final_msg.created_at = now_iso8601();
     session->messages.push_back(final_msg);
     session->info.updated_at = final_msg.created_at;
@@ -2528,7 +2615,7 @@ TurnResult Agent::run_turn(Workspace& workspace, Session* session, const std::st
     emit(delta);
     nlohmann::json event = nlohmann::json::object();
     event["type"] = "repeated_output";
-    event["count"] = max_identical_outputs;
+    event["count"] = identical_run;
     event["detail"] = out.repeated_detail;
     emit(event);
   }

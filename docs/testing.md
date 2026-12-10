@@ -328,12 +328,21 @@ toast 说「导入完成」并说清**保留本地**了几个主题。
 而非追加内置人设，环境块与 agent.md 仍在；把默认文本原样保存回去不会产生覆盖；
 空白内容恢复默认；超过 64 KB 报 400 且不改文件。
 
-`tests/smoke_repeat_guard.py` 覆盖「模型在原地打转」这道闸：**同名同参、连回来的结果
-也一样**连来 3 次才停（同一个 `echo tick` 反复调，第三次之后这一轮结束），done 事件带
-`stop_reason:"repeated_output"` 与 `repeated_detail`，轨迹里 `repeated_output` 为真、
-`stop_reason` 也是它，会话最后一条是解释这件事的 assistant 消息；**同一个调用但结果每次
-都在变的（轮询）不算打转**，一轮照样跑到模型自己收尾；`max_identical_outputs: 0` 把这道闸
-关掉（只剩预算兜底），阈值也可以调成 2。
+`tests/smoke_repeat_guard.py` 覆盖「模型在原地打转」这道闸，它是**两段式**的：
+
+- **同名同参、连回来的结果也一样**连来 3 次 ⇒ 第 2 次时先**提醒**模型（`repeat_warning`
+  事件，提醒随下一条请求进它的上下文），这一轮**继续**；
+- 模型改了做法（把等待变成看得见的差异）⇒ 一轮跑到模型自己收尾，**不算打转**
+  （done 里没有 `repeated_output`，轨迹里也没有）；
+- **被提醒过的那个调用原样重复** ⇒ 这一轮才停，done 带 `stop_reason:"repeated_output"`
+  与 `repeated_detail`，轨迹里 `repeated_output` 为真、`stop_reason` 也是它，会话最后一条
+  是解释这件事的 assistant 消息；
+- **停下来的那一轮与从前一模一样**（阈值 3 就在第 3 次上停）——这条不变量钉住了：多跑
+  一轮会让闸门撞上轮次预算，「在原地打转」被记成「预算用完」；
+- **同一个调用但结果每次都在变的（轮询）**不算打转；
+- `max_identical_outputs: 0` 把这道闸关掉（只剩预算兜底）；阈值也可以调成 2——此时
+  **不提醒**（提醒至少要等到第二次相同结果，而那一次就是停下来的那一次），闸门与从前
+  一字不差。
 
 `tests/smoke_destroy.py` 覆盖「销毁」：`GET /api/destroy` 列出的正是 tea home 与各工作区的
 `.tea_agent_run`（目录已不存在的也照实标 `exists:false`）；不带 `confirm` 的 POST 返回 400 且

@@ -3058,6 +3058,16 @@
       startRetryTicker();
       return;
     }
+    if (ev.type === 'repeat_warning') {
+      // 模型连着几次给出同一个调用、同一个结果。它可能是在等一个还没变的东西
+      // （构建还在跑），所以内核没有掐断这一轮，只是提醒它把等待变成看得见的
+      // 差异。告诉用户一声，免得看着像模型在原地打转。
+      state.live.blocks.push({ type: 'notice',
+        text: '模型在重复同一个调用（' + (ev.detail || '同一个工具') +
+          '）：已提醒它换个做法（若是等待，让结果带上时间或计数），这一轮继续。' });
+      renderChat(); scrollMaybe(true);
+      return;
+    }
     if (ev.type === 'interrupted') {
       // 中断时有些工具调用还没来得及跑：程序给它们补上了「没有执行」的结果，
       // 会话因此还能继续用。这件事要说出来，别让用户以为工具跑过了。

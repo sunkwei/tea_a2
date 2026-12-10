@@ -12,7 +12,18 @@ send another message to find out what happened):
 
   * the model makes the **same call with the same result** too many times in a
     row (same tool, same arguments, same answer - `settings.max_identical_outputs`,
-    default 3, 0 = off). It is going in circles, not working, and the turn stops.
+    default 3, 0 = off).
+
+The guard is **two-staged**, because the kernel cannot tell two things apart:
+the model going in circles, and the model *waiting* for something that has not
+changed yet (a build that is still compiling, a port that is not up yet - the
+same command, and for a few rounds the very same bytes back). Those look
+identical from here. The **model** knows which one it is, so the first time the
+streak reaches the threshold the agent tells the model what it sees and asks it
+to make the wait visible (put a timestamp or a counter into the command, or
+watch a different signal). Only a model that repeats the identical call with the
+identical result *after being told* is really going in circles, and only then
+does the turn stop.
 
 What must **not** be stopped: the same call whose answer keeps changing. Polling
 a build log, waiting for a port to come up, retrying a flaky service - same
@@ -21,8 +32,12 @@ spinning, and it runs to the model's own answer.
 
 What is pinned here:
 
-  * three identical call+result rounds stop the turn - and the third one is the
-    last;
+  * the model is **warned first** (the notice reaches its next request) and the
+    turn goes on;
+  * a model that waits and then changes its approach - makes the wait visible -
+    finishes the turn with its own answer: **not** stopped;
+  * a model that repeats the identical call with the identical result after the
+    warning stops the turn - one round later than before;
   * the conversation ends with an assistant message that says the model was
     repeating itself, and that message is in the session file;
   * the `done` event carries `repeated_output` and `stop_reason:
@@ -75,12 +90,18 @@ class MockProvider(BaseHTTPRequestHandler):
                 guard turned off);
     `poll`      the same call every time, but the tool's answer changes: the
                 mock rewrites the file the model reads before each request;
+    `wait`      the same call with the same answer, over and over - the model
+                is waiting for something that has not changed yet. It reads the
+                warning the agent sent and then makes the wait visible (a
+                different command, so the answer differs) - the turn must go on;
     `vary`      a different call every time (a long, healthy turn).
     """
 
     mode = "repeat"
     ws_dir = ""
     poll_path = "counter.txt"
+    # Did the agent's warning reach the model? (mode `wait`)
+    warned = False
 
     def log_message(self, *args):
         pass
@@ -129,6 +150,10 @@ class MockProvider(BaseHTTPRequestHandler):
         # How many tools have already answered in this turn: that is the
         # iteration number (the first request has none).
         done_tools = len([m for m in msgs if m.get("role") == "tool"])
+        # The agent's notice about a repetition travels in the trailing context
+        # block, so it is visible in the request the model is answering.
+        if any("repeat notice" in str(m.get("content") or "") for m in msgs):
+            MockProvider.warned = True
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -149,6 +174,20 @@ class MockProvider(BaseHTTPRequestHandler):
                 fh.write("tick %d\n" % done_tools)
             self._tool_call("poll%d" % done_tools, "toolkit_file",
                             {"op": "read", "path": MockProvider.poll_path})
+            return
+        if MockProvider.mode == "wait":
+            if MockProvider.warned:
+                # It was told: make the wait visible, so the answer differs and
+                # the streak is broken. Then it finishes the work.
+                if done_tools >= 5:
+                    self._content("等到了，做完了。")
+                    return
+                self._tool_call("wait%d" % done_tools, "toolkit_exec",
+                                {"command": "echo tick %d" % done_tools})
+                return
+            # Before the warning: the same call, and the same answer, again and
+            # again - it is waiting for something that has not changed yet.
+            self._tool_call("same", "toolkit_exec", {"command": "echo tick"})
             return
         if MockProvider.mode == "repeat_n":
             if done_tools >= REPEAT_N:
@@ -307,9 +346,12 @@ providers:
         events = run_turn(port, wid, sid, "go")
         done = [e for e in events if e.get("type") == "done"]
         check("the turn ends", bool(done), [e.get("type") for e in events][-6:])
-        check("the turn stopped after the third identical output",
+        check("the turn stopped on the very round it always stopped on",
               done and done[0].get("iterations") == 3,
               done[0].get("iterations") if done else None)
+        warned = [e for e in events if e.get("type") == "repeat_warning"]
+        check("it was warned one round before it was stopped",
+              bool(warned), warned[:1])
         check("the done event says the model repeated itself",
               done and done[0].get("repeated_output") is True, done[0] if done else None)
         check("the done event gives the reason",
@@ -330,6 +372,8 @@ providers:
         check("the message says the model was repeating itself",
               "相同的结果" in note or "原地打转" in note, note[:200])
         check("the message says the turn stopped there", "到此为止" in note, note[:200])
+        check("the message says it had been told before",
+              "提醒" in note, note[:200])
 
         _, turns = call(port, "GET", "/api/sessions/%s/trajectory" % sid)
         rows = turns if isinstance(turns, list) else []
@@ -338,6 +382,33 @@ providers:
         check("the trajectory records the reason",
               rows and rows[0].get("stop_reason") == "repeated_output",
               rows[0].get("stop_reason") if rows else rows)
+
+        # ---- the same call, the same answer: waiting, not spinning -------
+        MockProvider.mode = "wait"
+        MockProvider.warned = False
+        sid = new_session(port, wid, "wait")
+        events = run_turn(port, wid, sid, "wait for it")
+        done = [e for e in events if e.get("type") == "done"]
+        check("a waiting turn ends", bool(done), [e.get("type") for e in events][-4:])
+        check("the model was warned about the repetition",
+              MockProvider.warned, "the notice never reached the model")
+        warned = [e for e in events if e.get("type") == "repeat_warning"]
+        check("the client is told about the warning", bool(warned), warned[:1])
+        check("waiting was not mistaken for going in circles",
+              done and not done[0].get("repeated_output"),
+              done[0].get("repeated_output") if done else None)
+        check("and the turn did not stop for it",
+              done and done[0].get("stop_reason") != "repeated_output",
+              done[0].get("stop_reason") if done else None)
+        _, detail = call(port, "GET", "/api/sessions/%s" % sid)
+        last = (detail.get("messages") or [{}])[-1]
+        check("it ends with the model's own answer",
+              last.get("role") == "assistant" and "做完了" in str(last.get("content") or ""),
+              str(last)[:160])
+        _, turns = call(port, "GET", "/api/sessions/%s/trajectory" % sid)
+        rows = turns if isinstance(turns, list) else []
+        check("the trajectory does not record a repetition",
+              rows and not rows[0].get("repeated_output"), rows[0] if rows else rows)
 
         # ---- the same call, a changing result: that is polling, not spinning
         MockProvider.mode = "poll"

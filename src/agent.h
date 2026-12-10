@@ -202,8 +202,13 @@ class Agent {
   /// list. They are **not** part of the system prompt: they are sent as one
   /// message at the end of the context, so a change to any of them costs the
   /// tail of the prompt cache and not the whole conversation.
+  /// `repeat_notice` is the agent's own nudge to the model: it repeated the
+  /// same call with the same result. The harness cannot tell waiting from
+  /// going in circles, the model can - so it is told, in the one place it
+  /// reads last (the trailing block).
   std::string build_tail_block(const Workspace& workspace, const Session& session,
-                              const std::string& task_context = std::string()) const;
+                              const std::string& task_context = std::string(),
+                              const std::string& repeat_notice = std::string()) const;
 
  private:
   void build_context(const Workspace& workspace, const Session& session, const ModelInfo* model,
@@ -211,7 +216,8 @@ class Agent {
                      const std::string& persona_override = std::string(),
                      const std::string& task_context = std::string(),
                      const Role* role = nullptr,
-                     std::string* tail_out = nullptr) const;
+                     std::string* tail_out = nullptr,
+                     const std::string& repeat_notice = std::string()) const;
   bool compact_history(Workspace& workspace, Session* session, const std::string& provider,
                        const std::string& model, const ModelInfo* model_info,
                        std::atomic<bool>* cancel, long long retain_tokens);

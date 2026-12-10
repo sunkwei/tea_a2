@@ -716,6 +716,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `tool_start` | 即将执行，带 `started_at`（什么时候开始，ISO8601 UTC）和 `timeout_ms`（这一次的上限，毫秒；0 = 这个工具自己没有上限） |
 | `tool_result` | `ok` / `elapsed_ms` / `output` / `truncated`，外加跟 `tool_start` 一样的 `started_at` / `timeout_ms` |
 | `iteration_end` | 单轮结束，带 `usage` 与 `metrics` |
+| `repeat_warning` | 模型连着几次给出**同一个调用、同一个结果**（`count` 是已经连续重复的次数，`detail` 是重复的是哪个调用）。它可能是在等一个还没变的东西（构建还在跑、端口还没起来）——内核分不出「等」与「打转」，所以**这一轮不掐断**，只提醒它把等待变成看得见的差异（命令里带上时间/计数）。被提醒过的那个调用再原样重复，才判定打转并停这一轮（阈值 ≤ 2 时没有提醒这一步） |
 | `compaction` | 上下文被压缩：`covered_messages`（折掉的条数）/ `summary_bytes` / `live_tokens` / `trigger_tokens`，`dropped: true` 表示摘要没生成成、那一段旧消息被直接丢弃。回合内部也会发（长回合每轮都查压力） |
 | `queue_queued` | 有新消息进了这个会话的队列（`id` / `content` / `insert` / `pending`）。同一会话的其它窗口据此更新排队条 |
 | `queue_adopted` | 正在跑的这一轮采纳了一条「立即插入」的消息（`id` / `content` / `iteration` / `pending` / `insert`）。它在下一次模型请求之前进入上下文 |
@@ -723,7 +724,7 @@ SSE 每行 `data: {json}`，按 `type` 分派：
 | `queue_dropped` | 交接开不了新一轮（活跃轮次到顶），那条消息放回了队列（`id` / `reason`） |
 | `turn_handover` | 这一轮自己结束了，队列里的下一条消息**接手**（`next_turn_id` / `queue_id` / `remaining` / `session_id`）。客户端据此跟到新一轮 |
 | `budget` | 这一轮的预算到点了（`limit` 是撞到的那条：iterations / wall_ms / tool_calls / total_tokens；带 `budget` 与 `budget_used`）。**不是失败**：这一轮是正常结束的 |
-| `done` | 全部结束，带整轮的 `usage` / `metrics` / `content` / `trajectory_id`。`stop_reason` 说明它为什么停（`""` = 模型自己收尾，`budget` = 预算到点，`repeated_output` = 模型在原地打转：同一个工具、同样的参数、连回来的结果也一样，连着来了 `max_identical_outputs` 次，带 `repeated_output: true` 与 `repeated_detail`（重复的是哪个调用））；`budget` / `budget_used` 是这一轮的预算和用量。**结果在变的调用不算重复**（轮询构建、等服务起来），那些轮次跑到模型自己收尾 |
+| `done` | 全部结束，带整轮的 `usage` / `metrics` / `content` / `trajectory_id`。`stop_reason` 说明它为什么停（`""` = 模型自己收尾，`budget` = 预算到点，`repeated_output` = 模型在原地打转：同一个工具、同样的参数、连回来的结果也一样，**提醒过它一次之后仍然原样重复**，带 `repeated_output: true` 与 `repeated_detail`（重复的是哪个调用）；`budget` / `budget_used` 是这一轮的预算和用量。**结果在变的调用不算重复**（轮询构建、等服务起来），那些轮次跑到模型自己收尾 |
 | `stopped` | 被 `/api/chat/stop` 中断。正在执行的工具已经被结束（命令进程组被杀、MCP 服务器进程被杀、卡住的模型/网页请求被断开），这一轮不会自己接着跑 |
 | `error` | `message` / `detail`，外加 `request`（被拒请求的规模：`messages` / `tool_calls` / `bytes`，修过结构时还有 `repaired`） |
 | `ping` | 空闲心跳（15s），用于判断链路存活 |
