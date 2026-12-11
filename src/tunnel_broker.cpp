@@ -740,6 +740,8 @@ bool looks_private_ipv4(const std::string& host) {
         "          [--broker_addr <host:port>]\n"
         "a2_broker ch_pass <user> [<password>] [--turn-db <file>] [--pass-stdin]\n"
         "a2_broker add_user <user> [<password>] [role] [--turn-db <file>] [--pass-stdin]\n"
+        "a2_broker rm_user <user> [--turn-db <file>] [--force]\n"
+        "a2_broker list_users [--role device|operator] [--turn-db <file>]\n"
         "\n"
         "  One process, one file: STUN + TURN + the signalling (with TLS).\n"
         "  The signalling port speaks TLS by default; the certificate is made\n"
@@ -923,23 +925,43 @@ Capacity derive_capacity(const BrokerOptions& opts) {
   return capacity;
 }
 
-/// The help of the two account commands.
+/// The help of the account commands.
 void print_account_usage(const std::string& command) {
   if (command == "ch_pass") {
     std::fprintf(stderr,
         "a2_broker ch_pass <user> [<password>] [--turn-db <file>] [--pass-stdin]\n"
         "\n"
-        "  Sets the password of an MQTT account. The account has to exist\n"
-        "  already. The password is stored as its md5 and never in the clear.\n"
+        "  Sets the password of an MQTT account, found by its user name. The\n"
+        "  account has to exist already. The password is stored as its md5\n"
+        "  and never in the clear. The role of an account cannot be changed\n"
+        "  here, or anywhere else: it is fixed when the account is made.\n"
         "  --pass-stdin  read the password from stdin instead of the command\n"
         "               line (there it would show up in the process list)\n");
+  } else if (command == "rm_user") {
+    std::fprintf(stderr,
+        "a2_broker rm_user <user> [--turn-db <file>] [--force]\n"
+        "\n"
+        "  Removes an MQTT account: it cannot log in any more. The sessions\n"
+        "  that are already open stay open until they end. The device\n"
+        "  registrations stay in the book, they just cannot be used.\n"
+        "  An operator account that is the last one, or that still has\n"
+        "  devices in its zone, is only removed with --force.\n"
+        "  --force  remove the account even then\n");
+  } else if (command == "list_users") {
+    std::fprintf(stderr,
+        "a2_broker list_users [--role device|operator] [--turn-db <file>]\n"
+        "\n"
+        "  Lists the MQTT accounts: user, role, state, where the password is\n"
+        "  kept (never the password itself) and when the account was made.\n"
+        "  --role <role>  only the accounts with this role (default: all)\n");
   } else {
     std::fprintf(stderr,
         "a2_broker add_user <user> [<password>] [role] [--turn-db <file>] [--pass-stdin]\n"
         "\n"
         "  Creates an MQTT account. The role is device or operator (device is\n"
         "  the default). The password is stored as its md5 and never in the\n"
-        "  clear.\n"
+        "  clear. An account that exists already is not touched: its role\n"
+        "  cannot be changed this way.\n"
         "  --pass-stdin  read the password from stdin instead of the command\n"
         "               line (there it would show up in the process list)\n");
   }
@@ -961,21 +983,27 @@ bool read_stdin_line(std::string* out) {
   return true;
 }
 
-/// Change a password or create an account in the account book.
+/// The account commands: create, remove, change the password of and list
+/// the MQTT accounts in the account book.
 ///
 /// They live in the broker rather than in a script: the broker is what
 /// has to understand the book - the digest it writes is the digest it
 /// checks against, and there is exactly one implementation of it. A
 /// script would have to keep the two in step by hand.
 ///
-/// The book has to be one this build has prepared. An older broker
-/// reads an empty password as "the password is empty", so a book it
-/// still serves must not be emptied behind its back - hence the check.
+/// ch_pass and add_user only touch a book this build has prepared. An
+/// older broker reads an empty password as "the password is empty", so a
+/// book it still serves must not be emptied behind its back - hence the
+/// check. Removing an account opens no such door (an account that is not
+/// in the book cannot log in at all, whoever serves the file) and listing
+/// only reads, so both work on any book - and neither ever makes a book.
 int run_account_command(const std::string& command, int argc, char** argv) {
   std::string db_path;
   std::string password;
-  std::string role = "device";
+  std::string role;  // --role: the role of a new account, the filter of the listing
+  bool role_given = false;
   bool pass_stdin = false;
+  bool force = false;
   std::vector<std::string> positional;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -989,6 +1017,19 @@ int run_account_command(const std::string& command, int argc, char** argv) {
       db_path = arg.substr(10);
     } else if (arg == "--pass-stdin") {
       pass_stdin = true;
+    } else if (arg == "--force") {
+      force = true;
+    } else if (arg == "--role" || arg.compare(0, 7, "--role=") == 0) {
+      if (arg == "--role") {
+        if (i + 1 >= argc) {
+          std::fprintf(stderr, "broker: --role needs a value\n");
+          return 2;
+        }
+        role = argv[++i];
+      } else {
+        role = arg.substr(7);
+      }
+      role_given = true;
     } else if (arg == "--help" || arg == "-h") {
       print_account_usage(command);
       return 0;
@@ -1000,41 +1041,96 @@ int run_account_command(const std::string& command, int argc, char** argv) {
       positional.push_back(arg);
     }
   }
-  if (positional.empty()) {
+
+  const bool creates = command == "add_user";
+  const bool changes = command == "ch_pass";
+  const bool removes = command == "rm_user";
+  const bool lists = command == "list_users";
+  const bool needs_password = creates || changes;
+
+  // --role is the role of a new account and the filter of the listing. It is
+  // never a way to give an account that exists another role: the role decides
+  // which topics an account may reach, and an account that has to reach other
+  // topics is a new account, not an update.
+  if (role_given && (changes || removes)) {
+    std::fprintf(stderr,
+        "broker: the role of an account cannot be changed (it is fixed when the account is\n"
+        "        made); remove the account (a2_broker rm_user) and create it again\n");
+    return 2;
+  }
+  if (role_given && role != "device" && role != "operator") {
+    std::fprintf(stderr, "broker: the role must be device or operator\n");
+    return 2;
+  }
+
+  if (lists && !positional.empty()) {
+    std::fprintf(stderr, "broker: list_users takes no user\n");
+    print_account_usage(command);
+    return 2;
+  }
+  if (!lists && positional.empty()) {
     std::fprintf(stderr, "broker: %s needs a user\n", command.c_str());
     print_account_usage(command);
     return 2;
   }
-  const std::string user = positional[0];
+  const std::string user = positional.empty() ? std::string() : positional[0];
   size_t next = 1;
-  if (pass_stdin) {
-    if (!read_stdin_line(&password)) {
-      std::fprintf(stderr, "broker: no password on stdin\n");
-      return 2;
+  if (needs_password) {
+    if (pass_stdin) {
+      if (!read_stdin_line(&password)) {
+        std::fprintf(stderr, "broker: no password on stdin\n");
+        return 2;
+      }
+    } else {
+      if (positional.size() < 2) {
+        std::fprintf(stderr, "broker: %s needs a password\n", command.c_str());
+        print_account_usage(command);
+        return 2;
+      }
+      password = positional[1];
+      next = 2;
     }
-  } else {
-    if (positional.size() < 2) {
-      std::fprintf(stderr, "broker: %s needs a password\n", command.c_str());
-      print_account_usage(command);
-      return 2;
-    }
-    password = positional[1];
-    next = 2;
   }
-  if (command == "add_user" && positional.size() > next) role = positional[next];
-  if (command == "add_user" && role != "device" && role != "operator") {
-    std::fprintf(stderr, "broker: the role must be device or operator\n");
+  if (creates && positional.size() > next) {
+    if (role_given) {
+      std::fprintf(stderr, "broker: the role is given twice\n");
+      return 2;
+    }
+    role = positional[next];
+    next += 1;
+    if (role != "device" && role != "operator") {
+      std::fprintf(stderr, "broker: the role must be device or operator\n");
+      return 2;
+    }
+  }
+  if (positional.size() > next) {
+    if (changes) {
+      std::fprintf(stderr,
+          "broker: ch_pass changes only the password; the role of an account cannot be changed -\n"
+          "        remove the account (a2_broker rm_user) and create it again\n");
+    } else {
+      std::fprintf(stderr, "broker: %s takes no argument after '%s'\n", command.c_str(),
+                   positional[next].c_str());
+    }
     return 2;
   }
-  if (password.empty()) {
+  if (creates && role.empty()) role = "device";
+  if (needs_password && password.empty()) {
     std::fprintf(stderr, "broker: the password cannot be empty\n");
     return 2;
   }
 
   if (db_path.empty()) db_path = tea_tunnel::turn_db_path();
   const bool existed = tea_tunnel::file_exists(db_path);
+  // Removing and listing never make a book: a file that is not there means
+  // the operator pointed somewhere else, not that there is nothing to do.
+  if ((removes || lists) && !existed) {
+    std::fprintf(stderr, "broker: there is no account book at '%s'\n", db_path.c_str());
+    return 1;
+  }
   sqlite3* db = nullptr;
-  const int flags = SQLITE_OPEN_READWRITE | (existed ? 0 : SQLITE_OPEN_CREATE);
+  int flags = lists ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
+  if (needs_password && !existed) flags |= SQLITE_OPEN_CREATE;
   if (sqlite3_open_v2(db_path.c_str(), &db, flags, nullptr) != SQLITE_OK) {
     std::fprintf(stderr, "broker: cannot open the account book '%s': %s\n", db_path.c_str(),
                  db ? sqlite3_errmsg(db) : "out of memory");
@@ -1042,34 +1138,134 @@ int run_account_command(const std::string& command, int argc, char** argv) {
     return 1;
   }
   sqlite3_busy_timeout(db, 1000);
-  if (existed) {
-    const int version = tea_tunnel::mqtt_accounts::book_version(db);
-    if (version != tea_tunnel::mqtt_accounts::kBookVersion) {
-      std::fprintf(stderr,
-          "broker: the account book '%s' was not prepared by this build (book version %d);\n"
-          "        start the upgraded broker with --mqtt once so it prepares the book, then "
-          "run this command again\n",
-          db_path.c_str(), version);
+  std::string problem;
+  if (needs_password) {
+    if (existed) {
+      const int version = tea_tunnel::mqtt_accounts::book_version(db);
+      if (version != tea_tunnel::mqtt_accounts::kBookVersion) {
+        std::fprintf(stderr,
+            "broker: the account book '%s' was not prepared by this build (book version %d);\n"
+            "        start the upgraded broker with --mqtt once so it prepares the book, then "
+            "run this command again\n",
+            db_path.c_str(), version);
+        sqlite3_close(db);
+        return 1;
+      }
+    }
+    if (!tea_tunnel::mqtt_accounts::ensure_accounts_table(db, &problem) ||
+        !tea_tunnel::mqtt_accounts::ensure_hash_column(db, &problem)) {
+      std::fprintf(stderr, "broker: cannot prepare the account book '%s': %s\n", db_path.c_str(),
+                   problem.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    if (!existed && !tea_tunnel::mqtt_accounts::ensure_book_version(db, &problem)) {
+      std::fprintf(stderr, "broker: cannot record the book version in '%s': %s\n", db_path.c_str(),
+                   problem.c_str());
       sqlite3_close(db);
       return 1;
     }
   }
-  std::string problem;
-  if (!tea_tunnel::mqtt_accounts::ensure_accounts_table(db, &problem) ||
-      !tea_tunnel::mqtt_accounts::ensure_hash_column(db, &problem)) {
-    std::fprintf(stderr, "broker: cannot prepare the account book '%s': %s\n", db_path.c_str(),
-                 problem.c_str());
+
+  if (lists) {
+    if (!tea_tunnel::mqtt_accounts::table_exists(db, "mqtt_accounts")) {
+      std::printf("there are no MQTT accounts in '%s'\n", db_path.c_str());
+      sqlite3_close(db);
+      return 0;
+    }
+    std::vector<tea_tunnel::mqtt_accounts::AccountRow> rows;
+    if (!tea_tunnel::mqtt_accounts::list_accounts(db, role_given ? role : std::string(), &rows,
+                                                   &problem)) {
+      std::fprintf(stderr, "broker: cannot read the accounts in '%s': %s\n", db_path.c_str(),
+                   problem.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    std::printf("mqtt accounts in %s (%d)%s%s\n", db_path.c_str(), static_cast<int>(rows.size()),
+                role_given ? ", role " : "", role_given ? role.c_str() : "");
+    if (!rows.empty()) {
+      std::printf("%-24s %-9s %-9s %-9s %s\n", "user", "role", "state", "password", "created");
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        const tea_tunnel::mqtt_accounts::AccountRow& row = rows[i];
+        std::printf("%-24s %-9s %-9s %-9s %s\n", row.user.c_str(), row.role.c_str(),
+                    row.enabled ? "enabled" : "disabled", row.password.c_str(),
+                    row.created_at.c_str());
+      }
+    }
     sqlite3_close(db);
-    return 1;
-  }
-  if (!existed && !tea_tunnel::mqtt_accounts::ensure_book_version(db, &problem)) {
-    std::fprintf(stderr, "broker: cannot record the book version in '%s': %s\n", db_path.c_str(),
-                 problem.c_str());
-    sqlite3_close(db);
-    return 1;
+    return 0;
   }
 
-  if (command == "ch_pass") {
+  if (removes) {
+    if (!tea_tunnel::mqtt_accounts::table_exists(db, "mqtt_accounts")) {
+      std::fprintf(stderr, "broker: the account book '%s' holds no MQTT accounts\n",
+                   db_path.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    std::string role_of;
+    bool enabled = false;
+    if (!tea_tunnel::mqtt_accounts::account_info(db, user, &role_of, &enabled)) {
+      std::fprintf(stderr, "broker: there is no MQTT account '%s'\n", user.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    const int used = tea_tunnel::mqtt_accounts::count_devices_of_account(db, user);
+    const int in_zone = role_of == "operator"
+                            ? tea_tunnel::mqtt_accounts::count_devices_in_zone(db, user)
+                            : 0;
+    const int others = role_of == "operator"
+                           ? tea_tunnel::mqtt_accounts::count_other_operators(db, user)
+                           : 0;
+    const std::string zone = tea_tunnel::mqtt_accounts::kDefaultZone;
+    std::vector<std::string> warnings;
+    if (role_of == "operator") {
+      if (others == 0) {
+        warnings.push_back("it is the last operator account: afterwards no operator could "
+                           "command a device");
+      }
+      if (in_zone > 0) {
+        if (user == zone) {
+          warnings.push_back("it is the default zone \"" + zone + "\" and " +
+                             std::to_string(in_zone) +
+                             " device(s) are in it: they would have no operator at all");
+        } else {
+          warnings.push_back(std::to_string(in_zone) +
+                             " device(s) are in its zone: they join the default zone \"" + zone +
+                             "\" when they register again");
+        }
+      }
+    }
+    if (!warnings.empty() && !force) {
+      std::fprintf(stderr, "broker: refusing to remove the operator account \"%s\":\n",
+                   user.c_str());
+      for (std::size_t i = 0; i < warnings.size(); ++i) {
+        std::fprintf(stderr, "        - %s\n", warnings[i].c_str());
+      }
+      std::fprintf(stderr,
+                   "        create the replacement operator first (a2_broker add_user), "
+                   "or pass --force\n");
+      sqlite3_close(db);
+      return 1;
+    }
+    if (!tea_tunnel::mqtt_accounts::remove_account(db, user, &problem)) {
+      std::fprintf(stderr, "broker: cannot remove the account '%s': %s\n", user.c_str(),
+                   problem.c_str());
+      sqlite3_close(db);
+      return 1;
+    }
+    std::printf("mqtt account \"%s\" removed from %s (role %s, %d device registration(s) used it)\n",
+                user.c_str(), db_path.c_str(), role_of.c_str(), used);
+    for (std::size_t i = 0; i < warnings.size(); ++i) {
+      std::fprintf(stderr, "broker: - %s\n", warnings[i].c_str());
+    }
+    std::fprintf(stderr,
+                 "broker: sessions that are already connected stay connected until they end\n");
+    sqlite3_close(db);
+    return 0;
+  }
+
+  if (changes) {
     if (!tea_tunnel::mqtt_accounts::account_exists(db, user)) {
       std::fprintf(stderr, "broker: there is no MQTT account '%s'\n", user.c_str());
       sqlite3_close(db);
@@ -1085,7 +1281,10 @@ int run_account_command(const std::string& command, int argc, char** argv) {
                 tea_tunnel::mqtt_accounts::md5_hex(password).c_str());
   } else {
     if (tea_tunnel::mqtt_accounts::account_exists(db, user)) {
-      std::fprintf(stderr, "broker: the MQTT account '%s' exists already\n", user.c_str());
+      std::fprintf(stderr,
+          "broker: the MQTT account '%s' exists already (its role cannot be changed:\n"
+          "        remove it with a2_broker rm_user and create it again)\n",
+          user.c_str());
       sqlite3_close(db);
       return 1;
     }
@@ -1109,7 +1308,8 @@ int main(int argc, char** argv) {
   // them into "unknown option", so they are caught before it runs.
   if (argc >= 2) {
     const std::string command = argv[1];
-    if (command == "ch_pass" || command == "add_user") {
+    if (command == "ch_pass" || command == "add_user" || command == "rm_user" ||
+        command == "list_users") {
       return run_account_command(command, argc, argv);
     }
   }

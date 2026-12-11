@@ -158,6 +158,11 @@ cd ~/.tea_agent/tunnel
 > `./a2_broker ch_pass zonekey '<新口令>'`（立即生效）。
 > **operator 的明文口令自己留一份** —— 库里只有 md5，取不回来。
 
+账号的增删查也走 broker 子命令：`./a2_broker list_users [--role device|operator]` 列账号
+（**从不打印口令或哈希**），`./a2_broker rm_user <user> [--force]` 删账号。角色建号时
+定死、不能改；删的若是 operator 且它是最后一个 operator 或它的 zone 里还有设备，命令会
+先拒绝并说明后果，`--force` 才删。
+
 > `mqtt_accounts.device_name` 列还在（旧库兼容），但**已经不用了**：设备能碰哪些
 > topic，由它 CONNECT 时声明的 client_id（注册名）决定 —— 见下面的实例表。
 

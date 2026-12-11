@@ -496,5 +496,171 @@ inline bool add_account(sqlite3* db, const std::string& user, const std::string&
   return true;
 }
 
+/// The zone a device belongs to when it names no operator account (or names
+/// one that does not exist): the operator account every deployment has.
+/// The broker and the account tools read it from here, so the tools can say
+/// what a zone loses when its operator account goes away.
+const char* const kDefaultZone = "zonekey";
+
+/// One account, as the listing shows it. The password itself is never part
+/// of it: only where it is kept.
+struct AccountRow {
+  std::string user;
+  std::string role;
+  bool enabled = false;
+  std::string password;    // "md5", "clear" or "none"
+  std::string created_at;
+};
+
+/// Does the table have a column with this name?
+inline bool column_exists(sqlite3* db, const char* table, const char* column) {
+  sqlite3_stmt* statement = nullptr;
+  const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) return false;
+  bool found = false;
+  while (sqlite3_step(statement) == SQLITE_ROW) {
+    const char* name = reinterpret_cast<const char*>(sqlite3_column_text(statement, 1));
+    if (name && std::string(name) == column) {
+      found = true;
+      break;
+    }
+  }
+  sqlite3_finalize(statement);
+  return found;
+}
+
+/// The accounts in the book, ordered by role and user. An empty `role` lists
+/// every account. The password is never returned, only how it is kept.
+inline bool list_accounts(sqlite3* db, const std::string& role, std::vector<AccountRow>* out,
+                          std::string* error) {
+  out->clear();
+  const std::string sql =
+      std::string("SELECT user, role, enabled, COALESCE(created_at, ''), ") +
+      (has_hash_column(db) ? "COALESCE(hash_pass, ''), " : "'', ") + "pass FROM mqtt_accounts" +
+      (role.empty() ? "" : " WHERE role = ?") + " ORDER BY role, user";
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+    if (error) *error = sqlite3_errmsg(db);
+    return false;
+  }
+  if (!role.empty()) sqlite3_bind_text(statement, 1, role.c_str(), -1, SQLITE_TRANSIENT);
+  int rc = sqlite3_step(statement);
+  while (rc == SQLITE_ROW) {
+    AccountRow row;
+    const char* user = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+    const char* role_text = reinterpret_cast<const char*>(sqlite3_column_text(statement, 1));
+    const char* created = reinterpret_cast<const char*>(sqlite3_column_text(statement, 3));
+    const char* hash = reinterpret_cast<const char*>(sqlite3_column_text(statement, 4));
+    const char* clear = reinterpret_cast<const char*>(sqlite3_column_text(statement, 5));
+    row.user = user ? user : "";
+    row.role = role_text ? role_text : "";
+    row.enabled = sqlite3_column_int(statement, 2) != 0;
+    row.created_at = created ? created : "";
+    if (hash && is_hash(hash)) row.password = "md5";
+    else if (clear && *clear) row.password = "clear";
+    else row.password = "none";
+    out->push_back(row);
+    rc = sqlite3_step(statement);
+  }
+  sqlite3_finalize(statement);
+  if (rc != SQLITE_DONE) {
+    if (error) *error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
+
+/// The role and the state of an account. False when there is no such
+/// account.
+inline bool account_info(sqlite3* db, const std::string& user, std::string* role, bool* enabled) {
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db, "SELECT role, enabled FROM mqtt_accounts WHERE user = ?", -1,
+                         &statement, nullptr) != SQLITE_OK) {
+    return false;
+  }
+  sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
+  bool found = false;
+  if (sqlite3_step(statement) == SQLITE_ROW) {
+    const char* text = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+    if (role) *role = text ? text : "";
+    if (enabled) *enabled = sqlite3_column_int(statement, 1) != 0;
+    found = true;
+  }
+  sqlite3_finalize(statement);
+  return found;
+}
+
+/// Remove an account. The device registrations that used it stay (they
+/// carry the zone); they simply cannot log in any more.
+inline bool remove_account(sqlite3* db, const std::string& user, std::string* error) {
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db, "DELETE FROM mqtt_accounts WHERE user = ?", -1, &statement,
+                         nullptr) != SQLITE_OK) {
+    if (error) *error = "cannot prepare the delete";
+    return false;
+  }
+  sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
+  const int rc = sqlite3_step(statement);
+  sqlite3_finalize(statement);
+  if (rc != SQLITE_DONE) {
+    if (error) *error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
+
+/// How many operator accounts other than this one are switched on.
+inline int count_other_operators(sqlite3* db, const std::string& user) {
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db,
+                         "SELECT COUNT(*) FROM mqtt_accounts WHERE role = 'operator' "
+                         "AND enabled <> 0 AND user <> ?",
+                         -1, &statement, nullptr) != SQLITE_OK) {
+    return 0;
+  }
+  sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
+  int count = 0;
+  if (sqlite3_step(statement) == SQLITE_ROW) count = sqlite3_column_int(statement, 0);
+  sqlite3_finalize(statement);
+  return count;
+}
+
+/// How many device registrations used this account to log in. 0 when the
+/// MQTT side never ran here (the table is not in the book).
+inline int count_devices_of_account(sqlite3* db, const std::string& user) {
+  if (!table_exists(db, "mqtt_devices") || !column_exists(db, "mqtt_devices", "account")) return 0;
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM mqtt_devices WHERE account = ?", -1, &statement,
+                         nullptr) != SQLITE_OK) {
+    return 0;
+  }
+  sqlite3_bind_text(statement, 1, user.c_str(), -1, SQLITE_TRANSIENT);
+  int count = 0;
+  if (sqlite3_step(statement) == SQLITE_ROW) count = sqlite3_column_int(statement, 0);
+  sqlite3_finalize(statement);
+  return count;
+}
+
+/// How many devices are in the zone of this operator account. A device that
+/// named no operator is in the default zone.
+inline int count_devices_in_zone(sqlite3* db, const std::string& zone) {
+  if (!table_exists(db, "mqtt_devices") || !column_exists(db, "mqtt_devices", "oper_name")) {
+    return 0;
+  }
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db,
+                         "SELECT COUNT(*) FROM mqtt_devices WHERE COALESCE(oper_name, '') = ?1 "
+                         "OR (COALESCE(oper_name, '') = '' AND ?1 = ?2)",
+                         -1, &statement, nullptr) != SQLITE_OK) {
+    return 0;
+  }
+  sqlite3_bind_text(statement, 1, zone.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_text(statement, 2, kDefaultZone, -1, SQLITE_STATIC);
+  int count = 0;
+  if (sqlite3_step(statement) == SQLITE_ROW) count = sqlite3_column_int(statement, 0);
+  sqlite3_finalize(statement);
+  return count;
+}
+
 }  // namespace mqtt_accounts
 }  // namespace tea_tunnel

@@ -4466,13 +4466,30 @@ exclude_session_ids`）。顺带把「子任务不能套娃」也钉住。
 ⚠️ `echo "pw" | md5sum` **多带一个换行**，算出来的哈希对不上 ⇒ 手工算要用
 `printf '%s' "pw" | md5sum`（macOS 是 `md5 -q`）。
 
-**谁改口令**：只有 broker 自己的两个子命令，它们跟认证用**同一份** md5 实现，
+**账号只由 broker 自己的四个子命令管**，它们跟认证用**同一份** md5 实现，
 不会出现「自己算的哈希和 broker 认的不一样」：
 
 ```bash
-a2_broker add_user <user> <pass> [device|operator] [--turn-db <file>]   # 建号
-a2_broker ch_pass  <user> <pass>                    [--turn-db <file>]   # 改口令
+a2_broker add_user   <user> <pass> [device|operator] [--turn-db <file>]  # 新建
+a2_broker ch_pass    <user> <pass>                    [--turn-db <file>]  # 修改（key=user，只改口令）
+a2_broker rm_user    <user> [--force]                 [--turn-db <file>]  # 删除
+a2_broker list_users [--role device|operator]         [--turn-db <file>]  # 列出（默认全部）
 ```
+
+四条规格（2026-12-11）：①新建 = user + pass + role；②删除 = user；③修改按 **key=user**
+定位，**只能改 pass、不能改 role**（`ch_pass` 见到 role 参数直接拒绝，`add_user` 见到同名
+账号直接拒绝 —— 换角色 = `rm_user` + `add_user`，因为 role 决定这个账号能碰哪些 topic /
+zone）；④列出可选 `--role`，默认全列，**从不打印口令或哈希**，只说口令存在哪
+（`md5` / `clear` / `none`）。
+
+`rm_user` 的两道闸（都是「宁可拒绝，也不悄悄改掉别的东西」）：删的若是 operator 且它是
+**最后一个** operator，或它的 zone 里**还有设备**（`mqtt_devices.oper_name`，`oper_name`
+为空的行也算在默认 zone `zonekey` 里），就拒绝并把后果写出来，`--force` 才删。删完账号
+登不进去，但**已经连着的会话不断**（认证只在 CONNECT 时查库）；设备登记留在
+`mqtt_devices`（带着 zone），只是再也没法用这个账号登录。默认 zone 名 `zonekey` 的常量
+从 `src/mqtt_server.cpp` 的匿名 namespace 挪到 `src/mqtt_accounts.h`（`kDefaultZone`），
+broker 与账号工具共用一份（`rm_user` 靠它判断「默认 zone 的 operator 走了，那些设备就没人
+能管了」）。
 
 子命令必须在 **argv[1]** 判定（`parse_options` 循环把任何非 `--xxx` 的参数当
 「unknown option」）。`--turn-db` **复用**已有的那个 flag（`a2_broker.db` 是同一个账号簿
@@ -4492,6 +4509,11 @@ a2_broker ch_pass  <user> <pass>                    [--turn-db <file>]   # 改�
   否则 user_version 还是 1，旧 broker 照样读出空口令可登录。
 - **空口令永远不匹配**（认证路径直接拒），并且账号簿里 `pass` 为空的行迁移时**跳过**
   （不给它算一个 `md5("")`）。
+- **`rm_user` / `list_users` 刻意不要 user_version 这道闸**：删一行**不会**制造「空口令」
+  洞（不在簿里的账号谁也登不进，新旧 broker 都一样），列账号只读 ⇒ 任何账号簿都能用；
+  但两条命令**都不建库**（路径不存在直接报错，不会像 `sqlite3` 那样顺手建个空文件 ——
+  现场就有过 0 字节的 `~/.tea_agent/tunnel/a2_broker.db` 红鲱鱼）。`list_users` 用
+  `SQLITE_OPEN_READONLY` 打开，`rm_user` 用 READWRITE 但不带 CREATE。
 
 **启动时的迁移**（幂等、单事务、并发安全）：哈希优先于明文 —— 一行既有 `hash_pass`
 又有明文 `pass` 时**哈希赢**，明文被丢掉并在日志里**点名那个 user**（让人知道

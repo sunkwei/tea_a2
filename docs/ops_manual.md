@@ -1471,7 +1471,7 @@ sysctl net.core.rmem_default net.core.wmem_default
 | --- | --- | --- |
 | `turn_accounts(user, pass)` | TURN 中继账号（**启动时加载**） | 人手工加 |
 | `turn_usage` / `turn_usage_daily` | 中继用量 | broker |
-| `mqtt_accounts(user, hash_pass, role, enabled, ...)` | MQTT 登录账号（**每次 CONNECT 查库**）；`hash_pass` 是口令的 md5 | `a2_broker add_user` / `ch_pass` |
+| `mqtt_accounts(user, hash_pass, role, enabled, ...)` | MQTT 登录账号（**每次 CONNECT 查库**）；`hash_pass` 是口令的 md5 | `a2_broker add_user` / `ch_pass` / `rm_user` / `list_users` |
 | `mqtt_devices(client_id, account, ip, mac, version, port, oper_name, online, first_seen, last_seen)` | 设备实例、在线状态与所属 zone | broker |
 
 #### 5.4.1 建 MQTT 账号
@@ -1494,6 +1494,22 @@ cd ~/.tea_agent/tunnel
 
 - **改库即生效**，不用重启 broker（MQTT 每次 CONNECT 查库）；
 - 禁用账号：`UPDATE mqtt_accounts SET enabled=0 WHERE user='ops';`
+- **删账号用 `rm_user`（不要手写 SQL）**：
+  ```bash
+  ./a2_broker rm_user plant-device            # 设备账号：直接删
+  ./a2_broker rm_user ops --force             # operator：最后一个 / zone 里还有设备时要 --force
+  ```
+  账号立刻登不进去；**已经连着的会话不断**，要等它自己断。`mqtt_devices` 里的设备
+  登记**留着**（它带着 zone），只是再也没法用这个账号登录。
+- **列账号用 `list_users`**：
+  ```bash
+  ./a2_broker list_users                      # 全部
+  ./a2_broker list_users --role operator      # 只看 operator
+  ```
+  列出 user / role / 状态 / 口令**存在哪**（`md5` / `clear` / `none`，**从不打印口令
+  或哈希**）/ 建号时间。它只读，任何账号簿都能读，也不会像 `sqlite3` 那样顺手建空库。
+- **角色建号时定死，不能改**：`ch_pass` 见到 role 参数直接拒绝，`add_user` 见到同名
+  账号直接拒绝。要换角色 = `rm_user` + `add_user`。
 - **改口令用 `ch_pass`（不要手写 SQL）**：
   ```bash
   ./a2_broker ch_pass ops '新口令'
@@ -1891,7 +1907,7 @@ STUN/TURN 地址会跟着 broker 走；`pin` 不用改（证书没换）。
 | 隧道能建但没数据 | 中继 UDP 端口没放行 | 放行 3478 和 49160-50175/udp |
 | `bad token` | session 码旧了 | 让设备重新起/重新 wake |
 | MQTT 客户端 `closed by the broker` | 账号能登录，但订阅被 ACL 拒 | 注册名必须和 topic 中的名字完全一致 |
-| MQTT 认证失败 | 账号/口令错 / `enabled=0` | 查 `mqtt_accounts`；改库即生效；口令用 `a2_broker ch_pass` 改 |
+| MQTT 认证失败 | 账号/口令错 / `enabled=0` | 用 `a2_broker list_users` 查账号；改库即生效；口令用 `a2_broker ch_pass` 改 |
 | `--mqtt needs TLS` | 同时给了 `--mqtt --no-tls` | 去掉 `--no-tls` |
 | 设备列表 online 一直是 1 | 半断链路，keepalive 还没到 | 等 `--peer-idle-timeout`/keepalive；查设备网络 |
 

@@ -103,8 +103,10 @@ bool allowed_publish(const Account& account, const std::string& topic,
 }
 
 /// The zone a device belongs to when it names no operator account (or names
-/// one that does not exist): the account every deployment has.
-const char* const kDefaultZone = "zonekey";
+/// one that does not exist): the account every deployment has. The account
+/// tools name it from the same place (mqtt_accounts.h) when they explain
+/// what a zone loses.
+using tea_tunnel::mqtt_accounts::kDefaultZone;
 
 /// The device name inside the topics we know: "mt_register/<name>" and
 /// "mt_control/<name>/resp" (also "/cmd"). Empty when the topic names none.
