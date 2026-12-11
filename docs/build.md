@@ -253,7 +253,7 @@ readelf -d build-arm64/bin/tea_agent | head -1
 aarch64 产物在宿主上跑不了，装了 qemu-user 可以先冒烟一次，再拿到真机上验证：
 
 ```bash
-qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 1.12.5
+qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 1.12.6
 ```
 
 ### 常见错误的对照表
