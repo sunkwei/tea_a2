@@ -548,6 +548,10 @@ struct MqttSettings {
   /// The operator account that may command this device. The broker falls back
   /// to "zonekey" when the name is not an operator account in its database.
   std::string oper_name = "zonekey";
+  /// A description of this device for people (any text, Chinese included).
+  /// It is only shown in the operator's `mqtt_cli list`: nothing is matched
+  /// by it, and it never becomes part of a topic or of a client id.
+  std::string show_name;
   /// The tunnel broker the sidecar talks to. Empty means "the MQTT endpoint
   /// above": on the default deployment one a2_broker is both. Set it
   /// explicitly when the MQTT broker is somebody else's (e.g. an EMQX).

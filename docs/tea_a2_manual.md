@@ -85,6 +85,7 @@ HTTP 引擎、可用工具、工作区列表。地址那行就是要打开的。
 | `--mqtt_pass <pass>` | 口令（会出现在 `ps` 与 unit 文件里，unit 记得 `chmod 600`） | — |
 | `--mqtt_name <name>` | 名字；注册名是 `<name>@<IPv4>-<MAC>`（MAC 取默认路由网卡） | — |
 | `--mqtt_oper_name <name>` | 哪个 operator 账号能管这台设备（broker 那边没有这个名字就落回 `zonekey`） | `zonekey` |
+| `--mqtt_show_name <desc>` | **给人看的设备描述**（任意文字，可以写中文；最多 96 字节、不能有控制字符）。只出现在运维 `mqtt_cli list` 最后的 SHOW 列，不进注册名、不进 topic、**不参与任何匹配** | — |
 | `--tunnel-broker <host:port>` | 侧载连的隧道 broker（**默认跟随 `--mqtt`**；MQTT 用别的 broker 时才需要给） | 同 `--mqtt` |
 | `--mqtt_idle_timeout <秒>` | 被召唤出来的隧道**多久没有数据就自己结束**（0 = 永不） | 1800 |
 | `--tunnel-target` | —（**没有这个参数**：目标由 `tunnel.start` 的 `args.target` 给，见下） | — |

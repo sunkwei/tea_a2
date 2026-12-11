@@ -9049,6 +9049,9 @@ bool ApiServer::start(const ServerOptions& options, std::string* err) {
       // The operator account that may command this device. The broker falls
       // back to "zonekey" when it is not an operator account there.
       j["oper_name"] = settings.oper_name;
+      // The description is only there when the operator gave one: a device
+      // that does not set it registers exactly as it did before.
+      if (!settings.show_name.empty()) j["show_name"] = settings.show_name;
       j["actions"] = {"tunnel.start", "tunnel.stop", "status"};
       j["online"] = online;
       j["ts"] = static_cast<long long>(std::time(nullptr));

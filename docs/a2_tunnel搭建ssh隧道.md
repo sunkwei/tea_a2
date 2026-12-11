@@ -58,8 +58,8 @@ python mqtt_cli.py --broker bjzk.zonekey.com.cn:58382 --user zonekey --pass ddkk
 输出里每一行是一台在线设备：
 
 ```
-DEVICE                                         VERSION  IP              MAC           PORT  SEEN
-ai_server_aligpu@172.18.229.158-00163e2372b4   1.11.1   172.18.229.158  00163e2372b4  9187  39s
+DEVICE                                         VERSION  IP              MAC           PORT  SEEN   SHOW
+ai_server_aligpu@172.18.229.158-00163e2372b4   1.11.1   172.18.229.158  00163e2372b4  9187  39s    GPU 服务器
 ```
 
 **设备名就是第一列**（`名字@内网IP-网卡MAC`），下一步要用它。

@@ -428,8 +428,8 @@ export TEA_MQTT_USER=ops
 export TEA_MQTT_PASS='<运维口令>'
 
 python3 sched/mqtt_cli.py --broker 203.0.113.10:8382 list
-# DEVICE                                  VERSION  IP            MAC           PORT  SEEN
-# plant-a-01@192.168.1.50-3c7c3f0a1b2c    1.8.2    192.168.1.50  3c7c3f0a1b2c  8383  6s
+# DEVICE                                         VERSION  IP              MAC           PORT  SEEN   SHOW
+# plant-a-01@192.168.1.50-3c7c3f0a1b2c           1.8.2    192.168.1.50    3c7c3f0a1b2c  8383  6s     一号车间
 
 python3 sched/mqtt_cli.py --broker 203.0.113.10:8382 wake \
   plant-a-01@192.168.1.50-3c7c3f0a1b2c --wait-timeout 1800
@@ -1521,6 +1521,10 @@ cd ~/.tea_agent/tunnel
 - 手工算 md5（要自己写库时）：`printf '%s' '新口令' | md5sum`
   ⚠️ **别用 `echo`** —— 它多带一个换行，算出来的哈希对不上。
 - 设备掉线/重启 broker 不会丢 `mqtt_devices` 记录（表落盘）；
+- **给人看的描述**：设备用 `--mqtt_show_name '车间一号机'` 报一段任意文字（中文可以，最多 96
+  字节、不能有控制字符）。broker 存在 `mqtt_devices.show_name`，`mqtt_cli list` 打在最后的 SHOW
+  列；它**不参与任何匹配**（注册名、topic、ACL、zone 都与它无关）。设备不设它时 broker 存空、
+  SHOW 列留空，行为与以前一致。
 - **zone（设备组）**：设备用 `--mqtt_oper_name` 报一个 operator 账号的名字（默认
   `zonekey`），broker 只认自己库里 role=operator 的账号，没有就落回 `zonekey`。
   **只有这个 operator 账号能 list / wake / stop / status 这台设备**；运维 CLI 要用这个
@@ -1690,8 +1694,8 @@ python3 sched/mqtt_cli.py status <注册名> [--session <码>] [--timeout 30]
 `list` 输出：
 
 ```
-DEVICE                                         VERSION  IP              MAC           PORT  SEEN
-lab-1@172.16.1.219-000000000100                1.8.2    172.16.1.219    000000000100  18383 10s
+DEVICE                                         VERSION  IP              MAC           PORT  SEEN   SHOW
+lab-1@172.16.1.219-000000000100                1.8.2    172.16.1.219    000000000100  18383 10s    实验室一号机
 ```
 
 `wake` 输出：

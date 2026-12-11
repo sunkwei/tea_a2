@@ -104,6 +104,7 @@
 > [思考强度这条链：`auto` 到底算什么（2026-12-07）](#思考强度这条链auto-到底算什么2026-12-07))
 > [角色：钉死思考档位与只有两个工具的内置角色（2026-12-08）](#角色钉死思考档位与只有两个工具的内置角色2026-12-08) ·
 > [MQTT 账号口令只存 md5（hash_pass）](#mqtt-账号口令只存-md5hash_pass2026-12-10)
+> [MQTT 设备描述 show_name](#mqtt-设备描述-show_name2026-12-11)
 
 ---
 
@@ -4581,3 +4582,33 @@ device，不是 session 码）。
 `repeat_notice` 参数）、`web/app.js`（`repeat_warning` → 一条 notice）。
 文档：`docs/api.md`（事件表）、`docs/config.md`、`docs/tools.md`、`docs/testing.md`。
 测试：`tests/smoke_repeat_guard.py`（34 项）。
+
+## MQTT 设备描述 show_name（2026-12-11）
+
+注册名 `<name>@<ipv4>-<mac>` 只能是 `A-Z a-z 0-9 . _ -`（`src/main.cpp` 启动时校验），因为它是 MQTT
+client_id、也是 topic（`mt_register/<注册名>`、`mt_control/<注册名>/cmd|resp`），ACL 与 zone 都按它
+精确匹配。**给人看的描述另开一个字段**：`--mqtt_show_name <desc>`，任意文字（中文可以，最多 96 字节、
+不能有控制字符，过 `sanitize_utf8()`），**只显示、不匹配**。
+
+三处各做了什么：
+
+- **tea_agent**：`MqttSettings::show_name`（`src/config.h`）+ `--mqtt_show_name` / `--mqtt-show-name`
+  （`src/main.cpp`）；注册 JSON 里**非空才加** `show_name`（`src/server.cpp`）⇒ 不给这个参数时注册载荷
+  与以前一字不差。
+- **a2_broker**：`mqtt_devices` 多一列 `show_name TEXT`（建表即有；已存在的表启动时 `ALTER TABLE`
+  自愈，失败只告警不致命）；`update_device_info` 读 `show_name` 存进去（列不存在时退回旧 SQL，
+  设备信息照旧存）；**broker 自己发的那条离线 retained 也带上它**（`stored_show_name()` 从库里读）
+  —— 那条记录会顶掉设备那条注册，不带就丢了描述。
+- **mqtt_cli**：`collect_devices` 按注册名**合并**（一条不带描述的记录不会抹掉已见到的描述），
+  `list` 在**最后一列**打印 `SHOW`（放最后是为了前面几列的位置不变，按列位读的老脚本照常工作），
+  `--json` 原样带出。
+
+**老版本兼容**（都实测过）：新设备 + 老 broker ⇒ 注册载荷原样转发（`with_broker_addr` 只改
+`mt_control/*`），新 CLI 照样看得到；老设备 + 新 broker ⇒ 列存空、SHOW 列留空；老 CLI + 新设备 ⇒
+只取认识的键，无变化。唯一会丢描述的是**老 broker 的离线记录**（它只会发 `name/online/ts`），
+所以 CLI 侧那次合并是兜底。
+
+测试：`tests/smoke_mqtt_show_name.py`（新构建 15/15；旧二进制 10/15，红在 broker 存列、离线记录
+保留描述、agent 带描述注册、控制字符被拒）。既有回归：`smoke_mqtt_hash_pass` 45/45、
+`smoke_mqtt_account_admin` 42/42、`smoke_mqtt_zone` 14/14、`smoke_mqtt_cli_subscribe` 6/6、
+`smoke_mqtt_multi` 28 项 0 失败。

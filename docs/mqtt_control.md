@@ -45,6 +45,7 @@ a2 --mqtt 103.232.92.54:8382 \
 | `--mqtt_name` | 只能是 `A-Z a-z 0-9 . _ -`；注册名 = `<name>@<本机网卡 IPv4>-<网卡 MAC>` |
 | `--tunnel-broker` | 隧道 broker；**默认跟随 `--mqtt`**（默认部署里 a2_broker 一个进程既是 MQTT 又是隧道中枢、同一个端口）。MQTT 用客户的 EMQX 时才需要单独给 |
 | `--mqtt_oper_name` | 哪个 operator 账号能管这台设备（默认 `zonekey`）。broker 只认**它自己库里存在的 operator 账号**，没有这个名字就自动落回 `zonekey` |
+| `--mqtt_show_name` | **给人看的描述**（任意文字，中文也行；最多 96 字节、不能有控制字符）。broker 存在 `mqtt_devices.show_name`，`mqtt_cli list` 打在最后的 SHOW 列。**不进注册名、不进 topic、不参与 ACL / zone 匹配**；不给这个参数时注册载荷与以前一字不差 |
 | `--mqtt_idle_timeout <秒>` | 被召唤出来的隧道**多久没有数据就自己结束**（默认 1800 = 30 分钟；0 = 永不） |
 
 ### 注册名里的 MAC
@@ -279,7 +280,7 @@ broker 上的房间、TURN 分配和中继端口一起放掉。窗口是滑动�
 export TEA_MQTT_USER=zonekey          # 账号不内置，必须显式给
 export TEA_MQTT_PASS='<secret>'       # 放环境变量，不进 ps 历史
 
-python3 sched/mqtt_cli.py list                  # 在线设备（完整注册名）
+python3 sched/mqtt_cli.py list                  # 在线设备（完整注册名 + SHOW 列的描述）
 python3 sched/mqtt_cli.py list --all --json     # 含离线 + 机器可读
 python3 sched/mqtt_cli.py wake <device_name>    # 召唤一条隧道，等 session
 python3 sched/mqtt_cli.py wake <device_name> --reuse   # 要一条已经在跑的

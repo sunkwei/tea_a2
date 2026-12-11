@@ -8,6 +8,10 @@
     python3 sched/mqtt_cli.py stop <device_name> --session <code>
     python3 sched/mqtt_cli.py status <device_name> [--session <code>]
 
+A device may carry a description for people (--mqtt_show_name: any text,
+Chinese included). `list` prints it in the SHOW column and leaves that column
+empty for a device that has none.
+
 A device may run several tunnels at the same time (four), so the session
 code is the handle of a tunnel: `wake` makes a new one every time, `stop`
 needs the session of the tunnel it should end, and `status` lists them all
@@ -334,6 +338,11 @@ def collect_devices(client, window=2.0):
         except ValueError:
             continue
         data["name"] = data.get("name") or name
+        previous = devices.get(data["name"])
+        if previous and not data.get("show_name") and previous.get("show_name"):
+            # A record that carries no description (the broker's own offline
+            # one, or an old device) must not erase the one we already saw.
+            data["show_name"] = previous["show_name"]
         devices[data["name"]] = data
     return devices
 
@@ -356,16 +365,19 @@ def cmd_list(args):
     if not shown:
         print("no device is online" if not args.all else "no registration at all")
         return 0
-    print("%-46s %-8s %-15s %-13s %-5s %s" %
-          ("DEVICE", "VERSION", "IP", "MAC", "PORT", "SEEN"))
+    # The description goes last: the columns in front of it keep their place,
+    # so a script that reads them by position keeps working.
+    print("%-46s %-8s %-15s %-13s %-5s %-6s %s" %
+          ("DEVICE", "VERSION", "IP", "MAC", "PORT", "SEEN", "SHOW"))
     for device in shown:
-        print("%-46s %-8s %-15s %-13s %-5s %s%s" % (
+        print("%-46s %-8s %-15s %-13s %-5s %-6s %s%s" % (
             device.get("name", "?"),
             device.get("version", "?"),
             device.get("ip", "?"),
             device.get("mac", "?"),
             device.get("port", "?"),
             relative_age(device.get("ts", 0)),
+            device.get("show_name", ""),
             "" if device.get("online") else "  (offline)",
         ))
     if len(online) != len(devices) and not args.all:

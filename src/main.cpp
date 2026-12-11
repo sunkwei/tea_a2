@@ -285,6 +285,10 @@ void print_usage() {
                   "                             device (default zonekey; the broker falls\n"
                   "                             back to it when the name is not an operator\n"
                   "                             account there)\n"
+                  "  --mqtt_show_name <desc>    a description of this device for people (any\n"
+                  "                             text, Chinese included); it is only shown in\n"
+                  "                             the operator's `mqtt_cli list`, nothing is\n"
+                  "                             matched by it\n"
                   "  --tunnel-broker <host:port> where the sidecar connects (default: the\n"
                   "                             MQTT endpoint above; may differ from it)\n"
                   "  --mqtt_idle_timeout <s>    how long a woken tunnel may carry no\n"
@@ -709,6 +713,10 @@ int tea_agent_main(int argc, char** argv) {
     mqtt.oper_name = args.get("mqtt_oper_name");
     if (mqtt.oper_name.empty()) mqtt.oper_name = args.get("mqtt-oper-name");
     if (mqtt.oper_name.empty()) mqtt.oper_name = "zonekey";
+    // A description for people, not a name: nothing is matched by it, so it
+    // may be any text (Chinese included).
+    mqtt.show_name = args.get("mqtt_show_name");
+    if (mqtt.show_name.empty()) mqtt.show_name = args.get("mqtt-show-name");
     // How long a woken tunnel may stay idle before the sidecar gives it up.
     {
       const std::string idle = args.get("mqtt_idle_timeout");
@@ -766,6 +774,24 @@ int tea_agent_main(int argc, char** argv) {
                           (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
         if (!good) {
           console_write_line("error: --mqtt_oper_name may only use A-Z a-z 0-9 . _ -");
+          ok = false;
+        }
+      }
+      // The description is free text (Chinese included): it only has to be
+      // printable, valid UTF-8 and short enough to be a label. It is stored
+      // and shown, never matched.
+      if (ok && !mqtt.show_name.empty()) {
+        const std::size_t kMaxShowNameBytes = 96;
+        mqtt.show_name = sanitize_utf8(mqtt.show_name);
+        bool good = mqtt.show_name.size() <= kMaxShowNameBytes;
+        for (std::size_t i = 0; good && i < mqtt.show_name.size(); ++i) {
+          const unsigned char c = static_cast<unsigned char>(mqtt.show_name[i]);
+          if (c < 0x20 || c == 0x7f) good = false;
+        }
+        if (!good) {
+          console_write_line("error: --mqtt_show_name must be at most " +
+                             std::to_string(kMaxShowNameBytes) +
+                             " bytes and may not use control characters");
           ok = false;
         }
       }

@@ -231,6 +231,9 @@ struct Server::Impl {
   /// Fill in ip/mac/version/port/zone from the retained registration message.
   void update_device_info(const std::string& client_id, const std::string& account,
                           const std::string& payload);
+  /// The description this device last registered with ("" when it has none,
+  /// or the column is not in the book).
+  std::string stored_show_name(const std::string& client_id);
   /// The operator account a device asks for, resolved: the name must be an
   /// operator account in mqtt_accounts, anything else falls back to zonekey.
   std::string resolve_oper_name(const std::string& requested);
@@ -273,6 +276,7 @@ bool Server::Impl::open_database(const std::string& path, std::string* err) {
       " account TEXT NOT NULL,"
       " ip TEXT, mac TEXT, version TEXT, port INTEGER,"
       " oper_name TEXT,"
+      " show_name TEXT,"
       " online INTEGER NOT NULL DEFAULT 0,"
       " first_seen TEXT, last_seen TEXT, note TEXT);"
       "CREATE INDEX IF NOT EXISTS idx_mqtt_devices_account ON mqtt_devices(account);";
@@ -309,6 +313,19 @@ bool Server::Impl::open_database(const std::string& path, std::string* err) {
       }
       if (why) sqlite3_free(why);
     }
+  }
+  // The description column came later too: a table that exists already gets
+  // it now. A failure is not fatal (the broker still runs, the description
+  // is simply not stored) - but say it out loud.
+  if (!tea_tunnel::mqtt_accounts::column_exists(db, "mqtt_devices", "show_name")) {
+    char* why = nullptr;
+    if (sqlite3_exec(db, "ALTER TABLE mqtt_devices ADD COLUMN show_name TEXT", nullptr, nullptr,
+                     &why) != SQLITE_OK) {
+      std::printf("broker: cannot add the show_name column to mqtt_devices: %s\n",
+                  why ? why : "unknown");
+      std::fflush(stdout);
+    }
+    if (why) sqlite3_free(why);
   }
   // The hash column came later: a book that exists already gets it now.
   // A book that cannot be written (read-only) does not, and then the
@@ -526,6 +543,24 @@ bool Server::Impl::zone_allows(const Account& account, const std::string& topic)
   return zone_of(device) == account.user;
 }
 
+std::string Server::Impl::stored_show_name(const std::string& client_id) {
+  std::lock_guard<std::mutex> lock(db_mutex);
+  if (!tea_tunnel::mqtt_accounts::column_exists(db, "mqtt_devices", "show_name")) return "";
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v2(db, "SELECT COALESCE(show_name, '') FROM mqtt_devices WHERE client_id = ?",
+                         -1, &statement, nullptr) != SQLITE_OK) {
+    return "";
+  }
+  sqlite3_bind_text(statement, 1, client_id.c_str(), -1, SQLITE_TRANSIENT);
+  std::string out;
+  if (sqlite3_step(statement) == SQLITE_ROW) {
+    const char* text = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+    if (text) out = text;
+  }
+  sqlite3_finalize(statement);
+  return out;
+}
+
 void Server::Impl::update_device_info(const std::string& client_id, const std::string& account,
                                       const std::string& payload) {
   nlohmann::json data;
@@ -541,15 +576,27 @@ void Server::Impl::update_device_info(const std::string& client_id, const std::s
   const std::string mac = data.value("mac", std::string());
   const std::string version = data.value("version", std::string());
   const int port = data.value("port", 0);
+  // The description a person reads. It is stored, never matched.
+  const std::string show_name = data.value("show_name", std::string());
   const std::string now = iso_now();
   {
     std::lock_guard<std::mutex> lock(db_mutex);
+    // The description column is optional (a table that could not be altered
+    // does not have it): then the row is stored without it.
+    const bool has_desc = tea_tunnel::mqtt_accounts::column_exists(db, "mqtt_devices", "show_name");
     const char* sql =
-        "INSERT INTO mqtt_devices(client_id, account, ip, mac, version, port, oper_name, "
-        "first_seen, last_seen) VALUES(?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(client_id) DO UPDATE SET account=excluded.account, ip=excluded.ip, "
-        "mac=excluded.mac, version=excluded.version, port=excluded.port, "
-        "oper_name=excluded.oper_name, last_seen=excluded.last_seen";
+        has_desc
+            ? "INSERT INTO mqtt_devices(client_id, account, ip, mac, version, port, oper_name, "
+              "show_name, first_seen, last_seen) VALUES(?,?,?,?,?,?,?,?,?,?) "
+              "ON CONFLICT(client_id) DO UPDATE SET account=excluded.account, ip=excluded.ip, "
+              "mac=excluded.mac, version=excluded.version, port=excluded.port, "
+              "oper_name=excluded.oper_name, show_name=excluded.show_name, "
+              "last_seen=excluded.last_seen"
+            : "INSERT INTO mqtt_devices(client_id, account, ip, mac, version, port, oper_name, "
+              "first_seen, last_seen) VALUES(?,?,?,?,?,?,?,?,?) "
+              "ON CONFLICT(client_id) DO UPDATE SET account=excluded.account, ip=excluded.ip, "
+              "mac=excluded.mac, version=excluded.version, port=excluded.port, "
+              "oper_name=excluded.oper_name, last_seen=excluded.last_seen";
     sqlite3_stmt* statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) return;
     sqlite3_bind_text(statement, 1, client_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -559,8 +606,10 @@ void Server::Impl::update_device_info(const std::string& client_id, const std::s
     sqlite3_bind_text(statement, 5, version.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(statement, 6, port);
     sqlite3_bind_text(statement, 7, zone.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 8, now.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+    int index = 8;
+    if (has_desc) sqlite3_bind_text(statement, index++, show_name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, index++, now.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, index++, now.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(statement);
     sqlite3_finalize(statement);
   }
@@ -860,6 +909,10 @@ void Server::Impl::session_loop(std::shared_ptr<Session> session, std::string bu
     offline["name"] = session->client_id;
     offline["online"] = false;
     offline["ts"] = static_cast<long long>(std::time(nullptr));
+    // This record replaces the retained registration: keep the description,
+    // so an operator who lists a device that went away still sees what it is.
+    const std::string show_name = stored_show_name(session->client_id);
+    if (!show_name.empty()) offline["show_name"] = show_name;
     broadcast("mt_register/" + session->client_id, offline.dump(), true);
   }
 }
