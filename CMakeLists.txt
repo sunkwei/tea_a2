@@ -464,6 +464,13 @@ set(TEA_SOURCES
   src/model_discovery.cpp
   src/provider_yaml.cpp
   src/server.cpp
+  src/server_routes_meta.cpp
+  src/server_routes_config.cpp
+  src/server_routes_workspace.cpp
+  src/server_routes_session.cpp
+  src/server_routes_memory.cpp
+  src/server_routes_chat.cpp
+  src/server_routes_shell.cpp
   src/errors.cpp
   src/idempotency.cpp
   src/sha256.cpp
