@@ -86,6 +86,9 @@ using json = nlohmann::json;
 #include "tunnel_tls.h"
 #include "tunnel_turn_db.h"
 
+using tea_tunnel::read_token_file;
+using tea_tunnel::token_file_path;
+
 namespace {
 
 // ---- the built-in TURN credentials -----------------------------------------
@@ -96,13 +99,6 @@ namespace {
 // override them.
 constexpr const char* kDefaultTurnUser = "1hblsqt.";
 constexpr const char* kDefaultTurnPass = "2ghlmcl,";
-
-/// Where the room token lives when it is not given on the command line.
-/// The room token is a real secret: it is the key to the room, so it is NOT
-/// built in like the TURN credentials.
-std::string token_file_path() {
-  return tea_tunnel::tunnel_dir() + "/token";
-}
 
 /// The file that says where the broker is.
 ///
@@ -180,23 +176,6 @@ std::string generate_token() {
   out.reserve(32);
   for (int i = 0; i < 32; ++i) out.push_back(hex[rd() & 0xF]);
   return out;
-}
-
-/// Read the room token from the conventional file (first line, trimmed).
-bool read_token_file(std::string* out) {
-  std::FILE* f = std::fopen(token_file_path().c_str(), "rb");
-  if (!f) return false;
-  char buf[512] = {0};
-  size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
-  std::fclose(f);
-  if (n == 0) return false;
-  std::string s(buf, n);
-  size_t nl = s.find('\n');
-  if (nl != std::string::npos) s = s.substr(0, nl);
-  while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
-  if (s.empty()) return false;
-  *out = s;
-  return true;
 }
 
 /// One log line, with the time: the negotiation between two machines is

@@ -331,18 +331,12 @@ std::vector<std::string> split(const std::string& s, char delim) {
 }
 
 std::vector<std::string> split_lines(const std::string& s) {
-  std::vector<std::string> out;
-  std::string cur;
-  for (char c : s) {
-    if (c == '\n') {
-      if (!cur.empty() && cur.back() == '\r') cur.pop_back();
-      out.push_back(cur);
-      cur.clear();
-    } else {
-      cur.push_back(c);
-    }
+  std::vector<std::string> out = split(s, '\n');
+  // A trailing newline does not start another (empty) line.
+  if (!out.empty() && out.back().empty()) out.pop_back();
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    if (!out[i].empty() && out[i].back() == '\r') out[i].pop_back();
   }
-  if (!cur.empty()) out.push_back(cur);
   return out;
 }
 
@@ -659,8 +653,9 @@ bool image_dimensions(const std::string& bytes, int* width, int* height) {
   return false;
 }
 
-std::string human_size(uint64_t bytes) {
-  static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+namespace {
+/// A size in the given units ("B", "KB", ... or "B", "KiB", ...).
+std::string size_text(uint64_t bytes, const char* const* units) {
   double v = static_cast<double>(bytes);
   int u = 0;
   while (v >= 1024.0 && u < 4) {
@@ -674,6 +669,71 @@ std::string human_size(uint64_t bytes) {
     std::snprintf(buf, sizeof(buf), "%.1f %s", v, units[u]);
   }
   return buf;
+}
+}  // namespace
+
+std::string human_size(uint64_t bytes) {
+  static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+  return size_text(bytes, units);
+}
+
+std::string binary_size(uint64_t bytes) {
+  static const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+  return size_text(bytes, units);
+}
+
+std::string json_error_message(const nlohmann::json& j) {
+  if (!j.is_object()) return std::string();
+  auto err = j.find("error");
+  if (err != j.end() && !err->is_null()) {
+    if (err->is_string()) return sanitize_utf8(err->get<std::string>());
+    if (err->is_object()) {
+      auto m = err->find("message");
+      if (m != err->end() && m->is_string()) return sanitize_utf8(m->get<std::string>());
+      return dump_json(*err);
+    }
+  }
+  const char* keys[] = {"message", "detail", "msg"};
+  for (std::size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+    auto it = j.find(keys[i]);
+    if (it != j.end() && it->is_string()) return sanitize_utf8(it->get<std::string>());
+  }
+  return std::string();
+}
+
+std::string ascii_download_name(const std::string& name) {
+  std::string out;
+  for (std::size_t i = 0; i < name.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+    out += plain ? static_cast<char>(c) : '_';
+  }
+  if (out.empty() || out == "." || out == "..") out = "download";
+  if (out.size() > 96) {
+    // Keep the extension: it decides what the receiving OS does with the file.
+    const std::string ext = path_extension(out);
+    out = out.substr(0, 96 - ext.size()) + ext;
+  }
+  return out;
+}
+
+std::string rfc5987_name(const std::string& name) {
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out;
+  for (std::size_t i = 0; i < name.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+    if (plain) {
+      out += static_cast<char>(c);
+    } else {
+      out += '%';
+      out += kHex[c >> 4];
+      out += kHex[c & 0x0F];
+    }
+  }
+  return out;
 }
 
 std::string normalize_base_url(const std::string& url) {

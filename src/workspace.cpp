@@ -4393,20 +4393,27 @@ bool Workspace::knowledge_read(const std::string& slug, std::string* content,
   return true;
 }
 
+namespace {
+/// Write one markdown page (a topic page or a journal day) into a directory.
+/// Both kinds have the same ceiling and the same atomic write.
+bool write_layer_page(const std::string& dir, const std::string& file_name,
+                      const std::string& content, std::string* err) {
+  if (content.size() > 512u * 1024u) {
+    if (err) *err = "the page is too big (512 KB is the ceiling)";
+    return false;
+  }
+  if (!make_dirs(dir, err)) return false;
+  return write_file_atomic(path_join(dir, file_name), content, err);
+}
+}  // namespace
+
 bool Workspace::knowledge_write(const std::string& slug, const std::string& content,
                                 std::string* err) const {
   if (!layer_slug_ok(slug)) {
     if (err) *err = "bad page name";
     return false;
   }
-  if (content.size() > 512u * 1024u) {
-    if (err) *err = "the page is too big (512 KB is the ceiling)";
-    return false;
-  }
-  if (!make_dirs(knowledge_dir(), err)) return false;
-  const std::string path = path_join(knowledge_dir(), slug + ".md");
-  if (!write_file_atomic(path, content, err)) return false;
-  return true;
+  return write_layer_page(knowledge_dir(), slug + ".md", content, err);
 }
 
 bool Workspace::knowledge_delete(const std::string& slug, std::string* err) const {
@@ -4854,13 +4861,6 @@ bool Workspace::journal_write(const std::string& date, const std::string& conten
     if (err) *err = "a day is YYYY-MM-DD";
     return false;
   }
-  if (content.size() > 512u * 1024u) {
-    if (err) *err = "the page is too big (512 KB is the ceiling)";
-    return false;
-  }
-  if (!make_dirs(journal_dir(), err)) return false;
-  const std::string path = path_join(journal_dir(), date + ".md");
-  if (!write_file_atomic(path, content, err)) return false;
-  return true;
+  return write_layer_page(journal_dir(), date + ".md", content, err);
 }
 }  // namespace tea

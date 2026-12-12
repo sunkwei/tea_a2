@@ -33,27 +33,6 @@ bool url_has_path(const std::string& url) {
   return url.find('/', scheme_end + 3) != std::string::npos;
 }
 
-/// The provider's own words, when it reports a failure. It ends up in an API
-/// answer, so it has to be valid UTF-8.
-std::string extract_error_message(const nlohmann::json& j) {
-  if (!j.is_object()) return std::string();
-  auto err = j.find("error");
-  if (err != j.end() && !err->is_null()) {
-    if (err->is_string()) return sanitize_utf8(err->get<std::string>());
-    if (err->is_object()) {
-      auto m = err->find("message");
-      if (m != err->end() && m->is_string()) return sanitize_utf8(m->get<std::string>());
-      return dump_json(*err);
-    }
-  }
-  const char* keys[] = {"message", "detail", "msg"};
-  for (std::size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-    auto it = j.find(keys[i]);
-    if (it != j.end() && it->is_string()) return sanitize_utf8(it->get<std::string>());
-  }
-  return std::string();
-}
-
 /// Build the multipart/form-data body the OpenAI transcription API expects:
 /// one part holding the audio, one holding the model name.
 std::string build_multipart(const std::string& wav, const std::string& model) {
@@ -147,7 +126,7 @@ AsrResult asr_transcribe(const AsrConfig& cfg, const std::string& wav) {
     std::string message;
     try {
       nlohmann::json j = nlohmann::json::parse(res.body);
-      message = extract_error_message(j);
+      message = json_error_message(j);
     } catch (const std::exception&) {
     }
     if (message.empty()) message = trim(res.body);

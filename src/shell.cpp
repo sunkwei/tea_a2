@@ -143,12 +143,7 @@ bool ShellSession::resize(int cols, int rows, std::string* err) {
 void ShellSession::close() {
   if (closed_.exchange(true)) return;
   terminate_raw();
-  running_.store(false);
-  {
-    std::lock_guard<std::mutex> lock(mu_);
-    ended_ = true;
-  }
-  cv_.notify_all();
+  mark_ended();
 }
 
 bool ShellSession::ended() const {

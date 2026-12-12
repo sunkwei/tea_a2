@@ -47,8 +47,4 @@ std::vector<std::string> local_ipv4_addresses();
 /// call per workspace open; the value is then kept for the process lifetime.
 uint64_t free_space_bytes(const std::string& path);
 
-/// Human readable size, e.g. "63.8 GiB". util.h's human_size uses decimal SI
-/// units; this one uses binary units, which is what OSes report.
-std::string binary_size(uint64_t bytes);
-
 }  // namespace tea

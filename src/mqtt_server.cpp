@@ -107,6 +107,7 @@ bool allowed_publish(const Account& account, const std::string& topic,
 /// tools name it from the same place (mqtt_accounts.h) when they explain
 /// what a zone loses.
 using tea_tunnel::mqtt_accounts::kDefaultZone;
+using tea_tunnel::mqtt_accounts::iso_now;
 
 /// The device name inside the topics we know: "mt_register/<name>" and
 /// "mt_control/<name>/resp" (also "/cmd"). Empty when the topic names none.
@@ -461,21 +462,6 @@ bool Server::Impl::authenticate(const std::string& user, const std::string& pass
   }
   return ok;
 }
-
-namespace {
-std::string iso_now() {
-  const std::time_t now = std::time(nullptr);
-  std::tm parts;
-#ifdef _WIN32
-  gmtime_s(&parts, &now);
-#else
-  gmtime_r(&now, &parts);
-#endif
-  char text[32] = {0};
-  std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &parts);
-  return text;
-}
-}  // namespace
 
 void Server::Impl::touch_device(const std::string& client_id, const std::string& account,
                                 bool online) {

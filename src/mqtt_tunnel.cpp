@@ -176,9 +176,53 @@ struct TunnelController::Impl {
 
   bool spawn(const std::shared_ptr<Entry>& entry, const std::string& broker, int wait_timeout_s);
   void read_output(const std::shared_ptr<Entry>& entry);
+  /// The sidecar printed something: keep the tail of it and look for the
+  /// session code.
+  void on_output(const std::shared_ptr<Entry>& entry, const char* chunk, size_t n);
+  /// The sidecar is gone: record how it ended.
+  void finish(const std::shared_ptr<Entry>& entry, int exit_code);
   /// SIGTERM (or SIGKILL with `force`) to the sidecar and its group.
   void kill_entry(Entry* entry, bool force);
 };
+
+void TunnelController::Impl::on_output(const std::shared_ptr<Entry>& entry, const char* chunk,
+                                       size_t n) {
+  std::lock_guard<std::mutex> lock(mutex);
+  entry->output.append(chunk, n);
+  if (entry->output.size() > 8192) entry->output.erase(0, entry->output.size() - 8192);
+  std::string carrying;
+  if (extract_target(entry->output, &carrying)) entry->resolved = carrying;
+  // "unknown option '--a2'" means the sidecar predates the flag.
+  if (entry->output.find("unknown option") != std::string::npos) entry->too_old = true;
+  if (entry->state == kStarting) {
+    std::string code;
+    if (extract_session(entry->output, &code)) {
+      entry->session = code;
+      entry->state = kReady;
+      cv.notify_all();
+    }
+  }
+}
+
+void TunnelController::Impl::finish(const std::shared_ptr<Entry>& entry, int exit_code) {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (entry->state == kStarting) {
+    entry->state = kFailed;
+    entry->error = "the sidecar exited before printing a session code";
+    last_exit_reason = "failed";
+  } else if (entry->state == kReady || entry->state == kStopping) {
+    entry->state = kStopped;
+    if (entry->stop_requested) {
+      last_exit_reason = "stopped";
+    } else if (exit_code == tea_tunnel::kIdleExitCode) {
+      last_exit_reason = "idle";
+    } else {
+      last_exit_reason = "exited";
+    }
+  }
+  entry->finished_at = std::time(nullptr);
+  cv.notify_all();
+}
 
 #ifndef _WIN32
 bool TunnelController::Impl::spawn(const std::shared_ptr<Entry>& entry, const std::string& broker,
@@ -248,23 +292,7 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
   for (;;) {
     const ssize_t n = ::read(entry->output_fd, chunk, sizeof(chunk));
     if (n <= 0) break;
-    std::lock_guard<std::mutex> lock(mutex);
-    entry->output.append(chunk, static_cast<size_t>(n));
-    if (entry->output.size() > 8192) entry->output.erase(0, entry->output.size() - 8192);
-    {
-      std::string carrying;
-      if (extract_target(entry->output, &carrying)) entry->resolved = carrying;
-      // "unknown option '--a2'" means the sidecar predates the flag.
-      if (entry->output.find("unknown option") != std::string::npos) entry->too_old = true;
-    }
-    if (entry->state == kStarting) {
-      std::string code;
-      if (extract_session(entry->output, &code)) {
-        entry->session = code;
-        entry->state = kReady;
-        cv.notify_all();
-      }
-    }
+    on_output(entry, chunk, static_cast<size_t>(n));
   }
   int exit_code = 0;
   if (entry->child_pid > 0) {
@@ -274,23 +302,7 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
       exit_code = WEXITSTATUS(child_status);
     }
   }
-  std::lock_guard<std::mutex> lock(mutex);
-  if (entry->state == kStarting) {
-    entry->state = kFailed;
-    entry->error = "the sidecar exited before printing a session code";
-    last_exit_reason = "failed";
-  } else if (entry->state == kReady || entry->state == kStopping) {
-    entry->state = kStopped;
-    if (entry->stop_requested) {
-      last_exit_reason = "stopped";
-    } else if (exit_code == tea_tunnel::kIdleExitCode) {
-      last_exit_reason = "idle";
-    } else {
-      last_exit_reason = "exited";
-    }
-  }
-  entry->finished_at = std::time(nullptr);
-  cv.notify_all();
+  finish(entry, exit_code);
 }
 
 void TunnelController::Impl::kill_entry(Entry* entry, bool force) {
@@ -367,23 +379,7 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
   for (;;) {
     DWORD got = 0;
     if (!ReadFile(entry->output_pipe, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
-    std::lock_guard<std::mutex> lock(mutex);
-    entry->output.append(chunk, got);
-    if (entry->output.size() > 8192) entry->output.erase(0, entry->output.size() - 8192);
-    {
-      std::string carrying;
-      if (extract_target(entry->output, &carrying)) entry->resolved = carrying;
-      // "unknown option '--a2'" means the sidecar predates the flag.
-      if (entry->output.find("unknown option") != std::string::npos) entry->too_old = true;
-    }
-    if (entry->state == kStarting) {
-      std::string code;
-      if (extract_session(entry->output, &code)) {
-        entry->session = code;
-        entry->state = kReady;
-        cv.notify_all();
-      }
-    }
+    on_output(entry, chunk, got);
   }
   int exit_code = 0;
   if (entry->process) {
@@ -393,23 +389,7 @@ void TunnelController::Impl::read_output(const std::shared_ptr<Entry>& entry) {
     CloseHandle(entry->process);
     entry->process = nullptr;
   }
-  std::lock_guard<std::mutex> lock(mutex);
-  if (entry->state == kStarting) {
-    entry->state = kFailed;
-    entry->error = "the sidecar exited before printing a session code";
-    last_exit_reason = "failed";
-  } else if (entry->state == kReady || entry->state == kStopping) {
-    entry->state = kStopped;
-    if (entry->stop_requested) {
-      last_exit_reason = "stopped";
-    } else if (exit_code == tea_tunnel::kIdleExitCode) {
-      last_exit_reason = "idle";
-    } else {
-      last_exit_reason = "exited";
-    }
-  }
-  entry->finished_at = std::time(nullptr);
-  cv.notify_all();
+  finish(entry, exit_code);
 }
 
 void TunnelController::Impl::kill_entry(Entry* entry, bool force) {

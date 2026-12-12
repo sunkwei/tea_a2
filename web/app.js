@@ -193,18 +193,49 @@
   var ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ESC_MAP[c]; }); }
   function apiUrl(p) { return API_BASE + String(p).replace(/^\/+/, ''); }
+
+  /// A number with at least two digits: "07".
+  function pad2(x) { return (x < 10 ? '0' : '') + x; }
+  /// The server's own error text: error.message, then error.code, then the
+  /// status line. `messageOnly` drops the code (the ASR route reports it).
+  function errorText(data, status, messageOnly) {
+    if (data && data.error) {
+      var m = messageOnly ? data.error.message : (data.error.message || data.error.code);
+      if (m) return m;
+    }
+    return 'HTTP ' + status;
+  }
+  /// A JSON answer. A failed request throws the server's own error text.
+  function readJson(res, messageOnly) {
+    return res.text().then(function (t) {
+      var data = null;
+      try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
+      if (!res.ok) {
+        var err = new Error(errorText(data, res.status, messageOnly));
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    });
+  }
+  /// The error of a failed request whose body is not JSON (a proxy answers
+  /// with HTML, say): the first `limit` characters of the body.
+  function throwError(res, limit) {
+    return res.text().then(function (t) {
+      var msg = 'HTTP ' + res.status;
+      try {
+        var j = JSON.parse(t);
+        if (j && j.error && (j.error.message || j.error.code)) msg = j.error.message || j.error.code;
+      } catch (e) { if (t) msg = t.slice(0, limit); }
+      throw new Error(msg);
+    });
+  }
   function api(p, opts) {
     opts = opts || {};
     var init = { method: opts.method || 'GET' };
     if (opts.body !== undefined) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(opts.body); }
     return fetch(apiUrl(p), init).then(function (r) {
-      return r.text().then(function (t) {
-        var data = null;
-        try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-        if (!r.ok) {
-          var e2 = new Error((data && data.error && (data.error.message || data.error.code)) || ('HTTP ' + r.status));
-          e2.status = r.status; throw e2;
-        }
+      return readJson(r).then(function (data) {
         // 任何一个成功请求都证明服务活着：如果状态灯正处于「未连接」，立刻复核一次，
         // 而不是等下一次轮询（用户可能刚重启了服务端）。
         if (String(p).indexOf('api/health') !== 0) noteRequestOk();
@@ -230,8 +261,7 @@
     if (!iso) return '';
     var d = new Date(iso);
     if (isNaN(d.getTime())) return '';
-    var p = function (x) { return (x < 10 ? '0' : '') + x; };
-    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
   /// 一次工具调用的时间：什么时候开始、用了多久、上限是多少。
   /// started_at 是服务端给的 ISO 串（UTC），换算成时间戳后浏览器就能自己
@@ -255,8 +285,8 @@
     if (!iso) return '';
     var d = new Date(iso);
     if (isNaN(d.getTime())) return String(iso);
-    var p = function (x) { return (x < 10 ? '0' : '') + x; };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
+      pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
   // 会话索引里的相对时间；超过一周就退回日期，避免「37 天前」这种噪音。
   function fmtRelTime(iso) {
@@ -625,7 +655,7 @@
      折叠时只显示摘要（步数 / 耗时 / tokens）；展开才按 turn_id 拉完整记录，
      所以一个会话有多少轮都不会把页面拖慢。数据全部来自后端，UI 不做推测。 */
   function fmtSecSpaced(ms) {
-    return ms == null ? '' : (num(ms) / 1000).toFixed(num(ms) < 10000 ? 1 : 0) + ' s';
+    return fmtSec(ms, '', true);
   }
   function trajKindLabel(kind) {
     if (kind === 'model') return '模型';
@@ -2753,7 +2783,10 @@
     if (n >= 1000) return (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k';
     return String(Math.round(n));
   }
-  function fmtSec(ms) { return ms == null ? '—' : (num(ms) / 1000).toFixed(num(ms) < 10000 ? 1 : 0) + 's'; }
+  function fmtSec(ms, blank, spaced) {
+    if (ms == null) return blank === undefined ? '—' : blank;
+    return (num(ms) / 1000).toFixed(num(ms) < 10000 ? 1 : 0) + (spaced ? ' s' : 's');
+  }
   function loadStatsMap() {
     try { return JSON.parse(localStorage.getItem(METRICS_KEY) || '{}') || {}; } catch (e) { return {}; }
   }
@@ -3550,15 +3583,7 @@
         headers: { 'Content-Type': 'audio/wav' },
         body: wav
       }).then(function (res) {
-        return res.text().then(function (t) {
-          var data = null;
-          try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-          if (!res.ok) {
-            var msg = (data && data.error && data.error.message) || ('HTTP ' + res.status);
-            throw new Error(msg);
-          }
-          return data;
-        });
+        return readJson(res, true);
       });
     }).then(function (data) {
       asr.busy = false;
@@ -3754,16 +3779,7 @@
   /// Read one SSE response body and feed every frame to handleEvent. Shared by
   /// "send a message" and "re-attach to a turn that is already running".
   function readTurnStream(res) {
-    if (!res.ok) {
-      return res.text().then(function (t) {
-        var msg = 'HTTP ' + res.status;
-        try {
-          var j = JSON.parse(t);
-          if (j && j.error && (j.error.message || j.error.code)) msg = j.error.message || j.error.code;
-        } catch (e) { if (t) msg = t.slice(0, 300); }
-        throw new Error(msg);
-      });
-    }
+    if (!res.ok) return throwError(res, 300);
     if (!res.body) throw new Error('HTTP ' + res.status);
     var reader = res.body.getReader(), dec = new TextDecoder('utf-8'), buf = '';
     var pump = function () {
@@ -4436,8 +4452,7 @@
     if (!ms) return '';
     var d = new Date(ms);
     if (isNaN(d.getTime())) return '';
-    var p = function (x) { return (x < 10 ? '0' : '') + x; };
-    return p(d.getHours()) + ':' + p(d.getMinutes());
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
   /// 窗口还剩多久：provider 给的是「查询那一刻」的剩余量，这里按时间差扣掉。
   function windowRemain(w) {
@@ -4707,22 +4722,14 @@
   function deleteWorkspaceDialog(w) {
     var body = el('div');
     body.appendChild(el('div', 'desc', '从工作区列表中删除「' + w.name + '」？'));
-    var row = el('div', 'field');
-    row.appendChild(el('label', null, '路径'));
-    row.appendChild(el('span', 'mono', w.path || ''));
-    body.appendChild(row);
+    body.appendChild(fieldRow('路径', w.path || ''));
     body.appendChild(el('div', 'desc',
       '只删除登记信息：项目目录和其中的 .tea_agent_run（会话、记忆等）都不会被删除，' +
       '以后重新添加同一个路径就能接着用。'));
-    openDialog('删除工作区', body, [
-      { label: '取消', onClick: closeDialog },
-      {
-        label: '删除', primary: true, onClick: function () {
-          closeDialog();
-          removeWorkspace(w);
-        }
-      }
-    ]);
+    confirmDialog('删除工作区', body, '删除', function () {
+      closeDialog();
+      removeWorkspace(w);
+    });
   }
   function removeWorkspace(w) {
     var wasCurrent = !!(state.workspace && state.workspace.id === w.id);
@@ -4947,59 +4954,46 @@
   // 删除/改名后统一走 loadSessions()：它重排列表并保持当前会话高亮。
   function deleteSessionDialog(s) {
     var body = el('div', 'desc', '删除会话「' + (s.title || s.id) + '」及其全部消息？此操作不可撤销。');
-    openDialog('删除会话', body, [
-      { label: '取消', onClick: closeDialog },
-      {
-        label: '删除', primary: true, onClick: function () {
-          closeDialog();
-          api('api/sessions/' + encodeURIComponent(s.id), { method: 'DELETE' }).then(function () {
-            toast('已删除会话');
-            if (state.session && state.session.id === s.id) {
-              state.session = null;
-              state.messages = [];
-              state.live = null;
-              state.stats = emptyStats();
-              renderChat();
-              renderMetrics();
-            }
-            return loadSessions().then(function () {
-              if (!state.session && state.sessions.length) return openSession(state.sessions[0].id);
-              renderChat();
-            });
-          }, function (e) { toast('删除失败：' + e.message); });
+    confirmDialog('删除会话', body, '删除', function () {
+      closeDialog();
+      api('api/sessions/' + encodeURIComponent(s.id), { method: 'DELETE' }).then(function () {
+        toast('已删除会话');
+        if (state.session && state.session.id === s.id) {
+          state.session = null;
+          state.messages = [];
+          state.live = null;
+          state.stats = emptyStats();
+          renderChat();
+          renderMetrics();
         }
-      }
-    ]);
+        return loadSessions().then(function () {
+          if (!state.session && state.sessions.length) return openSession(state.sessions[0].id);
+          renderChat();
+        });
+      }, function (e) { toast('删除失败：' + e.message); });
+    });
   }
   function renameSessionDialog(s) {
     var body = el('div');
     var input = el('input', 'ta');
     input.type = 'text';
     input.value = s.title || '';
-    var f = el('div', 'field');
-    f.appendChild(el('label', null, '会话标题'));
-    f.appendChild(input);
-    body.appendChild(f);
-    openDialog('重命名会话', body, [
-      { label: '取消', onClick: closeDialog },
-      {
-        label: '保存', primary: true, onClick: function () {
-          var t = input.value.trim();
-          if (!t) { toast('标题不能为空'); return; }
-          closeDialog();
-          api('api/sessions/' + encodeURIComponent(s.id), { method: 'PATCH', body: { title: t } })
-            .then(function () {
-              if (state.session && state.session.id === s.id) {
-                state.session.title = t;
-                renderCrumbs();
-              }
-              toast('已重命名');
-              return loadSessions();
-            },
-              function (e) { toast('重命名失败：' + e.message); });
-        }
-      }
-    ]);
+    body.appendChild(fieldInput('会话标题', input));
+    confirmDialog('重命名会话', body, '保存', function () {
+      var t = input.value.trim();
+      if (!t) { toast('标题不能为空'); return; }
+      closeDialog();
+      api('api/sessions/' + encodeURIComponent(s.id), { method: 'PATCH', body: { title: t } })
+        .then(function () {
+          if (state.session && state.session.id === s.id) {
+            state.session.title = t;
+            renderCrumbs();
+          }
+          toast('已重命名');
+          return loadSessions();
+        },
+          function (e) { toast('重命名失败：' + e.message); });
+    });
     setTimeout(function () { input.focus(); input.select(); }, 0);
   }
 
@@ -5156,15 +5150,7 @@
         headers: { 'Content-Type': 'text/yaml' },
         body: String(text)
       }).then(function (r) {
-        return r.text().then(function (t) {
-          var data = null;
-          try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-          if (!r.ok) {
-            var m = (data && data.error && (data.error.message || data.error.code)) || ('HTTP ' + r.status);
-            throw new Error(m);
-          }
-          return data;
-        });
+        return readJson(r);
       }).then(function () {
         // 配置已在服务端生效；刷新页面让界面按新配置重建。
         $('setup-ok').classList.remove('hidden');
@@ -5606,15 +5592,8 @@
     pathInput.autocomplete = 'off'; pathInput.spellcheck = false;
     nameInput.type = 'text'; nameInput.placeholder = 'project';
 
-    var pathField = el('div', 'field');
-    pathField.appendChild(el('label', null, '路径'));
-    pathField.appendChild(pathInput);
-    body.appendChild(pathField);
-
-    var nameField = el('div', 'field');
-    nameField.appendChild(el('label', null, '名称（可选）'));
-    nameField.appendChild(nameInput);
-    body.appendChild(nameField);
+    body.appendChild(fieldInput('路径', pathInput));
+    body.appendChild(fieldInput('名称（可选）', nameInput));
 
     // 提示写在表单里，不用 toast：toast 会自己消失，用户来不及对照自己敲的路径，
     // 而且对话框要一直开着，改一个字符就能重试。
@@ -5626,46 +5605,54 @@
     };
     pathInput.addEventListener('input', function () { errorNode.textContent = ''; });
 
-    openDialog('添加工作区', body, [
-      { label: '取消', onClick: closeDialog },
-      {
-        label: '添加', primary: true, onClick: function () {
-          var p = pathInput.value.trim();
-          if (!p) { showError('请输入完整的项目目录路径'); return; }
-          if (!looksAbsolutePath(p)) {
-            showError('请写完整的目录路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project'
-              + '（~ 或 $HOME 开头也可以）');
-            return;
-          }
-          var nm = nameInput.value.trim() || deriveWorkspaceName(p);
-          addWorkspace(p, nm, false, function (e) {
-            var msg = (e && e.message) ? e.message : '未知错误';
-            // 新项目目录是常见情况，不该卡死：问一句是否创建，而不是让用户去终端
-            // 手动 mkdir 再回来。
-            if (msg.indexOf('does not exist') >= 0) { openCreateWorkspaceDialog(p, nm); return; }
-            showError('添加失败：' + msg);
-          });
-        }
+    confirmDialog('添加工作区', body, '添加', function () {
+      var p = pathInput.value.trim();
+      if (!p) { showError('请输入完整的项目目录路径'); return; }
+      if (!looksAbsolutePath(p)) {
+        showError('请写完整的目录路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project'
+          + '（~ 或 $HOME 开头也可以）');
+        return;
       }
-    ]);
+      var nm = nameInput.value.trim() || deriveWorkspaceName(p);
+      addWorkspace(p, nm, false, function (e) {
+        var msg = (e && e.message) ? e.message : '未知错误';
+        // 新项目目录是常见情况，不该卡死：问一句是否创建，而不是让用户去终端
+        // 手动 mkdir 再回来。
+        if (msg.indexOf('does not exist') >= 0) { openCreateWorkspaceDialog(p, nm); return; }
+        showError('添加失败：' + msg);
+      });
+    });
     setTimeout(function () { pathInput.focus(); }, 0);
   }
 
   function openCreateWorkspaceDialog(path, name) {
     var body = el('div');
     body.appendChild(el('div', 'desc', '这个目录还不存在，是否创建后作为工作区？'));
+    body.appendChild(fieldRow('将创建', path));
+    confirmDialog('目录不存在', body, '创建并添加', function () {
+      closeDialog();
+      addWorkspace(path, name, true, function (e) { toast('创建失败：' + e.message); });
+    });
+  }
+  /// A read-only field row: a label and the value in monospace.
+  function fieldRow(label, value) {
     var row = el('div', 'field');
-    row.appendChild(el('label', null, '将创建'));
-    row.appendChild(el('span', 'mono', path));
-    body.appendChild(row);
-    openDialog('目录不存在', body, [
+    row.appendChild(el('label', null, label));
+    row.appendChild(el('span', 'mono', value || ''));
+    return row;
+  }
+  /// A field row that holds an input.
+  function fieldInput(label, input) {
+    var row = el('div', 'field');
+    row.appendChild(el('label', null, label));
+    row.appendChild(input);
+    return row;
+  }
+  /// A dialog with a cancel button and one primary action.
+  function confirmDialog(title, body, okLabel, onOk) {
+    openDialog(title, body, [
       { label: '取消', onClick: closeDialog },
-      {
-        label: '创建并添加', primary: true, onClick: function () {
-          closeDialog();
-          addWorkspace(path, name, true, function (e) { toast('创建失败：' + e.message); });
-        }
-      }
+      { label: okLabel, primary: true, onClick: onOk }
     ]);
   }
   function openDialog(title, bodyNode, actions) {
@@ -5778,16 +5765,7 @@
     b.disabled = true; b.textContent = '打包中…';
     fetch(apiUrl('api/workspaces/' + encodeURIComponent(state.workspace.id) +
       '/archive?path=' + encodeURIComponent('.tea_agent_run'))).then(function (r) {
-      if (!r.ok) {
-        return r.text().then(function (t) {
-          var msg = 'HTTP ' + r.status;
-          try {
-            var j = JSON.parse(t);
-            if (j && j.error && (j.error.message || j.error.code)) msg = j.error.message || j.error.code;
-          } catch (e) { if (t) msg = t.slice(0, 200); }
-          throw new Error(msg);
-        });
-      }
+      if (!r.ok) return throwError(r, 200);
       var head = {
         name: dispositionFilename(r.headers.get('Content-Disposition'), 'tea_agent_run.zip'),
         entries: r.headers.get('X-Archive-Entries'),
@@ -5844,15 +5822,7 @@
         headers: { 'Content-Type': 'application/zip' },
         body: reader.result
       }).then(function (r) {
-        return r.text().then(function (t) {
-          var data = null;
-          try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-          if (!r.ok) {
-            throw new Error((data && data.error && (data.error.message || data.error.code)) ||
-              ('HTTP ' + r.status));
-          }
-          return data;
-        });
+        return readJson(r);
       }).then(function (d) {
         var msg = '导入完成：搬过来 ' + (d.sessions || 0) + ' 个主题';
         if (d.trajectories) msg += '、' + d.trajectories + ' 条轨迹';
@@ -5891,14 +5861,7 @@
     });
   }
   function httpError(r) {
-    return r.text().then(function (t) {
-      var msg = 'HTTP ' + r.status;
-      try {
-        var j = JSON.parse(t);
-        if (j && j.error && (j.error.message || j.error.code)) msg = j.error.message || j.error.code;
-      } catch (e) { if (t) msg = t.slice(0, 200); }
-      throw new Error(msg);
-    });
+    return throwError(r, 200);
   }
 
   /* ---------- 导出 / 导入会话（单文件 HTML） ---------- */
@@ -6040,15 +6003,7 @@
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
         body: String(reader.result || '')
       }).then(function (r) {
-        return r.text().then(function (t) {
-          var data = null;
-          try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
-          if (!r.ok) {
-            throw new Error((data && data.error && (data.error.message || data.error.code)) ||
-              ('HTTP ' + r.status));
-          }
-          return data;
-        });
+        return readJson(r);
       }).then(function (d) {
         toast('已导入 ' + (d && d.messages ? d.messages : '') + ' 条消息');
         return loadSessions().then(function () {
@@ -7203,15 +7158,12 @@
     var body = el('div');
     body.appendChild(el('div', 'desc',
       '「全局」意味着 toolkit_file / toolkit_exec 以及「文件」页可以读写本机任意路径，不再局限于当前工作区。'));
-    var row = el('div', 'field');
-    row.appendChild(el('label', null, '写入'));
-    row.appendChild(el('span', 'mono', a.relative_settings_file || '.tea_agent_run/settings.yaml'));
-    body.appendChild(row);
+    body.appendChild(fieldRow('写入', a.relative_settings_file || '.tea_agent_run/settings.yaml'));
     body.appendChild(el('div', 'desc', '重启后仍然生效。只在确实需要跨目录工作时打开，用完切回「受限工作区」。'));
-    openDialog('解除工作区边界？', body, [
-      { label: '取消', onClick: closeDialog },
-      { label: '解除边界', primary: true, onClick: function () { closeDialog(); commitAccess(true); } }
-    ]);
+    confirmDialog('解除工作区边界？', body, '解除边界', function () {
+      closeDialog();
+      commitAccess(true);
+    });
   }
   function commitAccess(want) {
     if (!state.workspace) return;

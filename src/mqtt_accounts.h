@@ -412,23 +412,24 @@ inline bool account_exists(sqlite3* db, const std::string& user) {
   return found;
 }
 
-/// Replace a clear password by its hash, now that it has been used.
+/// Write the hash of a password and drop the clear one.
 ///
-/// The write only happens when the row still holds the password that was
-/// matched, so a password that changed in the meantime is not overwritten.
-inline bool backfill_password(sqlite3* db, const std::string& user, const std::string& password,
-                               std::string* error) {
+/// `where` is what follows "WHERE user = ?" in the statement. When it is
+/// there, the clear password is bound as its third parameter - that is how
+/// the backfill only writes a row that still holds the password it matched.
+inline bool write_password_hash(sqlite3* db, const char* where, const std::string& user,
+                                const std::string& password, std::string* error) {
   sqlite3_stmt* statement = nullptr;
-  const char* sql =
-      "UPDATE mqtt_accounts SET hash_pass = ?, pass = '' WHERE user = ? AND pass = ?";
-  if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) {
+  const std::string sql =
+      "UPDATE mqtt_accounts SET hash_pass = ?, pass = '' WHERE user = ?" + std::string(where);
+  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
     if (error) *error = "cannot prepare the update";
     return false;
   }
   const std::string digest = md5_hex(password);
   sqlite3_bind_text(statement, 1, digest.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(statement, 2, user.c_str(), -1, SQLITE_TRANSIENT);
-  sqlite3_bind_text(statement, 3, password.c_str(), -1, SQLITE_TRANSIENT);
+  if (where[0] != '\0') sqlite3_bind_text(statement, 3, password.c_str(), -1, SQLITE_TRANSIENT);
   const int rc = sqlite3_step(statement);
   sqlite3_finalize(statement);
   if (rc != SQLITE_DONE) {
@@ -436,6 +437,15 @@ inline bool backfill_password(sqlite3* db, const std::string& user, const std::s
     return false;
   }
   return true;
+}
+
+/// Replace a clear password by its hash, now that it has been used.
+///
+/// The write only happens when the row still holds the password that was
+/// matched, so a password that changed in the meantime is not overwritten.
+inline bool backfill_password(sqlite3* db, const std::string& user, const std::string& password,
+                               std::string* error) {
+  return write_password_hash(db, " AND pass = ?", user, password, error);
 }
 
 /// Make sure the book records this build's version.
@@ -452,22 +462,7 @@ inline bool ensure_book_version(sqlite3* db, std::string* error) {
 /// goes out. The account has to exist.
 inline bool set_password(sqlite3* db, const std::string& user, const std::string& password,
                          std::string* error) {
-  sqlite3_stmt* statement = nullptr;
-  if (sqlite3_prepare_v2(db, "UPDATE mqtt_accounts SET hash_pass = ?, pass = '' WHERE user = ?", -1,
-                         &statement, nullptr) != SQLITE_OK) {
-    if (error) *error = "cannot prepare the update";
-    return false;
-  }
-  const std::string digest = md5_hex(password);
-  sqlite3_bind_text(statement, 1, digest.c_str(), -1, SQLITE_TRANSIENT);
-  sqlite3_bind_text(statement, 2, user.c_str(), -1, SQLITE_TRANSIENT);
-  const int rc = sqlite3_step(statement);
-  sqlite3_finalize(statement);
-  if (rc != SQLITE_DONE) {
-    if (error) *error = sqlite3_errmsg(db);
-    return false;
-  }
-  return true;
+  return write_password_hash(db, "", user, password, error);
 }
 
 /// Create an account. The password is stored as its hash only.

@@ -49,27 +49,6 @@ std::string endpoint(const std::string& api_url, const char* suffix) {
   return base + suffix;
 }
 
-/// The provider's own text. It ends up in an error event, so it has to be
-/// valid UTF-8 - a gateway that re-encodes can put a stray byte in there.
-std::string extract_error_message(const nlohmann::json& j) {
-  if (!j.is_object()) return std::string();
-  auto err = j.find("error");
-  if (err != j.end() && !err->is_null()) {
-    if (err->is_string()) return sanitize_utf8(err->get<std::string>());
-    if (err->is_object()) {
-      auto m = err->find("message");
-      if (m != err->end() && m->is_string()) return sanitize_utf8(m->get<std::string>());
-      return dump_json(*err);
-    }
-  }
-  const char* keys[] = {"message", "detail", "msg"};
-  for (std::size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-    auto it = j.find(keys[i]);
-    if (it != j.end() && it->is_string()) return sanitize_utf8(it->get<std::string>());
-  }
-  return std::string();
-}
-
 bool retryable_status(int status) {
   return status == 408 || status == 409 || status == 425 || status == 429 || status == 500 ||
          status == 502 || status == 503 || status == 504 || status == 529;
@@ -489,7 +468,7 @@ ChatResult attempt_once(const ChatRequest& req, const std::string& url, const st
         auto err = ev.find("error");
         if (err != ev.end() && !err->is_null()) {
           saw_stream_error = true;
-          stream_error = extract_error_message(ev);
+          stream_error = json_error_message(ev);
           if (stream_error.empty()) stream_error = "provider reported an error";
           // The status may sit inside the error object ("http_code": 529).
           stream_error_status = error_http_code(*err);
@@ -538,7 +517,7 @@ ChatResult attempt_once(const ChatRequest& req, const std::string& url, const st
     if (!detail.empty()) {
       try {
         const nlohmann::json j = nlohmann::json::parse(sanitize_utf8(detail));
-        const std::string message = extract_error_message(j);
+        const std::string message = json_error_message(j);
         if (!message.empty()) result.error += ": " + message;
       } catch (const std::exception&) {
         // Not JSON; keep the raw body as detail only.

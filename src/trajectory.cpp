@@ -123,6 +123,50 @@ bool read_trajectory_bytes(const std::string& path, std::string* data, std::stri
   return true;
 }
 
+/// The records of a trajectory file, one per turn.
+///
+/// The recorder rewrites a turn's line in place, so a turn can show up more
+/// than once; the later line is the newer snapshot and wins. The order is the
+/// order of the file.
+bool read_trajectory_records(const std::string& path, std::vector<nlohmann::json>* out,
+                             std::string* err) {
+  out->clear();
+  std::string data;
+  if (!read_trajectory_bytes(path, &data, err)) return false;
+
+  std::vector<nlohmann::json> records;
+  std::map<std::string, std::size_t> by_turn;
+  std::size_t pos = 0;
+  while (pos < data.size()) {
+    std::size_t nl = data.find('\n', pos);
+    if (nl == std::string::npos) nl = data.size();
+    const std::string line = trim(data.substr(pos, nl - pos));
+    pos = nl + 1;
+    if (line.empty()) continue;
+    nlohmann::json record;
+    try {
+      record = nlohmann::json::parse(line);
+    } catch (const std::exception&) {
+      // A crash can leave the last line half written; a reader must still be
+      // able to use everything before it.
+      LOG_DEBUG("trajectory: skipping an unparsable line in ", path);
+      continue;
+    }
+    if (!record.is_object()) continue;
+    const std::string id = record.value("turn_id", std::string());
+    if (id.empty()) continue;
+    std::map<std::string, std::size_t>::iterator it = by_turn.find(id);
+    if (it == by_turn.end()) {
+      by_turn[id] = records.size();
+      records.push_back(record);
+    } else {
+      records[it->second] = record;
+    }
+  }
+  out->assign(records.begin(), records.end());
+  return true;
+}
+
 }  // namespace
 
 TrajectoryLimits trajectory_limits_from_settings(const Settings& settings) {
@@ -158,41 +202,8 @@ bool trajectory_id_is_safe(const std::string& id) {
 bool load_trajectories(const std::string& path, std::vector<nlohmann::json>* out,
                        std::string* err) {
   out->clear();
-  std::string data;
-  if (!read_trajectory_bytes(path, &data, err)) return false;
-
   std::vector<nlohmann::json> records;
-  std::map<std::string, std::size_t> by_turn;
-  std::size_t pos = 0;
-  while (pos < data.size()) {
-    std::size_t nl = data.find('\n', pos);
-    if (nl == std::string::npos) nl = data.size();
-    const std::string line = trim(data.substr(pos, nl - pos));
-    pos = nl + 1;
-    if (line.empty()) continue;
-    nlohmann::json record;
-    try {
-      record = nlohmann::json::parse(line);
-    } catch (const std::exception&) {
-      // A crash can leave the last line half written; a reader must still be
-      // able to use everything before it.
-      LOG_DEBUG("trajectory: skipping an unparsable line in ", path);
-      continue;
-    }
-    if (!record.is_object()) continue;
-    const std::string id = record.value("turn_id", std::string());
-    if (id.empty()) continue;
-    std::map<std::string, std::size_t>::iterator it = by_turn.find(id);
-    if (it == by_turn.end()) {
-      by_turn[id] = records.size();
-      records.push_back(record);
-    } else {
-      // The recorder rewrites a turn's line in place; if a fallback append
-      // happened, the later line is the newer snapshot.
-      records[it->second] = record;
-    }
-  }
-
+  if (!read_trajectory_records(path, &records, err)) return false;
   out->assign(records.rbegin(), records.rend());  // newest first
   return true;
 }
@@ -200,55 +211,30 @@ bool load_trajectories(const std::string& path, std::vector<nlohmann::json>* out
 bool load_trajectory_turns(const std::string& path, std::vector<TrajectoryTurn>* out,
                            std::string* err) {
   out->clear();
-  std::string data;
-  if (!read_trajectory_bytes(path, &data, err)) return false;
+  std::vector<nlohmann::json> records;
+  if (!read_trajectory_records(path, &records, err)) return false;
 
   // Only the few fields are kept: a trajectory line also carries every tool
   // output, and the whole file can be megabytes. Keeping the records would
   // turn an 8 MB file into tens of megabytes of JSON DOM.
-  std::vector<TrajectoryTurn> records;
-  std::map<std::string, std::size_t> by_turn;
-  std::size_t pos = 0;
-  while (pos < data.size()) {
-    std::size_t nl = data.find('\n', pos);
-    if (nl == std::string::npos) nl = data.size();
-    const std::string line = trim(data.substr(pos, nl - pos));
-    pos = nl + 1;
-    if (line.empty()) continue;
-    nlohmann::json record;
-    try {
-      record = nlohmann::json::parse(line);
-    } catch (const std::exception&) {
-      // A crash can leave the last line half written; a reader must still be
-      // able to use everything before it.
-      LOG_DEBUG("trajectory: skipping an unparsable line in ", path);
-      continue;
-    }
-    if (!record.is_object()) continue;
-    const std::string id = record.value("turn_id", std::string());
-    if (id.empty()) continue;
+  std::vector<TrajectoryTurn> turns;
+  turns.reserve(records.size());
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const nlohmann::json& record = records[i];
     TrajectoryTurn turn;
-    turn.turn_id = id;
+    turn.turn_id = record.value("turn_id", std::string());
     turn.started_at = record.value("started_at", std::string());
     turn.finished_at = record.value("finished_at", std::string());
     turn.cancelled = record.value("cancelled", false);
     turn.partial = record.value("partial", false);
     turn.stop_reason = record.value("stop_reason", std::string());
-    std::map<std::string, std::size_t>::iterator it = by_turn.find(id);
-    if (it == by_turn.end()) {
-      by_turn[id] = records.size();
-      records.push_back(turn);
-    } else {
-      // The recorder rewrites a turn's line in place; if a fallback append
-      // happened, the later line is the newer snapshot.
-      records[it->second] = turn;
-    }
+    turns.push_back(turn);
   }
 
   // Oldest first. A turn whose line was appended after another turn had
   // started (the fallback path) would otherwise sit at the end of the file.
-  std::sort(records.begin(), records.end(), trajectory_turn_started_before);
-  out->assign(records.begin(), records.end());
+  std::sort(turns.begin(), turns.end(), trajectory_turn_started_before);
+  out->assign(turns.begin(), turns.end());
   return true;
 }
 

@@ -74,6 +74,30 @@ inline bool ensure_directory(const std::string& path) {
   return ok;
 }
 
+/// Where the room token lives when it is not given on the command line.
+/// The room token is a real secret: it is the key to the room, so it is NOT
+/// built in like the TURN credentials.
+inline std::string token_file_path() {
+  return tunnel_dir() + "/token";
+}
+
+/// Read the room token from the conventional file (first line, trimmed).
+inline bool read_token_file(std::string* out) {
+  std::FILE* f = std::fopen(token_file_path().c_str(), "rb");
+  if (!f) return false;
+  char buf[512] = {0};
+  size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+  std::fclose(f);
+  if (n == 0) return false;
+  std::string s(buf, n);
+  size_t nl = s.find('\n');
+  if (nl != std::string::npos) s = s.substr(0, nl);
+  while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+  if (s.empty()) return false;
+  *out = s;
+  return true;
+}
+
 /// Read a whole file. Returns false when it cannot be read.
 inline bool read_whole_file(const std::string& path, std::string* out) {
   std::FILE* f = std::fopen(path.c_str(), "rb");

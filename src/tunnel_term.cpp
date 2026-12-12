@@ -115,44 +115,6 @@ std::string mime_for(const std::string& path) {
   return "application/octet-stream";
 }
 
-/// A download name that survives every browser and filesystem: ASCII only,
-/// with the extension kept (it decides what the receiving system does with it).
-std::string download_name(const std::string& name) {
-  std::string out;
-  for (std::size_t i = 0; i < name.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(name[i]);
-    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-    out += plain ? static_cast<char>(c) : '_';
-  }
-  if (out.empty() || out == "." || out == "..") out = "download";
-  if (out.size() > 96) {
-    const std::string ext = tea::path_extension(out);
-    out = out.substr(0, 96 - ext.size()) + ext;
-  }
-  return out;
-}
-
-/// The same name, percent-encoded (RFC 5987), so a name with non-ASCII
-/// characters survives the trip.
-std::string download_name_utf8(const std::string& name) {
-  static const char* kHex = "0123456789ABCDEF";
-  std::string out;
-  for (std::size_t i = 0; i < name.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(name[i]);
-    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-    if (plain) {
-      out += static_cast<char>(c);
-    } else {
-      out += '%';
-      out += kHex[c >> 4];
-      out += kHex[c & 0x0F];
-    }
-  }
-  return out;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -371,8 +333,11 @@ void TerminalService::Impl::install_routes() {
   });
 
   // ---- end the session ------------------------------------------------------
-  svr.Delete(R"(/api/term/session/([^/]+))",
-              [this](const httplib::Request& req, httplib::Response& res) {
+  // One handler for two routes: a browser that goes away can only say so with
+  // a beacon (navigator.sendBeacon), and a beacon is always a POST. Without
+  // the POST, every reload of the page leaves a shell on the far end behind,
+  // and after eight reloads the terminal is out of sessions.
+  auto close_session = [this](const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
     if (!shells.close(id)) {
       send_error(res, 404, "not_found", "no such session: " + id);
@@ -381,23 +346,9 @@ void TerminalService::Impl::install_routes() {
     json out = json::object();
     out["ok"] = true;
     send_json(res, out);
-  });
-
-  // The same thing, but as a POST: a browser that goes away can only say so
-  // with a beacon (navigator.sendBeacon), and a beacon is always a POST.
-  // Without this, every reload of the page leaves a shell on the far end
-  // behind, and after eight reloads the terminal is out of sessions.
-  svr.Post(R"(/api/term/session/([^/]+)/close)",
-           [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    if (!shells.close(id)) {
-      send_error(res, 404, "not_found", "no such session: " + id);
-      return;
-    }
-    json out = json::object();
-    out["ok"] = true;
-    send_json(res, out);
-  });
+  };
+  svr.Delete(R"(/api/term/session/([^/]+))", close_session);
+  svr.Post(R"(/api/term/session/([^/]+)/close)", close_session);
 
   // ---- files in and out ------------------------------------------------------
   // The upload lands in the session's directory, or in "dir" when the caller
@@ -520,8 +471,8 @@ void TerminalService::Impl::install_routes() {
     }
     const std::string name = tea::path_filename(target);
     res.set_header("Content-Disposition",
-                   "attachment; filename=\"" + download_name(name) +
-                       "\"; filename*=UTF-8''" + download_name_utf8(name));
+                   "attachment; filename=\"" + tea::ascii_download_name(name) +
+                       "\"; filename*=UTF-8''" + tea::rfc5987_name(name));
     res.set_header("Cache-Control", "no-store");
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");

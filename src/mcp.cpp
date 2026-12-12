@@ -251,6 +251,30 @@ std::wstring build_environment(const std::map<std::string, std::string>& extra) 
 
 #endif  // _WIN32
 
+/// One MCP tool as an OpenAI function definition.
+nlohmann::json mcp_tool_entry(const McpTool& tool) {
+  nlohmann::json fn = nlohmann::json::object();
+  fn["name"] = tool.full_name;
+  fn["description"] = mcp_tool_description(tool);
+  nlohmann::json params = tool.schema.is_object() ? tool.schema : nlohmann::json::object();
+  if (!params.contains("type")) params["type"] = "object";
+  if (!params.contains("properties")) params["properties"] = nlohmann::json::object();
+  fn["parameters"] = params;
+  nlohmann::json entry = nlohmann::json::object();
+  entry["type"] = "function";
+  entry["function"] = fn;
+  return entry;
+}
+
+/// The OpenAI function definitions of a list of MCP tools.
+nlohmann::json mcp_tools_as_openai(const std::vector<McpTool>& tools) {
+  nlohmann::json arr = nlohmann::json::array();
+  for (std::size_t i = 0; i < tools.size(); ++i) {
+    arr.push_back(mcp_tool_entry(tools[i]));
+  }
+  return arr;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -942,22 +966,7 @@ bool McpClient::call_tool(const std::string& tool, const nlohmann::json& argumen
 }
 
 nlohmann::json McpClient::openai_tools() const {
-  nlohmann::json arr = nlohmann::json::array();
-  for (std::size_t i = 0; i < tools_.size(); ++i) {
-    const McpTool& tool = tools_[i];
-    nlohmann::json fn = nlohmann::json::object();
-    fn["name"] = tool.full_name;
-    fn["description"] = mcp_tool_description(tool);
-    nlohmann::json params = tool.schema.is_object() ? tool.schema : nlohmann::json::object();
-    if (!params.contains("type")) params["type"] = "object";
-    if (!params.contains("properties")) params["properties"] = nlohmann::json::object();
-    fn["parameters"] = params;
-    nlohmann::json entry = nlohmann::json::object();
-    entry["type"] = "function";
-    entry["function"] = fn;
-    arr.push_back(entry);
-  }
-  return arr;
+  return mcp_tools_as_openai(tools_);
 }
 
 // ---------------------------------------------------------------------------
@@ -1102,23 +1111,7 @@ std::vector<McpTool> McpRegistry::tools() {
 }
 
 nlohmann::json McpRegistry::openai_tools() {
-  nlohmann::json arr = nlohmann::json::array();
-  const std::vector<McpTool> all = tools();
-  for (std::size_t i = 0; i < all.size(); ++i) {
-    const McpTool& tool = all[i];
-    nlohmann::json fn = nlohmann::json::object();
-    fn["name"] = tool.full_name;
-    fn["description"] = mcp_tool_description(tool);
-    nlohmann::json params = tool.schema.is_object() ? tool.schema : nlohmann::json::object();
-    if (!params.contains("type")) params["type"] = "object";
-    if (!params.contains("properties")) params["properties"] = nlohmann::json::object();
-    fn["parameters"] = params;
-    nlohmann::json entry = nlohmann::json::object();
-    entry["type"] = "function";
-    entry["function"] = fn;
-    arr.push_back(entry);
-  }
-  return arr;
+  return mcp_tools_as_openai(tools());
 }
 
 bool McpRegistry::call(const std::string& full_name, const nlohmann::json& arguments,

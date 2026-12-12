@@ -92,10 +92,28 @@ bool is_valid_utf8(const std::string& s);
 /// turn. Sanitising at the source keeps the model request, the session file
 /// and the event stream valid UTF-8 instead of merely survivable.
 std::string sanitize_utf8(const std::string& s);
+
+/// A size in human units: "63.8 MB" (decimal, what a provider bills) or
+/// "63.8 MiB" (binary, what an OS reports).
 std::string human_size(uint64_t bytes);
+std::string binary_size(uint64_t bytes);
+
+/// The provider's own words when it reports a failure: the "error" field (a
+/// string, or an object with a "message"), or a top-level "message"/
+/// "detail"/"msg". Always valid UTF-8 - it ends up in an API answer.
+std::string json_error_message(const nlohmann::json& j);
 
 /// Show only enough of a secret to identify it: "sk-94e...a84b".
 std::string mask_secret(const std::string& secret);
+
+/// An ASCII-only fallback for a `Content-Disposition: attachment` name. The
+/// real name travels in `filename*` (RFC 5987); this one exists for old
+/// clients and must not contain quotes, separators or control bytes.
+std::string ascii_download_name(const std::string& name);
+
+/// Percent-encode for `filename*=UTF-8''...`, so a non-ASCII file name still
+/// arrives readable instead of as a row of underscores (RFC 5987/6266).
+std::string rfc5987_name(const std::string& name);
 
 /// Normalize a base URL: trimmed, without the trailing '/', and only
 /// http:// or https://. Returns "" when the URL cannot be used as a base
