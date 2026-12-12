@@ -460,6 +460,9 @@ set(TEA_SOURCES
   src/trajectory.cpp
   src/recovery.cpp
   src/agent.cpp
+  src/agent_prompt.cpp
+  src/agent_context.cpp
+  src/agent_turn.cpp
   src/html_export.cpp
   src/model_discovery.cpp
   src/provider_yaml.cpp
