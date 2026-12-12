@@ -369,6 +369,7 @@ def cmd_list(args):
     # so a script that reads them by position keeps working.
     print("%-46s %-8s %-15s %-13s %-5s %-6s %s" %
           ("DEVICE", "VERSION", "IP", "MAC", "PORT", "SEEN", "SHOW"))
+    print("-----------------------------------------------------------------------------------------------------------------")
     for device in shown:
         print("%-46s %-8s %-15s %-13s %-5s %-6s %s%s" % (
             device.get("name", "?"),
