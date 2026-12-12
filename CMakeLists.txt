@@ -449,7 +449,10 @@ set(TEA_SOURCES
   src/mqtt_tunnel.cpp
   src/tools.cpp
   src/subagent.cpp
-  src/workspace.cpp
+  src/workspace_core.cpp
+  src/workspace_sessions.cpp
+  src/workspace_search.cpp
+  src/workspace_memory.cpp
   src/workspace_bundle.cpp
   src/role.cpp
   src/role_builtin.cpp
