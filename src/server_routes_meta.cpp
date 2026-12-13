@@ -16,68 +16,7 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   // Only the web tools: the rest of the toolkit needs a workspace, a session
   // and sometimes a model - they belong to a turn, not to a single call.
   svr.Post("/api/tools/call", [this](const httplib::Request& req, httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    // The idempotency key: the web tools are billed per call, so a retry
-    // must not make a second one.
-    nlohmann::json fingerprint_body = body;
-    fingerprint_body.erase("idempotency_key");
-    IdempotencyContext idem(
-        idempotency.get(),
-        idempotency_key_of(req.get_header_value("Idempotency-Key"),
-                           json_string(body, "idempotency_key")),
-        idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res);
-    if (idem.done()) return;          // the answer was replayed, or it conflicts
-    const std::string tool_name = trim(json_string(body, "tool"));
-    if (tool_name.empty()) {
-      send_error(res, 400, "bad_request", "'tool' is required");
-      return;
-    }
-    if (!ToolRegistry::is_web_tool(tool_name)) {
-      send_error(res, 400, "bad_request",
-                 "'" + tool_name + "' is not a web tool - this endpoint calls "
-                 "toolkit_search and toolkit_fetch");
-      return;
-    }
-    nlohmann::json arguments = nlohmann::json::object();
-    auto args_it = body.find("arguments");
-    if (args_it != body.end() && args_it->is_object()) arguments = *args_it;
-
-    // Which provider serves it: the named one, else the active one. The
-    // independent search provider from the `search:` section is used as a
-    // fallback by the tool itself, exactly as in a turn.
-    const std::string provider_name =
-        trim(json_string(body, "provider", config->active_provider));
-    const ProviderInfo* provider = config->provider(provider_name);
-    if (!provider) {
-      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
-      return;
-    }
-    if (!provider->has_key()) {
-      send_error(res, 409, "no_api_key",
-                 "provider '" + provider->name + "' has no api_key configured");
-      return;
-    }
-
-    ToolContext ctx;
-    ctx.config = config;
-    ctx.provider = provider;
-    // The web tools are billed per request, so they carry a budget. One call
-    // here is one call: the budget is 1 (the tool itself refuses a second).
-    int web_calls = 0;
-    ctx.web_tool_calls = &web_calls;
-
-    const int64_t started = now_ms();
-    const ToolResult result = tools->execute(tool_name, arguments, ctx);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = result.ok;
-    j["tool"] = tool_name;
-    j["provider"] = provider->name;
-    j["output"] = result.output;
-    j["elapsed_ms"] = now_ms() - started;
-    if (result.truncated) j["truncated"] = true;
-    if (result.meta.is_object() && !result.meta.empty()) j["meta"] = result.meta;
-    send_json(res, j);
+            handle_meta_call(req, res);
   });
 
   // ---- the API documentation ---------------------------------------------
@@ -93,47 +32,7 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   //
   // `Accept: text/markdown` asks for the Markdown without the query string.
   svr.Get("/api/doc", [this](const httplib::Request& req, httplib::Response& res) {
-    const WebAsset* asset = find_embedded_asset("api.md");
-    if (!asset) {
-      send_error(res, 500, "no_assets", "the embedded API documentation is missing");
-      return;
-    }
-    // The asset data is NUL-terminated; never trust a size that runs past the
-    // terminator (same rule as the web assets).
-    std::size_t n = asset->size;
-    const std::size_t term = std::strlen(asset->data);
-    if (n > term) n = term;
-    const std::string markdown(asset->data, n);
-
-    std::string format = "html";
-    const std::string q = trim(req.get_param_value("format"));
-    if (!q.empty()) format = to_lower(q);
-    if (format == "markdown") format = "md";
-    const std::string accept = req.get_header_value("Accept");
-    if (accept.find("text/markdown") != std::string::npos) format = "md";
-
-    if (format == "md") {
-      res.set_content(markdown, "text/markdown; charset=utf-8");
-      res.set_header("Cache-Control", "no-store");
-      return;
-    }
-    if (format == "json") {
-      nlohmann::json j = nlohmann::json::object();
-      j["ok"] = true;
-      j["version"] = version_string();
-      j["title"] = "tea_a2 HTTP API";
-      j["markdown"] = markdown;
-      j["html"] = render_markdown_page("tea_a2 HTTP API", markdown);
-      send_json(res, j);
-      return;
-    }
-    if (format != "html") {
-      send_error(res, 400, "bad_request", "'format' must be html, md or json");
-      return;
-    }
-    res.set_content(render_markdown_page("tea_a2 HTTP API", markdown),
-                    "text/html; charset=utf-8");
-    res.set_header("Cache-Control", "no-store");
+            handle_meta_doc(req, res);
   });
 
   // ---- static ------------------------------------------------------------
@@ -147,16 +46,7 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   // expression") for "\\-", which aborted the agent at startup on the
   // aarch64 target (Linaro GCC 6.5 runtime). The character set is identical.
   svr.Get(R"(/([A-Za-z0-9_.-]+))", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string name = req.matches[1].str();
-    if (name == "favicon.ico") {
-      // 有图标就发（web/favicon.ico 在构建期嵌进去了）；没有也不算错：
-      // 老浏览器天天来问这个路径，204 比 404 安静。
-      if (!serve_asset("favicon.ico", res)) res.status = 204;
-      return;
-    }
-    if (!serve_asset(name, res)) {
-      send_error(res, 404, "not_found", "no such asset: " + name);
-    }
+            handle_meta_root(req, res);
   });
 
   // ---- the peer channel ---------------------------------------------------
@@ -335,9 +225,142 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   });
 
   svr.Get("/api/status", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_meta_status(req, res);
+  });
+
+  svr.Post("/api/exec", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_meta_exec(req, res);
+  });
+
+}
+
+void ApiServer::Impl::handle_meta_call(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    // The idempotency key: the web tools are billed per call, so a retry
+    // must not make a second one.
+    nlohmann::json fingerprint_body = body;
+    fingerprint_body.erase("idempotency_key");
+    IdempotencyContext idem(
+        idempotency.get(),
+        idempotency_key_of(req.get_header_value("Idempotency-Key"),
+                 json_string(body, "idempotency_key")),
+        idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res);
+    if (idem.done()) return;          // the answer was replayed, or it conflicts
+    const std::string tool_name = trim(json_string(body, "tool"));
+    if (tool_name.empty()) {
+      send_error(res, 400, "bad_request", "'tool' is required");
+      return;
+    }
+    if (!ToolRegistry::is_web_tool(tool_name)) {
+      send_error(res, 400, "bad_request",
+       "'" + tool_name + "' is not a web tool - this endpoint calls "
+       "toolkit_search and toolkit_fetch");
+      return;
+    }
+    nlohmann::json arguments = nlohmann::json::object();
+    auto args_it = body.find("arguments");
+    if (args_it != body.end() && args_it->is_object()) arguments = *args_it;
+
+    // Which provider serves it: the named one, else the active one. The
+    // independent search provider from the `search:` section is used as a
+    // fallback by the tool itself, exactly as in a turn.
+    const std::string provider_name =
+        trim(json_string(body, "provider", config->active_provider));
+    const ProviderInfo* provider = config->provider(provider_name);
+    if (!provider) {
+      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
+      return;
+    }
+    if (!provider->has_key()) {
+      send_error(res, 409, "no_api_key",
+       "provider '" + provider->name + "' has no api_key configured");
+      return;
+    }
+
+    ToolContext ctx;
+    ctx.config = config;
+    ctx.provider = provider;
+    // The web tools are billed per request, so they carry a budget. One call
+    // here is one call: the budget is 1 (the tool itself refuses a second).
+    int web_calls = 0;
+    ctx.web_tool_calls = &web_calls;
+
+    const int64_t started = now_ms();
+    const ToolResult result = tools->execute(tool_name, arguments, ctx);
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = result.ok;
+    j["tool"] = tool_name;
+    j["provider"] = provider->name;
+    j["output"] = result.output;
+    j["elapsed_ms"] = now_ms() - started;
+    if (result.truncated) j["truncated"] = true;
+    if (result.meta.is_object() && !result.meta.empty()) j["meta"] = result.meta;
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_meta_doc(const httplib::Request& req, httplib::Response& res) {
+    const WebAsset* asset = find_embedded_asset("api.md");
+    if (!asset) {
+      send_error(res, 500, "no_assets", "the embedded API documentation is missing");
+      return;
+    }
+    // The asset data is NUL-terminated; never trust a size that runs past the
+    // terminator (same rule as the web assets).
+    std::size_t n = asset->size;
+    const std::size_t term = std::strlen(asset->data);
+    if (n > term) n = term;
+    const std::string markdown(asset->data, n);
+
+    std::string format = "html";
+    const std::string q = trim(req.get_param_value("format"));
+    if (!q.empty()) format = to_lower(q);
+    if (format == "markdown") format = "md";
+    const std::string accept = req.get_header_value("Accept");
+    if (accept.find("text/markdown") != std::string::npos) format = "md";
+
+    if (format == "md") {
+      res.set_content(markdown, "text/markdown; charset=utf-8");
+      res.set_header("Cache-Control", "no-store");
+      return;
+    }
+    if (format == "json") {
+      nlohmann::json j = nlohmann::json::object();
+      j["ok"] = true;
+      j["version"] = version_string();
+      j["title"] = "tea_a2 HTTP API";
+      j["markdown"] = markdown;
+      j["html"] = render_markdown_page("tea_a2 HTTP API", markdown);
+      send_json(res, j);
+      return;
+    }
+    if (format != "html") {
+      send_error(res, 400, "bad_request", "'format' must be html, md or json");
+      return;
+    }
+    res.set_content(render_markdown_page("tea_a2 HTTP API", markdown),
+          "text/html; charset=utf-8");
+    res.set_header("Cache-Control", "no-store");
+}
+
+void ApiServer::Impl::handle_meta_root(const httplib::Request& req, httplib::Response& res) {
+    const std::string name = req.matches[1].str();
+    if (name == "favicon.ico") {
+      // 有图标就发（web/favicon.ico 在构建期嵌进去了）；没有也不算错：
+      // 老浏览器天天来问这个路径，204 比 404 安静。
+      if (!serve_asset("favicon.ico", res)) res.status = 204;
+      return;
+    }
+    if (!serve_asset(name, res)) {
+      send_error(res, 404, "not_found", "no such asset: " + name);
+    }
+}
+
+
+void ApiServer::Impl::handle_meta_status(const httplib::Request& req, httplib::Response& res) {
     if (!api_token.empty() && !secret_equals(request_token(req), api_token)) {
       send_error(res, 401, "unauthorized",
-                 "this device's fleet channel needs the API token (Authorization: Bearer <token>)");
+       "this device's fleet channel needs the API token (Authorization: Bearer <token>)");
       return;
     }
     const EnvironmentInfo& env = machine_environment();
@@ -381,15 +404,15 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
         bool any_ready = false;
         nlohmann::json array = nlohmann::json::array();
         for (std::vector<TunnelController::TunnelInfo>::const_iterator it = tunnels.begin();
-             it != tunnels.end(); ++it) {
-          if (it->state == "ready") any_ready = true;
-          nlohmann::json item;
-          item["session"] = it->session;
-          item["state"] = it->state;
-          item["wait_timeout"] = it->wait_timeout;
-          item["created_at"] = it->created_at;
-          item["expires_in"] = it->expires_at > now ? it->expires_at - now : 0;
-          array.push_back(item);
+   it != tunnels.end(); ++it) {
+if (it->state == "ready") any_ready = true;
+nlohmann::json item;
+item["session"] = it->session;
+item["state"] = it->state;
+item["wait_timeout"] = it->wait_timeout;
+item["created_at"] = it->created_at;
+item["expires_in"] = it->expires_at > now ? it->expires_at - now : 0;
+array.push_back(item);
         }
         mqtt_status["tunnels"] = array;
         mqtt_status["tunnel"] = any_ready ? std::string("ready") : std::string("stopped");
@@ -401,19 +424,19 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
       j["mqtt"] = mqtt_status;
     }
     send_json(res, j);
-  });
+}
 
-  svr.Post("/api/exec", [this](const httplib::Request& req, httplib::Response& res) {
+void ApiServer::Impl::handle_meta_exec(const httplib::Request& req, httplib::Response& res) {
     if (api_token.empty()) {
       // No token => no fleet channel. 404, not 403: the route is not part of
       // this build's surface at all.
       send_error(res, 404, "not_found",
-                 "this device has no fleet channel (start it with --api-token <token>)");
+       "this device has no fleet channel (start it with --api-token <token>)");
       return;
     }
     if (!secret_equals(request_token(req), api_token)) {
       send_error(res, 401, "unauthorized",
-                 "the fleet channel needs the API token (Authorization: Bearer <token>)");
+       "the fleet channel needs the API token (Authorization: Bearer <token>)");
       return;
     }
     nlohmann::json body;
@@ -438,7 +461,7 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
     const std::string cwd = json_string(body, "cwd");
     if (!cwd.empty()) {
       options.cwd = path_is_absolute(cwd) ? path_absolute(cwd)
-                                           : path_join(config->tea_home, cwd);
+                                 : path_join(config->tea_home, cwd);
     }
     LOG_INFO("fleet: exec \"", sanitize_for_terminal(command), "\"");
     const CommandResult run = run_command(options);
@@ -452,7 +475,6 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
     j["shell"] = run.shell_used;
     if (!run.ok) j["error"] = run.error;
     send_json(res, j);
-  });
-
 }
+
 }  // namespace tea

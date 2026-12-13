@@ -32,147 +32,24 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   });
 
   svr.Post("/api/workspaces", [this](const httplib::Request& req, httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string path = json_string(body, "path");
-    if (path.empty()) {
-      send_error(res, 400, "bad_request", "'path' is required");
-      return;
-    }
-    // The UI asks the user for a complete path. A relative one would silently
-    // resolve against the server's cwd (and `create` would happily mkdir there),
-    // which is not something the person typing it can see, so refuse it up front
-    // with a message that shows the expected shape.
-    //
-    // `~` and `$HOME` are expanded first (expand_user), so they count as
-    // complete paths: they name the **server's** home directory, which is the
-    // one the agent can actually work in.
-    const std::string expanded_path = expand_user(trim(path));
-    if (!path_is_absolute(expanded_path)) {
-      send_error(res, 400, "bad_request",
-                 "workspace path must be a full path, e.g. /home/me/project or "
-                 "C:\\Users\\me\\project (got '" + trim(path) + "'; ~ and $HOME are "
-                 "expanded to the server's home directory)");
-      return;
-    }
-    // `create: true` lets the UI offer "the directory does not exist, create
-    // it?" instead of dead-ending on a typo-free new project path.
-    nlohmann::json::const_iterator create_it = body.find("create");
-    if (create_it != body.end() && create_it->is_boolean() && create_it->get<bool>()) {
-      const std::string expanded = path_absolute(expanded_path);
-      if (!path_exists(expanded)) {
-        if (!make_dirs(expanded)) {
-          send_error(res, 400, "workspace_error", "cannot create directory " + expanded);
-          return;
-        }
-        LOG_INFO("workspace: created directory ", expanded);
-      }
-    }
-    std::string err;
-    WorkspaceEntry* entry = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      entry = registry->add(path, json_string(body, "name"), &err);
-      if (!entry) {
-        send_error(res, 400, "workspace_error", err);
-        return;
-      }
-      registry->refresh_flags();
-      // Materialise .tea_agent_run/ right away, like the CLI does.
-      Workspace ws;
-      std::string open_err;
-      if (!ws.open(*entry, config->settings, &open_err)) {
-        LOG_WARN("workspace: ", open_err);
-      }
-      nlohmann::json out = entry->to_json();
-      // Two things can go wrong that do not show up on their own later, so
-      // they are reported here, where the user is looking:
-      //   * the workspace cannot be written to (a sandbox, a read-only mount):
-      //     every session in it would fail;
-      //   * the index could not be written: the registration is gone after
-      //     the next restart.
-      std::string warning;
-      if (!entry->writable && !entry->write_error.empty()) {
-        warning = "the workspace cannot be written to: " + entry->write_error;
-      }
-      if (!registry->last_save_error().empty()) {
-        if (!warning.empty()) warning += "; ";
-        warning += "the workspace index could not be saved (" + registry->index_path() +
-                   "): " + registry->last_save_error() +
-                   " - the registration is lost when the app restarts";
-      }
-      if (!warning.empty()) out["warning"] = warning;
-      send_json(res, out);
-    }
+            handle_workspace_workspaces(req, res);
   });
 
   // "这个工作区现在在用" —— 列表按「最近用过的在前」排，这个路由就是那个信号。
   // 切到哪个工作区，网页就调它一下；一轮在里面跑起来时也会记一次。
   svr.Post(R"(/api/workspaces/([^/]+)/touch)",
            [this](const httplib::Request& req, httplib::Response& res) {
-             const std::string id = req.matches[1].str();
-             bool ok = false;
-             {
-               std::lock_guard<std::mutex> lock(mu);
-               ok = registry->touch(id);
-             }
-             if (!ok) {
-               send_error(res, 404, "not_found", "no workspace with this id: " + id);
-               return;
-             }
-             send_ok(res);
+            handle_workspace_root(req, res);
            });
 
   svr.Delete(R"(/api/workspaces/([^/]+))",
              [this](const httplib::Request& req, httplib::Response& res) {
-               const std::string id = req.matches[1].str();
-               std::string err;
-               {
-                 std::lock_guard<std::mutex> lock(mu);
-                 if (!registry->remove(id, &err)) {
-                   send_error(res, 404, "not_found", err);
-                   return;
-                 }
-               }
-               send_ok(res);
+            handle_workspace_root_2(req, res);
              });
 
   svr.Get(R"(/api/workspaces/([^/]+)/tree)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            const std::string id = req.matches[1].str();
-            Workspace ws;
-            std::string err;
-            if (!open_workspace_or_404(id, &ws, res, &err)) return;
-            const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-            const std::string target = rel.empty() ? ws.root() : ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              send_error(res, 400, "bad_path", err);
-              return;
-            }
-            if (!path_is_dir(target)) {
-              send_error(res, 400, "not_a_directory", "not a directory: " + rel);
-              return;
-            }
-            std::vector<DirEntryInfo> entries;
-            if (!list_directory(target, &entries, &err)) {
-              send_error(res, 400, "list_failed", err);
-              return;
-            }
-            nlohmann::json list = nlohmann::json::array();
-            for (std::size_t i = 0; i < entries.size(); ++i) {
-              nlohmann::json e = nlohmann::json::object();
-              e["name"] = entries[i].name;
-              e["path"] = ws.display_path(entries[i].path);
-              e["type"] = entries[i].is_dir ? "dir" : "file";
-              e["size"] = entries[i].size;
-              e["mtime"] = entries[i].mtime;
-              list.push_back(e);
-            }
-            nlohmann::json j = nlohmann::json::object();
-            j["path"] = (target == ws.root()) ? std::string() : ws.display_path(target);
-            j["root"] = ws.root();
-            j["entries"] = list;
-            send_json(res, j);
+            handle_workspace_root_3(req, res);
           });
 
   // ---- workspace search ----------------------------------------------------
@@ -180,126 +57,12 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // The query is compared byte for byte (no regex, no glob) - see SearchQuery.
   svr.Get(R"(/api/workspaces/([^/]+)/search)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            const std::string id = req.matches[1].str();
-            Workspace ws;
-            std::string err;
-            if (!open_workspace_or_404(id, &ws, res, &err)) return;
-            const std::string q = trim(req.has_param("q") ? req.get_param_value("q") : "");
-            if (q.empty()) {
-              send_error(res, 400, "bad_request", "'q' is required");
-              return;
-            }
-
-            SearchQuery query;
-            query.text = q;
-            query.subpath = req.has_param("path") ? req.get_param_value("path") : "";
-
-            // scope: name | content | both (default both)
-            const std::string scope =
-                to_lower(trim(req.has_param("scope") ? req.get_param_value("scope") : "both"));
-            if (scope == "name" || scope == "names" || scope == "path") {
-              query.names = true;
-              query.content = false;
-            } else if (scope == "content" || scope == "text" || scope == "body") {
-              query.names = false;
-              query.content = true;
-            } else if (scope == "both" || scope.empty()) {
-              query.names = true;
-              query.content = true;
-            } else {
-              send_error(res, 400, "bad_request",
-                         "scope must be one of: name, content, both (got '" + scope + "')");
-              return;
-            }
-
-            // exact=1 => 完全匹配: the whole string has to be equal.
-            query.whole = req.has_param("exact") &&
-                          (req.get_param_value("exact") == "1" ||
-                           req.get_param_value("exact") == "true");
-            // case=1 => case sensitive (default: not).
-            query.case_sensitive = req.has_param("case") &&
-                                   (req.get_param_value("case") == "1" ||
-                                    req.get_param_value("case") == "true");
-            // regex=1 => the query is a pattern (ECMAScript syntax). A
-            // pattern matches file content only - the scope asked for is
-            // ignored on purpose.
-            query.regex = req.has_param("regex") &&
-                          (req.get_param_value("regex") == "1" ||
-                           req.get_param_value("regex") == "true");
-            if (query.regex) {
-                query.names = false;
-                query.content = true;
-            }
-            if (req.has_param("limit")) {
-              const long long limit = atoll(req.get_param_value("limit").c_str());
-              if (limit > 0) {
-                query.max_results = static_cast<std::size_t>(
-                    limit > 500 ? 500 : limit);
-              }
-            }
-
-            const SearchResults found = ws.search(query);
-            if (!found.error.empty()) {
-                // A pattern that does not compile is the caller's mistake:
-                // say so instead of answering "no matches".
-                send_error(res, 400, "bad_request", found.error);
-                return;
-            }
-            nlohmann::json list = nlohmann::json::array();
-            for (std::size_t i = 0; i < found.hits.size(); ++i) {
-              list.push_back(found.hits[i].to_json());
-            }
-            nlohmann::json j = nlohmann::json::object();
-            j["query"] = q;
-            j["scope"] = scope.empty() ? "both" : scope;
-            j["exact"] = query.whole;
-            j["case_sensitive"] = query.case_sensitive;
-            j["regex"] = query.regex;
-            j["path"] = query.subpath;
-            j["root"] = ws.root();
-            j["results"] = list;
-            j["count"] = found.hits.size();
-            j["files_scanned"] = found.files_scanned;
-            j["truncated"] = found.truncated;
-            j["files_skipped"] = found.files_skipped;
-            send_json(res, j);
+            handle_workspace_root_4(req, res);
           });
 
   svr.Get(R"(/api/workspaces/([^/]+)/file)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-            if (rel.empty()) {
-              send_error(res, 400, "bad_request", "'path' is required");
-              return;
-            }
-            const std::string target = ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              send_error(res, 400, "bad_path", err);
-              return;
-            }
-            if (!path_is_file(target)) {
-              send_error(res, 404, "not_found",
-                         path_exists(target) ? "not a regular file" : "file not found");
-              return;
-            }
-            std::string content;
-            bool truncated = false;
-            if (!read_file(target, &content, kFileReadLimit, &truncated)) {
-              send_error(res, 400, "read_failed", "cannot read " + rel);
-              return;
-            }
-            nlohmann::json j = nlohmann::json::object();
-            j["path"] = ws.display_path(target);
-            j["size"] = file_size(target);
-            j["truncated"] = truncated;
-            j["content"] = content;
-            // 二进制文件没有"内容"可言：把它们当文本显示出来只是一屏乱码，
-            // 预览页据此改成「这是二进制文件」加一个下载入口。
-            j["binary"] = looks_binary(content);
-            send_json(res, j);
+            handle_workspace_root_5(req, res);
           });
 
   // ---- raw file bytes ----------------------------------------------------
@@ -307,42 +70,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // directly, so they need a binary route; `/file` stays JSON-only.
   svr.Get(R"(/api/workspaces/([^/]+)/raw)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-            if (rel.empty()) {
-              send_error(res, 400, "bad_request", "'path' is required");
-              return;
-            }
-            const std::string target = ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              // resolve_path enforces the workspace boundary: ../.. is refused
-              // here and never reaches the read below.
-              send_error(res, 403, "forbidden", err);
-              return;
-            }
-            if (!path_is_file(target)) {
-              send_error(res, 404, "not_found",
-                         path_exists(target) ? "not a regular file" : "file not found");
-              return;
-            }
-            const uint64_t size = file_size(target);
-            if (size > kRawReadLimit) {
-              send_error(res, 413, "too_large",
-                         "file is larger than 16 MB; use /file for a truncated view");
-              return;
-            }
-            std::string bytes;
-            // The bytes of a picture go to the browser as they are: trimming
-            // them would hand out a file the browser cannot decode.
-            if (!read_file_binary(target, &bytes)) {
-              send_error(res, 400, "read_failed", "cannot read " + rel);
-              return;
-            }
-            res.set_header("Cache-Control", "no-store");
-            res.set_header("Access-Control-Allow-Origin", "*");
-            res.set_content(bytes, raw_mime_for(target));
+            handle_workspace_root_6(req, res);
           });
 
   // ---- download (attachment, streamed) -----------------------------------
@@ -351,64 +79,12 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // hands the file to the client as an attachment and streams it from disk.
   svr.Get(R"(/api/workspaces/([^/]+)/download)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-            if (rel.empty()) {
-              send_error(res, 400, "bad_request", "'path' is required");
-              return;
-            }
-            const std::string target = ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              send_error(res, 403, "forbidden", err);
-              return;
-            }
-            if (!path_is_file(target)) {
-              send_error(res, 404, "not_found",
-                         path_exists(target) ? "not a regular file" : "file not found");
-              return;
-            }
-            const uint64_t size = file_size(target);
-            // `inline=1` renders in place (a video, a PDF) instead of saving.
-            const bool inline_file = req.has_param("inline") &&
-                                     (req.get_param_value("inline") == "1" ||
-                                      req.get_param_value("inline") == "true");
-            const std::string mime = raw_mime_for(target);
-            LOG_INFO("download: ", ws.display_path(target), " (", human_size(size), ", ",
-                     mime, ")");
-            if (!stream_file_attachment(res, target, inline_file)) {
-              send_error(res, 500, "io_error", "cannot open " + rel);
-              return;
-            }
+            handle_workspace_root_7(req, res);
           });
 
   svr.Put(R"(/api/workspaces/([^/]+)/file)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            nlohmann::json body;
-            Workspace ws;
-            std::string err;
-            if (!route_input(req, res, &body, &ws, &err)) return;
-            const std::string rel = json_string(body, "path");
-            if (rel.empty()) {
-              send_error(res, 400, "bad_request", "'path' is required");
-              return;
-            }
-            const std::string target = ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              send_error(res, 400, "bad_path", err);
-              return;
-            }
-            const std::string content = json_string(body, "content");
-            if (!write_file(target, content, false, &err)) {
-              send_error(res, 400, "write_failed", err);
-              return;
-            }
-            nlohmann::json j = nlohmann::json::object();
-            j["ok"] = true;
-            j["bytes"] = static_cast<long long>(content.size());
-            j["size"] = file_size(target);
-            send_json(res, j);
+            handle_workspace_root_8(req, res);
           });
 
   // ---- destroy: delete every trace ---------------------------------------
@@ -421,35 +97,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   });
 
   svr.Post("/api/destroy", [this](const httplib::Request& req, httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const bool confirmed = (body.contains("confirm") &&
-                            ((body["confirm"].is_boolean() && body["confirm"].get<bool>()) ||
-                             (body["confirm"].is_string() &&
-                              body["confirm"].get<std::string>() == "destroy")));
-    if (!confirmed) {
-      send_error(res, 400, "not_confirmed",
-                 "this deletes the tea home and every workspace's .tea_agent_run; "
-                 "send {\"confirm\": \"destroy\"} to proceed");
-      return;
-    }
-    // A running turn would keep writing sessions/trajectories into directories
-    // that no longer exist (and could recreate them).
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (auto it = turns.begin(); it != turns.end(); ++it) {
-        if (it->second && !it->second->finished()) {
-          send_error(res, 409, "turn_running",
-                     "a chat turn is still running; stop it before destroying the state");
-          return;
-        }
-      }
-    }
-    nlohmann::json result = destroy_all();
-    LOG_WARN("destroy: removed ", result["removed"].size(), " path(s), skipped ",
-             result["skipped"].size(), ", failed ", result["failed"].size(),
-             "; the agent is back to its unconfigured state");
-    send_json(res, result);
+            handle_workspace_destroy(req, res);
   });
 
   // ---- system prompt (per workspace) -------------------------------------
@@ -459,35 +107,12 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // system_prompt, then the built-in rules).
   svr.Get(R"(/api/workspaces/([^/]+)/system-prompt)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            send_json(res, system_prompt_info(ws));
+            handle_workspace_root_9(req, res);
           });
 
   svr.Put(R"(/api/workspaces/([^/]+)/system-prompt)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            nlohmann::json body;
-            Workspace ws;
-            std::string err;
-            if (!route_input(req, res, &body, &ws, &err)) return;
-            std::string content = json_string(body, "content");
-            // The editor is seeded with the persona that is currently in effect,
-            // so "saved without touching it" arrives as a copy of the default.
-            // Storing that copy would silently pin the workspace to today's
-            // default (a later change to the machine-level prompt would no
-            // longer reach it), so it is normalised back to "no override".
-            if (trim(content) == default_persona(ws)) content.clear();
-            if (!ws.save_system_prompt(content, &err)) {
-              send_error(res, 400, "bad_request", err);
-              return;
-            }
-            LOG_INFO("system prompt: rewritten from the web UI (", content.size(),
-                     " bytes; ", trim(content).empty() ? "using the default" : "workspace override",
-                     ")");
-            nlohmann::json j = system_prompt_info(ws);
-            j["ok"] = true;
-            send_json(res, j);
+            handle_workspace_root_10(req, res);
           });
 
   // ---- prompt preview ----------------------------------------------------
@@ -495,40 +120,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // operators need in order to reason about device probing and cache stability.
   svr.Get(R"(/api/workspaces/([^/]+)/prompt)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            Agent agent(config, tools);
-            Session session;
-            session.info.created_at = now_iso8601();
-            // The preview shows what the next turn really sends, so it has to
-            // carry the role the next turn would run under.
-            const RoleSet roles = ws.load_roles();
-            const Role* role = nullptr;
-            const std::string current_role = ws.current_role_id();
-            if (!current_role.empty()) role = roles.find(current_role);
-            const std::string prompt = agent.build_system_prompt(ws, session, std::string(),
-                                                                std::string(), role);
-            nlohmann::json j = nlohmann::json::object();
-    // The blocks that change during the conversation are not in the system
-    // prompt any more - they are sent as one message at the end of the
-    // context. The preview shows both, because both are what the model gets.
-    const std::string tail = agent.build_tail_block(ws, session);
-            j["system_prompt"] = prompt;
-    j["tail_context"] = tail;
-    j["tail_bytes"] = static_cast<long long>(tail.size());
-            j["role"] = role ? role->to_json() : nlohmann::json();
-            j["role_id"] = role ? role->id : std::string();
-            j["bytes"] = static_cast<long long>(prompt.size());
-            j["estimated_tokens"] = Agent::estimate_tokens(prompt);
-            j["settings_file"] = ws.settings_file();
-            j["instructions_file"] = ws.instructions_file();
-            j["system_prompt_file"] = ws.system_prompt_file();
-            j["has_instructions"] = !ws.instructions().empty();
-            bool custom_prompt = false;
-            ws.load_system_prompt(&custom_prompt);
-            j["has_system_prompt"] = custom_prompt;
-            send_json(res, j);
+            handle_workspace_root_11(req, res);
           });
 }
 void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
@@ -754,4 +346,465 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
            });
 
 }
+
+void ApiServer::Impl::handle_workspace_workspaces(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    const std::string path = json_string(body, "path");
+    if (path.empty()) {
+      send_error(res, 400, "bad_request", "'path' is required");
+      return;
+    }
+    // The UI asks the user for a complete path. A relative one would silently
+    // resolve against the server's cwd (and `create` would happily mkdir there),
+    // which is not something the person typing it can see, so refuse it up front
+    // with a message that shows the expected shape.
+    //
+    // `~` and `$HOME` are expanded first (expand_user), so they count as
+    // complete paths: they name the **server's** home directory, which is the
+    // one the agent can actually work in.
+    const std::string expanded_path = expand_user(trim(path));
+    if (!path_is_absolute(expanded_path)) {
+      send_error(res, 400, "bad_request",
+       "workspace path must be a full path, e.g. /home/me/project or "
+       "C:\\Users\\me\\project (got '" + trim(path) + "'; ~ and $HOME are "
+       "expanded to the server's home directory)");
+      return;
+    }
+    // `create: true` lets the UI offer "the directory does not exist, create
+    // it?" instead of dead-ending on a typo-free new project path.
+    nlohmann::json::const_iterator create_it = body.find("create");
+    if (create_it != body.end() && create_it->is_boolean() && create_it->get<bool>()) {
+      const std::string expanded = path_absolute(expanded_path);
+      if (!path_exists(expanded)) {
+        if (!make_dirs(expanded)) {
+send_error(res, 400, "workspace_error", "cannot create directory " + expanded);
+return;
+        }
+        LOG_INFO("workspace: created directory ", expanded);
+      }
+    }
+    std::string err;
+    WorkspaceEntry* entry = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      entry = registry->add(path, json_string(body, "name"), &err);
+      if (!entry) {
+        send_error(res, 400, "workspace_error", err);
+        return;
+      }
+      registry->refresh_flags();
+      // Materialise .tea_agent_run/ right away, like the CLI does.
+      Workspace ws;
+      std::string open_err;
+      if (!ws.open(*entry, config->settings, &open_err)) {
+        LOG_WARN("workspace: ", open_err);
+      }
+      nlohmann::json out = entry->to_json();
+      // Two things can go wrong that do not show up on their own later, so
+      // they are reported here, where the user is looking:
+      //   * the workspace cannot be written to (a sandbox, a read-only mount):
+      //     every session in it would fail;
+      //   * the index could not be written: the registration is gone after
+      //     the next restart.
+      std::string warning;
+      if (!entry->writable && !entry->write_error.empty()) {
+        warning = "the workspace cannot be written to: " + entry->write_error;
+      }
+      if (!registry->last_save_error().empty()) {
+        if (!warning.empty()) warning += "; ";
+        warning += "the workspace index could not be saved (" + registry->index_path() +
+         "): " + registry->last_save_error() +
+         " - the registration is lost when the app restarts";
+      }
+      if (!warning.empty()) out["warning"] = warning;
+      send_json(res, out);
+    }
+}
+
+void ApiServer::Impl::handle_workspace_root(const httplib::Request& req, httplib::Response& res) {
+   const std::string id = req.matches[1].str();
+   bool ok = false;
+   {
+     std::lock_guard<std::mutex> lock(mu);
+     ok = registry->touch(id);
+   }
+   if (!ok) {
+     send_error(res, 404, "not_found", "no workspace with this id: " + id);
+     return;
+   }
+   send_ok(res);
+}
+
+void ApiServer::Impl::handle_workspace_root_2(const httplib::Request& req, httplib::Response& res) {
+     const std::string id = req.matches[1].str();
+     std::string err;
+     {
+       std::lock_guard<std::mutex> lock(mu);
+       if (!registry->remove(id, &err)) {
+         send_error(res, 404, "not_found", err);
+         return;
+       }
+     }
+     send_ok(res);
+}
+
+void ApiServer::Impl::handle_workspace_root_3(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.matches[1].str();
+  Workspace ws;
+  std::string err;
+  if (!open_workspace_or_404(id, &ws, res, &err)) return;
+  const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
+  const std::string target = rel.empty() ? ws.root() : ws.resolve_path(rel, &err);
+  if (target.empty()) {
+    send_error(res, 400, "bad_path", err);
+    return;
+  }
+  if (!path_is_dir(target)) {
+    send_error(res, 400, "not_a_directory", "not a directory: " + rel);
+    return;
+  }
+  std::vector<DirEntryInfo> entries;
+  if (!list_directory(target, &entries, &err)) {
+    send_error(res, 400, "list_failed", err);
+    return;
+  }
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    nlohmann::json e = nlohmann::json::object();
+    e["name"] = entries[i].name;
+    e["path"] = ws.display_path(entries[i].path);
+    e["type"] = entries[i].is_dir ? "dir" : "file";
+    e["size"] = entries[i].size;
+    e["mtime"] = entries[i].mtime;
+    list.push_back(e);
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["path"] = (target == ws.root()) ? std::string() : ws.display_path(target);
+  j["root"] = ws.root();
+  j["entries"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_root_4(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.matches[1].str();
+  Workspace ws;
+  std::string err;
+  if (!open_workspace_or_404(id, &ws, res, &err)) return;
+  const std::string q = trim(req.has_param("q") ? req.get_param_value("q") : "");
+  if (q.empty()) {
+    send_error(res, 400, "bad_request", "'q' is required");
+    return;
+  }
+
+  SearchQuery query;
+  query.text = q;
+  query.subpath = req.has_param("path") ? req.get_param_value("path") : "";
+
+  // scope: name | content | both (default both)
+  const std::string scope =
+      to_lower(trim(req.has_param("scope") ? req.get_param_value("scope") : "both"));
+  if (scope == "name" || scope == "names" || scope == "path") {
+    query.names = true;
+    query.content = false;
+  } else if (scope == "content" || scope == "text" || scope == "body") {
+    query.names = false;
+    query.content = true;
+  } else if (scope == "both" || scope.empty()) {
+    query.names = true;
+    query.content = true;
+  } else {
+    send_error(res, 400, "bad_request",
+               "scope must be one of: name, content, both (got '" + scope + "')");
+    return;
+  }
+
+  // exact=1 => 完全匹配: the whole string has to be equal.
+  query.whole = req.has_param("exact") &&
+                (req.get_param_value("exact") == "1" ||
+                 req.get_param_value("exact") == "true");
+  // case=1 => case sensitive (default: not).
+  query.case_sensitive = req.has_param("case") &&
+                         (req.get_param_value("case") == "1" ||
+                          req.get_param_value("case") == "true");
+  // regex=1 => the query is a pattern (ECMAScript syntax). A
+  // pattern matches file content only - the scope asked for is
+  // ignored on purpose.
+  query.regex = req.has_param("regex") &&
+                (req.get_param_value("regex") == "1" ||
+                 req.get_param_value("regex") == "true");
+  if (query.regex) {
+      query.names = false;
+      query.content = true;
+  }
+  if (req.has_param("limit")) {
+    const long long limit = atoll(req.get_param_value("limit").c_str());
+    if (limit > 0) {
+      query.max_results = static_cast<std::size_t>(
+          limit > 500 ? 500 : limit);
+    }
+  }
+
+  const SearchResults found = ws.search(query);
+  if (!found.error.empty()) {
+      // A pattern that does not compile is the caller's mistake:
+      // say so instead of answering "no matches".
+      send_error(res, 400, "bad_request", found.error);
+      return;
+  }
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < found.hits.size(); ++i) {
+    list.push_back(found.hits[i].to_json());
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["query"] = q;
+  j["scope"] = scope.empty() ? "both" : scope;
+  j["exact"] = query.whole;
+  j["case_sensitive"] = query.case_sensitive;
+  j["regex"] = query.regex;
+  j["path"] = query.subpath;
+  j["root"] = ws.root();
+  j["results"] = list;
+  j["count"] = found.hits.size();
+  j["files_scanned"] = found.files_scanned;
+  j["truncated"] = found.truncated;
+  j["files_skipped"] = found.files_skipped;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_root_5(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
+  if (rel.empty()) {
+    send_error(res, 400, "bad_request", "'path' is required");
+    return;
+  }
+  const std::string target = ws.resolve_path(rel, &err);
+  if (target.empty()) {
+    send_error(res, 400, "bad_path", err);
+    return;
+  }
+  if (!path_is_file(target)) {
+    send_error(res, 404, "not_found",
+               path_exists(target) ? "not a regular file" : "file not found");
+    return;
+  }
+  std::string content;
+  bool truncated = false;
+  if (!read_file(target, &content, kFileReadLimit, &truncated)) {
+    send_error(res, 400, "read_failed", "cannot read " + rel);
+    return;
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["path"] = ws.display_path(target);
+  j["size"] = file_size(target);
+  j["truncated"] = truncated;
+  j["content"] = content;
+  // 二进制文件没有"内容"可言：把它们当文本显示出来只是一屏乱码，
+  // 预览页据此改成「这是二进制文件」加一个下载入口。
+  j["binary"] = looks_binary(content);
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_root_6(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
+  if (rel.empty()) {
+    send_error(res, 400, "bad_request", "'path' is required");
+    return;
+  }
+  const std::string target = ws.resolve_path(rel, &err);
+  if (target.empty()) {
+    // resolve_path enforces the workspace boundary: ../.. is refused
+    // here and never reaches the read below.
+    send_error(res, 403, "forbidden", err);
+    return;
+  }
+  if (!path_is_file(target)) {
+    send_error(res, 404, "not_found",
+               path_exists(target) ? "not a regular file" : "file not found");
+    return;
+  }
+  const uint64_t size = file_size(target);
+  if (size > kRawReadLimit) {
+    send_error(res, 413, "too_large",
+               "file is larger than 16 MB; use /file for a truncated view");
+    return;
+  }
+  std::string bytes;
+  // The bytes of a picture go to the browser as they are: trimming
+  // them would hand out a file the browser cannot decode.
+  if (!read_file_binary(target, &bytes)) {
+    send_error(res, 400, "read_failed", "cannot read " + rel);
+    return;
+  }
+  res.set_header("Cache-Control", "no-store");
+  res.set_header("Access-Control-Allow-Origin", "*");
+  res.set_content(bytes, raw_mime_for(target));
+}
+
+void ApiServer::Impl::handle_workspace_root_7(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
+  if (rel.empty()) {
+    send_error(res, 400, "bad_request", "'path' is required");
+    return;
+  }
+  const std::string target = ws.resolve_path(rel, &err);
+  if (target.empty()) {
+    send_error(res, 403, "forbidden", err);
+    return;
+  }
+  if (!path_is_file(target)) {
+    send_error(res, 404, "not_found",
+               path_exists(target) ? "not a regular file" : "file not found");
+    return;
+  }
+  const uint64_t size = file_size(target);
+  // `inline=1` renders in place (a video, a PDF) instead of saving.
+  const bool inline_file = req.has_param("inline") &&
+                           (req.get_param_value("inline") == "1" ||
+                            req.get_param_value("inline") == "true");
+  const std::string mime = raw_mime_for(target);
+  LOG_INFO("download: ", ws.display_path(target), " (", human_size(size), ", ",
+           mime, ")");
+  if (!stream_file_attachment(res, target, inline_file)) {
+    send_error(res, 500, "io_error", "cannot open " + rel);
+    return;
+  }
+}
+
+void ApiServer::Impl::handle_workspace_root_8(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json body;
+  Workspace ws;
+  std::string err;
+  if (!route_input(req, res, &body, &ws, &err)) return;
+  const std::string rel = json_string(body, "path");
+  if (rel.empty()) {
+    send_error(res, 400, "bad_request", "'path' is required");
+    return;
+  }
+  const std::string target = ws.resolve_path(rel, &err);
+  if (target.empty()) {
+    send_error(res, 400, "bad_path", err);
+    return;
+  }
+  const std::string content = json_string(body, "content");
+  if (!write_file(target, content, false, &err)) {
+    send_error(res, 400, "write_failed", err);
+    return;
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["bytes"] = static_cast<long long>(content.size());
+  j["size"] = file_size(target);
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_destroy(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    const bool confirmed = (body.contains("confirm") &&
+                  ((body["confirm"].is_boolean() && body["confirm"].get<bool>()) ||
+                   (body["confirm"].is_string() &&
+                    body["confirm"].get<std::string>() == "destroy")));
+    if (!confirmed) {
+      send_error(res, 400, "not_confirmed",
+       "this deletes the tea home and every workspace's .tea_agent_run; "
+       "send {\"confirm\": \"destroy\"} to proceed");
+      return;
+    }
+    // A running turn would keep writing sessions/trajectories into directories
+    // that no longer exist (and could recreate them).
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      for (auto it = turns.begin(); it != turns.end(); ++it) {
+        if (it->second && !it->second->finished()) {
+send_error(res, 409, "turn_running",
+           "a chat turn is still running; stop it before destroying the state");
+return;
+        }
+      }
+    }
+    nlohmann::json result = destroy_all();
+    LOG_WARN("destroy: removed ", result["removed"].size(), " path(s), skipped ",
+   result["skipped"].size(), ", failed ", result["failed"].size(),
+   "; the agent is back to its unconfigured state");
+    send_json(res, result);
+}
+
+void ApiServer::Impl::handle_workspace_root_9(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  send_json(res, system_prompt_info(ws));
+}
+
+void ApiServer::Impl::handle_workspace_root_10(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json body;
+  Workspace ws;
+  std::string err;
+  if (!route_input(req, res, &body, &ws, &err)) return;
+  std::string content = json_string(body, "content");
+  // The editor is seeded with the persona that is currently in effect,
+  // so "saved without touching it" arrives as a copy of the default.
+  // Storing that copy would silently pin the workspace to today's
+  // default (a later change to the machine-level prompt would no
+  // longer reach it), so it is normalised back to "no override".
+  if (trim(content) == default_persona(ws)) content.clear();
+  if (!ws.save_system_prompt(content, &err)) {
+    send_error(res, 400, "bad_request", err);
+    return;
+  }
+  LOG_INFO("system prompt: rewritten from the web UI (", content.size(),
+           " bytes; ", trim(content).empty() ? "using the default" : "workspace override",
+           ")");
+  nlohmann::json j = system_prompt_info(ws);
+  j["ok"] = true;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_root_11(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  Agent agent(config, tools);
+  Session session;
+  session.info.created_at = now_iso8601();
+  // The preview shows what the next turn really sends, so it has to
+  // carry the role the next turn would run under.
+  const RoleSet roles = ws.load_roles();
+  const Role* role = nullptr;
+  const std::string current_role = ws.current_role_id();
+  if (!current_role.empty()) role = roles.find(current_role);
+  const std::string prompt = agent.build_system_prompt(ws, session, std::string(),
+                                                      std::string(), role);
+  nlohmann::json j = nlohmann::json::object();
+    // The blocks that change during the conversation are not in the system
+    // prompt any more - they are sent as one message at the end of the
+    // context. The preview shows both, because both are what the model gets.
+    const std::string tail = agent.build_tail_block(ws, session);
+  j["system_prompt"] = prompt;
+    j["tail_context"] = tail;
+    j["tail_bytes"] = static_cast<long long>(tail.size());
+  j["role"] = role ? role->to_json() : nlohmann::json();
+  j["role_id"] = role ? role->id : std::string();
+  j["bytes"] = static_cast<long long>(prompt.size());
+  j["estimated_tokens"] = Agent::estimate_tokens(prompt);
+  j["settings_file"] = ws.settings_file();
+  j["instructions_file"] = ws.instructions_file();
+  j["system_prompt_file"] = ws.system_prompt_file();
+  j["has_instructions"] = !ws.instructions().empty();
+  bool custom_prompt = false;
+  ws.load_system_prompt(&custom_prompt);
+  j["has_system_prompt"] = custom_prompt;
+  send_json(res, j);
+}
+
 }  // namespace tea

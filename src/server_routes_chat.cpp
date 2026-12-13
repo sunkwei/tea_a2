@@ -7,468 +7,7 @@ namespace tea {
 void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   // ---- chat (SSE) --------------------------------------------------------
   svr.Post("/api/chat", [this](const httplib::Request& req, httplib::Response& res) {
-    // The process is restarting: the turns that are already running are being
-    // finished first. A new one would die with the process, so it is refused
-    // with a reason instead of pretending to work.
-    if (draining.load()) {
-      send_error(res, 503, "shutting_down",
-                 "the agent is restarting; the running turns are being finished first - "
-                 "try again in a moment");
-      return;
-    }
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-
-    // "async": the caller submits the turn and walks away. It gets a handle
-    // back (202) and asks later how it went. Without the flag the route
-    // behaves exactly as before: one SSE stream, held until the turn ends.
-    bool async_submit = false;
-    if (body.contains("async")) {
-      if (!body["async"].is_boolean()) {
-        send_error(res, 400, "bad_request", "'async' must be true or false");
-        return;
-      }
-      async_submit = body["async"].get<bool>();
-    }
-
-    // ---- the idempotency key -------------------------------------------
-    // The same request asked twice is one request: the answer is remembered
-    // (in the tea home, so it survives a restart), and a retry gets it back
-    // instead of starting a second turn. The key may come in the header or
-    // in the body - the task queue sends both.
-    nlohmann::json fingerprint_body = body;
-    fingerprint_body.erase("idempotency_key");
-    IdempotencyContext idem(
-        idempotency.get(),
-        idempotency_key_of(req.get_header_value("Idempotency-Key"),
-                           json_string(body, "idempotency_key")),
-        idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res);
-    if (idem.done()) return;          // the answer was replayed, or it conflicts
-    if (!idem.replay_turn_id().empty()) {
-      // The same request: the turn it started is still known. Follow it
-      // instead of starting a new one.
-      std::shared_ptr<ChatTurn> earlier = find_turn_by_id(idem.replay_turn_id());
-      if (earlier) {
-        LOG_INFO("chat: the idempotency key names a turn that already exists: ",
-                 idem.replay_turn_id());
-        if (async_submit) {
-          // The same answer as the first time: the same turn, the same
-          // handle, the same 202.
-          if (!idem.replay_body().empty()) {
-            res.status = idem.replay_status();
-            res.set_header("Access-Control-Allow-Origin", "*");
-            res.set_header("Cache-Control", "no-store");
-            res.set_content(idem.replay_body(), "application/json; charset=utf-8");
-          }
-          return;
-        }
-        follow_turn(req, res, earlier, 0, true);
-        return;
-      }
-      // The turn is gone (the server restarted): the work died with it, so
-      // it has to be done again. The remembered answer is replaced below.
-      LOG_INFO("chat: the turn of the idempotency key is gone: ", idem.replay_turn_id());
-    }
-
-    if (!config->loaded) {
-      send_error(res, 409, "config_missing",
-                 "no provider.yaml is configured yet; upload it in the web UI");
-      return;
-    }
-    const std::string message = json_string(body, "message");
-    // A message may be image-only ("look at this"), so emptiness is checked
-    // after the attachments are parsed below.
-    nlohmann::json::const_iterator images_it = body.find("images");
-    const nlohmann::json images_json =
-        images_it != body.end() ? *images_it : nlohmann::json();
-    // An empty "images": [] must not turn into an empty turn.
-    if (trim(message).empty() && (!images_json.is_array() || images_json.empty())) {
-      send_error(res, 400, "bad_request", "'message' is required");
-      return;
-    }
-    const std::string workspace_id = json_string(body, "workspace_id");
-    if (workspace_id.empty()) {
-      send_error(res, 400, "bad_request", "'workspace_id' is required");
-      return;
-    }
-    const std::string requested_session = request_session_id(req, body);
-    bool interrupt = false;
-    if (body.contains("interrupt")) {
-      if (!body["interrupt"].is_boolean()) {
-        send_error(res, 400, "bad_request", "'interrupt' must be true or false");
-        return;
-      }
-      interrupt = body["interrupt"].get<bool>();
-    }
-
-    // "insert": when the message takes effect.
-    //   "after" (the default): the message waits for the running turn to end
-    //     and then starts a turn of its own - the running turn is not
-    //     disturbed at all.
-    //   "now": the running turn adopts the message before its next model
-    //     request, so the tool calls it decides next already know about it.
-    InsertMode insert_mode = InsertMode::kAfter;
-    {
-      nlohmann::json::const_iterator it = body.find("insert");
-      if (it != body.end() && !it->is_null()) {
-        if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), &insert_mode)) {
-          send_error(res, 400, "bad_request",
-                     "'insert' must be \"after\" (the message waits for the running turn to "
-                     "end) or \"now\" (the running turn takes it before its next tool call)");
-          return;
-        }
-      }
-    }
-
-    // ---- same-session policy: queue by default, replace only on request -----
-    //
-    // Two windows on one topic are a feature, so a second message must not
-    // silently throw away what the other window (or the other machine) is
-    // watching. Default: the message joins the **session's** queue. By default
-    // it waits for the running turn to end and then starts a turn of its own;
-    // with {"insert": "now"} the running turn adopts it before its next model
-    // request. POST /api/chat/queue does the same, so this route answers with
-    // the same shape and the UI shows the queue strip.
-    //
-    // Replacing the turn needs `{"interrupt": true}`, and even then the old
-    // worker is waited for: it owns its own Session copy and writes it wholesale,
-    // so starting the replacement before it finished used to wipe the new
-    // question and answer off disk (reproducible with
-    // .tea_agent_run/scripts/same_session_race.py). Waiting also means the
-    // replacement loads the session the old turn actually left behind.
-    if (!requested_session.empty()) {
-      std::shared_ptr<ChatTurn> running = find_turn(requested_session);
-      if (running && !running->finished()) {
-        if (!interrupt) {
-          if (images_json.is_array() && !images_json.empty()) {
-            send_error(res, 409, "images_not_queued",
-                       "this session's turn is still running, and a queued message cannot carry "
-                       "images; wait for it to finish, or send {\"interrupt\": true} to replace it");
-            return;
-          }
-          QueuedPrompt queued;
-          queued.id = make_id("q_");
-          queued.text = trim(message);
-          queued.created_at = now_iso8601();
-          queued.mode = insert_mode;
-          if (!queue_message(requested_session, queued)) {
-            // The turn closed between the check and the push: fall through and
-            // start a fresh turn instead of dropping the message.
-            LOG_INFO("chat: session ", requested_session,
-                     " finished just as the message was queued; starting a new turn");
-          } else {
-            std::shared_ptr<InsertQueue> queue = session_queue(requested_session);
-            const int pending = queue ? static_cast<int>(queue->size()) : 0;
-            LOG_INFO("chat: queued message ", queued.id, " (", insert_mode_name(insert_mode),
-                     ") for the running turn of session ", requested_session, " (", pending,
-                     " pending)");
-            // The other windows of this session show the queue strip too.
-            nlohmann::json queued_event = nlohmann::json::object();
-            queued_event["type"] = "queue_queued";
-            queued_event["id"] = queued.id;
-            queued_event["content"] = queued.text;
-            queued_event["insert"] = insert_mode_name(insert_mode);
-            queued_event["created_at"] = queued.created_at;
-            queued_event["pending"] = pending;
-            running->emit_event(queued_event);
-            nlohmann::json j = nlohmann::json::object();
-            j["ok"] = true;
-            j["queued"] = {{"id", queued.id},
-                           {"content", queued.text},
-                           {"created_at", queued.created_at},
-                           {"insert", insert_mode_name(insert_mode)}};
-            j["pending"] = pending;
-            j["session_id"] = requested_session;
-            j["workspace_id"] = running->workspace_id;
-            // The client uses this to say "another window is answering; your
-            // message waits its turn" instead of pretending it started a turn.
-            j["turn_running"] = true;
-            // The handle of the turn that is already running: the queued
-            // message joins it, so that is the turn to watch.
-            j["turn_id"] = running->turn_id;
-            j["state"] = "running";
-            j["status_url"] = "/api/turns/" + running->turn_id;
-            j["events_url"] = "/api/turns/" + running->turn_id + "/events";
-            // 202 when the caller asked for a handle: the work is under way,
-            // whether it started now or joined a turn that was already running.
-            send_json(res, j, async_submit ? 202 : 200);
-            return;
-          }
-        } else {
-          running->cancel.store(true);
-          LOG_INFO("chat: interrupt requested for the running turn of session ",
-                   requested_session, "; waiting up to ", kInterruptWaitMs, " ms for it to stop");
-          const int64_t deadline = now_ms() + kInterruptWaitMs;
-          while (!running->finished() && now_ms() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-          }
-          if (!running->finished()) {
-            send_error(res, 409, "turn_still_running",
-                       "the running turn did not stop within " +
-                           std::to_string(kInterruptWaitMs / 1000) +
-                           " s (it may be inside a long tool call); it was asked to cancel - "
-                           "retry once it has stopped");
-            return;
-          }
-          // The worker is done, so dropping the entry joins immediately. Do it
-          // outside `mu`: the destructor joins, and joining under the lock would
-          // freeze every other request.
-          std::vector<std::shared_ptr<ChatTurn>> reaped;
-          {
-            std::lock_guard<std::mutex> lock(mu);
-            auto it = turns.find(requested_session);
-            if (it != turns.end() && it->second == running) {
-              reaped.push_back(it->second);
-              turns.erase(it);
-            }
-          }
-          reaped.clear();
-        }
-      }
-    }
-
-    // ---- what the turn is asked to do -------------------------------------
-    TurnSpec spec;
-    spec.workspace_id = workspace_id;
-    spec.session_id = requested_session;
-    spec.message = message;
-    spec.a2_chain = request_chain_with_self(req);
-    spec.request_id = response_request_id(res);
-    spec.provider = json_string(body, "provider");
-    spec.model = json_string(body, "model");
-    // The agent loop as a primitive: a caller that keeps its own policy may hand
-    // in the persona it wants and the tools it is willing to let the model use.
-    spec.system_prompt = trim(json_string(body, "system_prompt"));
-    // The stage profile: the one the caller named, or the workspace's current
-    // one. It is resolved when the turn starts.
-    spec.role_id = trim(json_string(body, "role"));
-    // The task this turn works on (the task queue lives in the task
-    // server, so the caller says what the work is; this side only tells the
-    // model "this turn works on that task").
-    spec.task_id = trim(json_string(body, "task_id"));
-    spec.task_context = trim(json_string(body, "task_context"));
-
-    // The tools this turn may use. The caller may name them at the top level
-    // or inside the policy block (the task queue puts them there). Naming an
-    // empty list means "no tools at all" - that is different from saying
-    // nothing about them.
-    {
-      auto tools_it = body.find("tools");
-      if (tools_it != body.end() && tools_it->is_array()) {
-        spec.tools_given = true;
-        for (std::size_t i = 0; i < tools_it->size(); ++i) {
-          if ((*tools_it)[i].is_string()) spec.tools.push_back((*tools_it)[i].get<std::string>());
-        }
-      } else {
-        nlohmann::json::const_iterator policy_it = body.find("policy");
-        if (policy_it != body.end() && policy_it->is_object()) {
-          nlohmann::json::const_iterator pol_tools = policy_it->find("tools");
-          if (pol_tools != policy_it->end() && !pol_tools->is_null() &&
-              !(pol_tools->is_array() && pol_tools->empty()) &&
-              !(pol_tools->is_string() && trim(pol_tools->get<std::string>()).empty())) {
-            spec.tools_given = true;
-            std::vector<std::string> names;
-            if (pol_tools->is_array()) {
-              for (std::size_t i = 0; i < pol_tools->size(); ++i) {
-                if (pol_tools->at(i).is_string()) names.push_back(trim(pol_tools->at(i).get<std::string>()));
-              }
-            } else if (pol_tools->is_string()) {
-              // "a, b; c" - the queue accepts that spelling too.
-              const std::string raw = trim(pol_tools->get<std::string>());
-              std::string current;
-              for (std::size_t i = 0; i <= raw.size(); ++i) {
-                const char c = i < raw.size() ? raw[i] : ',';
-                if (c == ',' || c == ';' || c == ' ') {
-                  if (!current.empty()) names.push_back(current);
-                  current.clear();
-                } else {
-                  current += c;
-                }
-              }
-            }
-            for (std::size_t i = 0; i < names.size(); ++i) {
-              if (!names[i].empty()) spec.tools.push_back(names[i]);
-            }
-          }
-        }
-      }
-    }
-    // The budget of the turn. The request may only tighten the machine's
-    // ceilings - see TurnBudget::tightened_by.
-    {
-      std::string limits_err;
-      if (!parse_turn_limits(body, &spec.budget, &limits_err)) {
-        send_error(res, 400, "bad_request", limits_err);
-        return;
-      }
-    }
-    // The model knobs for this turn (`reasoning_effort`, `temperature`, ...).
-    // The same overrides /api/llm/chat takes: a caller that drives its own
-    // policy can say "this turn thinks less" without touching the config.
-    {
-      static const char* const kKnobKeys[] = {
-          "reasoning_effort", "temperature", "top_p", "top_k",
-          "frequency_penalty", "presence_penalty", "seed", "max_tokens"};
-      for (nlohmann::json::const_iterator k = body.begin(); k != body.end(); ++k) {
-        const std::string key = k.key();
-        bool known = false;
-        for (std::size_t i = 0; i < sizeof(kKnobKeys) / sizeof(kKnobKeys[0]); ++i) {
-          if (key == kKnobKeys[i]) { known = true; break; }
-        }
-        if (known) spec.knob_overrides[key] = k.value();
-      }
-    }
-    // Extra directories the file tools may touch in this turn. A caller that
-    // drives its own policy says per task what it may work in; the grant lasts
-    // this turn only.
-    {
-      auto allow_it = body.find("allow_paths");
-      if (allow_it != body.end() && allow_it->is_array()) {
-        for (std::size_t i = 0; i < allow_it->size(); ++i) {
-          if (!(*allow_it)[i].is_string()) continue;
-          std::string one = trim((*allow_it)[i].get<std::string>());
-          if (!one.empty()) spec.allow_paths.push_back(one);
-        }
-      }
-    }
-    // The exec fence of this turn: which commands it may run. Empty => the
-    // open semantics (nothing is fenced) - a policy is opt-in.
-    {
-      nlohmann::json::const_iterator policy_it = body.find("policy");
-      if (policy_it != body.end() && policy_it->is_object()) {
-        nlohmann::json::const_iterator exec_it = policy_it->find("exec");
-        if (exec_it != policy_it->end() && exec_it->is_object()) {
-          static const char* const kLists[2] = {"allow", "deny"};
-          std::vector<std::string>* targets[2] = {&spec.exec_policy.allow,
-                                                   &spec.exec_policy.deny};
-          for (int k = 0; k < 2; ++k) {
-            nlohmann::json::const_iterator list_it = exec_it->find(kLists[k]);
-            if (list_it == exec_it->end() || !list_it->is_array()) continue;
-            for (std::size_t i = 0; i < list_it->size(); ++i) {
-              if (!(*list_it)[i].is_string()) continue;
-              const std::string pattern = trim((*list_it)[i].get<std::string>());
-              if (!pattern.empty()) targets[k]->push_back(pattern);
-            }
-          }
-        }
-      }
-    }
-
-    // ---- image attachments ------------------------------------------------
-    if (images_json.is_array() && !images_json.empty()) {
-      if (images_json.size() > kMaxImagesPerMessage) {
-        send_error(res, 400, "too_many_images",
-                   "at most " + std::to_string(kMaxImagesPerMessage) + " images per message");
-        return;
-      }
-      // Reject before doing any work if the target model cannot see images:
-      // otherwise the provider answers with a confusing 400, or silently
-      // ignores them and the user believes the model looked at the picture.
-      const ProviderInfo* pinfo =
-          config->provider(spec.provider.empty() ? config->active_provider : spec.provider);
-      std::string model_name = spec.model.empty() ? (pinfo ? pinfo->primary_model() : std::string())
-                                                  : spec.model;
-      const ModelInfo* minfo = pinfo ? pinfo->find_model(model_name) : nullptr;
-      // Mirror the agent's fallback: an unknown model name resolves to the
-      // provider's default, so a stale id in the UI must not look like "this
-      // model cannot see images".
-      if (pinfo && !minfo && !pinfo->models.empty()) {
-        model_name = pinfo->primary_model();
-        minfo = pinfo->find_model(model_name);
-      }
-      if (!pinfo || !minfo || !minfo->supports_vision) {
-        send_error(res, 400, "vision_unsupported",
-                   "model '" + (pinfo ? pinfo->name : std::string("?")) + " / " + model_name +
-                       "' does not declare supports_vision; set it in provider.yaml or pick a "
-                       "vision model before attaching images");
-        return;
-      }
-      for (std::size_t i = 0; i < images_json.size(); ++i) {
-        const nlohmann::json& item = images_json[i];
-        std::string raw;
-        if (item.is_string()) raw = item.get<std::string>();
-        else if (item.is_object()) raw = json_string(item, "data");
-        if (raw.empty()) {
-          send_error(res, 400, "bad_request", "image " + std::to_string(i + 1) + " has no data");
-          return;
-        }
-        spec.image_payloads.push_back(raw);
-      }
-    }
-
-    // ---- start the turn ---------------------------------------------------
-    TurnError launch_err;
-    std::shared_ptr<ChatTurn> turn = launch_turn(spec, &launch_err);
-    if (!turn) {
-      send_error(res, launch_err.status, launch_err.code, launch_err.message);
-      return;
-    }
-
-    // The turn this request started: a retry with the same idempotency key
-    // finds it here and follows it instead of starting a new one. The answer
-    // (the 202 body) is remembered by `send_json`; a stream has no body, so
-    // the turn itself is what is remembered.
-    if (async_submit) {
-      idem.remember_turn(turn->turn_id);
-    } else {
-      idem.save_turn(turn->turn_id);
-    }
-
-    if (async_submit) {
-      // 202: the turn is under way and the caller may walk away. The handle
-      // is how it finds out how it went (GET /api/turns/<id>), how far it got
-      // (GET /api/turns/<id>/events) and how to stop it
-      // (POST /api/turns/<id>/stop).
-      nlohmann::json j = nlohmann::json::object();
-      j["ok"] = true;
-      j["turn_id"] = turn->turn_id;
-      j["session_id"] = turn->session_id;
-      j["workspace_id"] = turn->workspace_id;
-      j["state"] = "running";
-      j["started_at"] = turn->started_at;
-      j["status_url"] = "/api/turns/" + turn->turn_id;
-      j["events_url"] = "/api/turns/" + turn->turn_id + "/events";
-      send_json(res, j, 202);
-      return;
-    }
-
-    res.set_header("Cache-Control", "no-cache");
-    res.set_header("X-Accel-Buffering", "no");
-    res.set_header("Access-Control-Allow-Origin", "*");
-    // No resource releaser here on purpose: the response ending (tab closed,
-    // laptop asleep, network dropped) must not cancel the work. Only
-    // /api/chat/stop, an explicit interrupt, or shutting the server down does
-    // that. Whoever comes back re-attaches below.
-    if (!acquire_sse_connection()) {
-      // The server is already streaming more turns than the HTTP pool can
-      // carry. The turn was created above, but a turn nobody can watch still
-      // costs model calls and replay memory, so it is stopped rather than
-      // left running blind. (The idempotency key, when the caller sent one,
-      // makes the retry the same request.)
-      turn->cancel.store(true);
-      res.set_header("Retry-After", "5");
-      send_error(res, 503, "too_many_streams",
-                 "the server is already streaming " +
-                     std::to_string(max_sse_connections()) +
-                     " turn(s); close a window and retry");
-      return;
-    }
-    if (!turn->add_subscriber()) {
-      // Cannot happen for a turn created a few lines above, but do not write an
-      // SSE response without a slot if the cap ever moves.
-      release_sse_connection();
-      send_error(res, 429, "too_many_subscribers",
-                 "too many windows are already following this turn (limit " +
-                     std::to_string(max_subscribers_per_turn()) + ")");
-      return;
-    }
-    auto sub = std::make_shared<ChatTurn::Subscriber>();
-    auto slot = std::make_shared<SubscriberSlot>(turn, true);
-    res.set_chunked_content_provider(
-        "text/event-stream; charset=utf-8",
-        gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
-          return turn->pump(sink, sub);
-        }));
+            handle_chat_chat(req, res);
   });
 
   // ---- the turn handle ---------------------------------------------------
@@ -547,162 +86,19 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   // provider gave up on. It is the operator's view after a restart - "what
   // did I lose, and how far did it get?".
   svr.Get("/api/recovery", [this](const httplib::Request& req, httplib::Response& res) {
-    const bool refresh = req.has_param("refresh") && req.get_param_value("refresh") != "0";
-    scan_recovery(refresh);
-    std::vector<RecoveredTurn> found;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::map<std::string, RecoveredTurn>::const_iterator it = recovered_turns.begin();
-           it != recovered_turns.end(); ++it) {
-        found.push_back(it->second);
-      }
-    }
-    // The sessions whose last turn never got an answer - the one case the
-    // trajectory cannot cover: the turn was cut before it wrote a single
-    // line, so only the transcript knows about it.
-    std::vector<WorkspaceEntry> entries;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        entries.push_back(registry->entries()[i]);
-      }
-    }
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-      if (entries[i].path.empty() || !path_is_dir(entries[i].path)) continue;
-      Workspace ws;
-      std::string err;
-      if (!ws.open(entries[i], config->settings, &err)) continue;
-      std::vector<SessionInfo> sessions = ws.list_sessions();
-      // The newest sessions first, and only a few of them: this reads the
-      // transcript of every session it looks at.
-      std::sort(sessions.begin(), sessions.end(),
-                [](const SessionInfo& a, const SessionInfo& b) {
-                  return a.updated_at > b.updated_at;
-                });
-      std::size_t taken = 0;
-      for (std::size_t k = 0; k < sessions.size() && taken < 20; ++k) {
-        ++taken;
-        RecoveredTurn turn;
-        if (!recover_session(ws, sessions[k].id, &turn, &err)) continue;
-        if (!turn.turn_id.empty()) continue;   // the trajectory already has it
-        found.push_back(turn);
-      }
-    }
-    // Newest first.
-    std::sort(found.begin(), found.end(),
-              [](const RecoveredTurn& a, const RecoveredTurn& b) {
-                return a.started_at > b.started_at;
-              });
-    nlohmann::json list = nlohmann::json::array();
-    for (std::size_t i = 0; i < found.size(); ++i) {
-      if (!found[i].abnormal()) continue;
-      list.push_back(found[i].to_json());
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["turns"] = list;
-    j["count"] = static_cast<long long>(list.size());
-    send_json(res, j);
+            handle_chat_recovery(req, res);
   });
 
   svr.Get(R"(/api/turns/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string turn_id = req.matches[1].str();
-    // The handle is a file name in the audit trail, so it is held to the same
-    // rule: no separators, no dots, nothing that could walk out of a folder.
-    if (!trajectory_id_is_safe(turn_id)) {
-      send_error(res, 400, "bad_request", "that is not a turn id");
-      return;
-    }
-    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
-    if (turn) {
-      send_json(res, turn->handle_json());
-      return;
-    }
-    // Not in memory: the process that ran it is gone (a restart, a crash, a
-    // power cut). The records it left behind still know what happened to it -
-    // the handle is the audit id, and the audit trail outlives the process.
-    RecoveredTurn recovered;
-    if (find_recovered_turn(turn_id, &recovered)) {
-      send_json(res, recovered.to_json());
-      return;
-    }
-    send_error(res, 404, "unknown_turn",
-               "no turn with this id is known; it was never submitted here, or it "
-               "was dropped after it finished");
+            handle_chat_root(req, res);
   });
 
   svr.Post(R"(/api/turns/([^/]+)/stop)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string turn_id = req.matches[1].str();
-    if (!trajectory_id_is_safe(turn_id)) {
-      send_error(res, 400, "bad_request", "that is not a turn id");
-      return;
-    }
-    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
-    if (!turn) {
-      send_error(res, 404, "unknown_turn", "no turn with this id is known");
-      return;
-    }
-    // The stop is a request, not a promise: the agent checks the flag at the
-    // next model or tool boundary, so a turn that is inside a long tool keeps
-    // running until that tool returns. The state says so.
-    const bool was_running = !turn->finished();
-    turn->cancel.store(true);
-    nlohmann::json j = turn->handle_json(false);
-    j["ok"] = true;
-    j["cancelled"] = was_running;
-    if (was_running) j["state"] = "stopping";
-    send_json(res, j);
+            handle_chat_root_2(req, res);
   });
 
   svr.Get(R"(/api/turns/([^/]+)/events)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string turn_id = req.matches[1].str();
-    if (!trajectory_id_is_safe(turn_id)) {
-      send_error(res, 400, "bad_request", "that is not a turn id");
-      return;
-    }
-    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
-    if (!turn) {
-      send_error(res, 404, "unknown_turn", "no turn with this id is known");
-      return;
-    }
-    // A finished turn can still be read: its frames are in the buffer, and the
-    // caller that comes back later is the one who wants them.
-    if (!acquire_sse_connection()) {
-      res.set_header("Retry-After", "5");
-      send_error(res, 503, "too_many_streams",
-                 "the server is already streaming " +
-                     std::to_string(max_sse_connections()) +
-                     " turn(s); close a window and retry");
-      return;
-    }
-    if (!turn->add_subscriber(true)) {
-      release_sse_connection();
-      send_error(res, 429, "too_many_subscribers",
-                 "already " + std::to_string(max_subscribers_per_turn()) +
-                     " windows are following this turn; close one of them and reload");
-      return;
-    }
-    auto sub = std::make_shared<ChatTurn::Subscriber>();
-    auto slot = std::make_shared<SubscriberSlot>(turn, true);
-    // `since` is the last seq the client saw: the frames after it are
-    // replayed, then the stream follows live. A client that was disconnected
-    // for a while asks for the last seq it has and picks up where it left.
-    if (req.has_param("since")) {
-      const std::string raw = trim(req.get_param_value("since"));
-      if (!raw.empty() && raw.find_first_not_of("0123456789") == std::string::npos) {
-        const long long since = std::strtoll(raw.c_str(), nullptr, 10);
-        if (since > 0) sub->cursor = since + 1;
-      }
-    }
-    LOG_INFO("chat: following the turn ", turn_id, " (from seq ", sub->cursor, ")");
-    res.set_header("Cache-Control", "no-cache");
-    res.set_header("X-Accel-Buffering", "no");
-    res.set_header("Access-Control-Allow-Origin", "*");
-    res.set_chunked_content_provider(
-        "text/event-stream; charset=utf-8",
-        gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
-          return turn->pump(sink, sub);
-        }));
+            handle_chat_root_3(req, res);
   });
 
   // ---- re-attaching to a turn that is still running -----------------------
@@ -711,38 +107,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   // laptop waking up - so a turn that outlived its connection is picked up
   // instead of being shown as a conversation that stopped mid-sentence.
   svr.Get("/api/chat/turn", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string session_id = query_session_id(req);
-    if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required (as ?s= or ?session_id=)");
-      return;
-    }
-    std::shared_ptr<ChatTurn> turn;
-    std::vector<std::shared_ptr<ChatTurn>> graveyard;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      // Reap turns whose worker already finished. With no client left to notice
-      // them they would otherwise hold their replay log until the next /api/chat.
-      prune_turns_locked(&graveyard);
-      auto it = turns.find(session_id);
-      if (it != turns.end()) turn = it->second;
-    }
-    graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
-    nlohmann::json j = turn ? turn->status_json() : nlohmann::json::object();
-    if (turn) {
-      // The messages that are waiting for a turn of this session.
-      std::shared_ptr<InsertQueue> queue = session_queue(session_id);
-      j["pending"] = static_cast<long long>(queue ? queue->size() : 0);
-    } else {
-      j["running"] = false;
-      j["session_id"] = session_id;
-      // The process that ran the last turn may be gone. The records still
-      // know what happened to it, and saying so is the difference between
-      // "the answer is still coming" and "that turn never finished".
-      nlohmann::json recovered;
-      if (recover_session_state(session_id, &recovered)) j["recovered"] = recovered;
-    }
-    j["ok"] = true;
-    send_json(res, j);
+            handle_chat_turn(req, res);
   });
 
   // Every turn that is still running, newest first. A browser that opens cold -
@@ -776,6 +141,721 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   // Re-attach: replay everything after `since` (0 or omitted = the whole buffer),
   // then follow live. This is what a reopened browser calls.
   svr.Post("/api/chat/attach", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_chat_attach(req, res);
+  });
+
+  svr.Post("/api/chat/stop", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_chat_stop(req, res);
+  });
+
+  // ---- queued messages ---------------------------------------------------
+  // A message typed while a turn is still running does not start a second turn:
+  // it goes into the **session's** queue. By default it waits for the running
+  // turn to end and then starts a turn of its own ("insert": "after"); with
+  // {"insert": "now"} the running turn adopts it before its next model
+  // request.
+  //
+  // The queue belongs to the session, so it outlives the turn: stopping the
+  // turn hands the remaining messages back to the caller (`queue_unconsumed`
+  // on the SSE stream) instead of firing them later in an unrelated turn.
+  svr.Post("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_chat_queue(req, res);
+  });
+
+  svr.Post("/api/chat/queue/cancel", [this](const httplib::Request& req,
+                                            httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    const std::string session_id = request_session_id(req, body);
+    const std::string id = json_string(body, "id");
+    if (session_id.empty()) {
+      send_error(res, 400, "bad_request", "'session_id' is required");
+      return;
+    }
+    std::shared_ptr<InsertQueue> queue = session_queue(session_id);
+    int cancelled = 0;
+    int pending = 0;
+    if (queue) {
+      if (id.empty()) {
+        cancelled = static_cast<int>(queue->drain().size());
+      } else {
+        cancelled = queue->remove(id) ? 1 : 0;
+      }
+      pending = static_cast<int>(queue->size());
+    }
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["cancelled"] = cancelled;
+    j["pending"] = pending;
+    send_json(res, j);
+  });
+
+  svr.Get("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_chat_queue_2(req, res);
+  });
+
+}
+
+void ApiServer::Impl::handle_chat_chat(const httplib::Request& req, httplib::Response& res) {
+    // The process is restarting: the turns that are already running are being
+    // finished first. A new one would die with the process, so it is refused
+    // with a reason instead of pretending to work.
+    if (draining.load()) {
+      send_error(res, 503, "shutting_down",
+       "the agent is restarting; the running turns are being finished first - "
+       "try again in a moment");
+      return;
+    }
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+
+    // "async": the caller submits the turn and walks away. It gets a handle
+    // back (202) and asks later how it went. Without the flag the route
+    // behaves exactly as before: one SSE stream, held until the turn ends.
+    bool async_submit = false;
+    if (body.contains("async")) {
+      if (!body["async"].is_boolean()) {
+        send_error(res, 400, "bad_request", "'async' must be true or false");
+        return;
+      }
+      async_submit = body["async"].get<bool>();
+    }
+
+    // ---- the idempotency key -------------------------------------------
+    // The same request asked twice is one request: the answer is remembered
+    // (in the tea home, so it survives a restart), and a retry gets it back
+    // instead of starting a second turn. The key may come in the header or
+    // in the body - the task queue sends both.
+    nlohmann::json fingerprint_body = body;
+    fingerprint_body.erase("idempotency_key");
+    IdempotencyContext idem(
+        idempotency.get(),
+        idempotency_key_of(req.get_header_value("Idempotency-Key"),
+                 json_string(body, "idempotency_key")),
+        idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res);
+    if (idem.done()) return;          // the answer was replayed, or it conflicts
+    if (!idem.replay_turn_id().empty()) {
+      // The same request: the turn it started is still known. Follow it
+      // instead of starting a new one.
+      std::shared_ptr<ChatTurn> earlier = find_turn_by_id(idem.replay_turn_id());
+      if (earlier) {
+        LOG_INFO("chat: the idempotency key names a turn that already exists: ",
+       idem.replay_turn_id());
+        if (async_submit) {
+// The same answer as the first time: the same turn, the same
+// handle, the same 202.
+if (!idem.replay_body().empty()) {
+  res.status = idem.replay_status();
+  res.set_header("Access-Control-Allow-Origin", "*");
+  res.set_header("Cache-Control", "no-store");
+  res.set_content(idem.replay_body(), "application/json; charset=utf-8");
+}
+return;
+        }
+        follow_turn(req, res, earlier, 0, true);
+        return;
+      }
+      // The turn is gone (the server restarted): the work died with it, so
+      // it has to be done again. The remembered answer is replaced below.
+      LOG_INFO("chat: the turn of the idempotency key is gone: ", idem.replay_turn_id());
+    }
+
+    if (!config->loaded) {
+      send_error(res, 409, "config_missing",
+       "no provider.yaml is configured yet; upload it in the web UI");
+      return;
+    }
+    const std::string message = json_string(body, "message");
+    // A message may be image-only ("look at this"), so emptiness is checked
+    // after the attachments are parsed below.
+    nlohmann::json::const_iterator images_it = body.find("images");
+    const nlohmann::json images_json =
+        images_it != body.end() ? *images_it : nlohmann::json();
+    // An empty "images": [] must not turn into an empty turn.
+    if (trim(message).empty() && (!images_json.is_array() || images_json.empty())) {
+      send_error(res, 400, "bad_request", "'message' is required");
+      return;
+    }
+    const std::string workspace_id = json_string(body, "workspace_id");
+    if (workspace_id.empty()) {
+      send_error(res, 400, "bad_request", "'workspace_id' is required");
+      return;
+    }
+    const std::string requested_session = request_session_id(req, body);
+    bool interrupt = false;
+    if (body.contains("interrupt")) {
+      if (!body["interrupt"].is_boolean()) {
+        send_error(res, 400, "bad_request", "'interrupt' must be true or false");
+        return;
+      }
+      interrupt = body["interrupt"].get<bool>();
+    }
+
+    // "insert": when the message takes effect.
+    //   "after" (the default): the message waits for the running turn to end
+    //     and then starts a turn of its own - the running turn is not
+    //     disturbed at all.
+    //   "now": the running turn adopts the message before its next model
+    //     request, so the tool calls it decides next already know about it.
+    InsertMode insert_mode = InsertMode::kAfter;
+    {
+      nlohmann::json::const_iterator it = body.find("insert");
+      if (it != body.end() && !it->is_null()) {
+        if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), &insert_mode)) {
+send_error(res, 400, "bad_request",
+           "'insert' must be \"after\" (the message waits for the running turn to "
+           "end) or \"now\" (the running turn takes it before its next tool call)");
+return;
+        }
+      }
+    }
+
+    // ---- same-session policy: queue by default, replace only on request -----
+    //
+    // Two windows on one topic are a feature, so a second message must not
+    // silently throw away what the other window (or the other machine) is
+    // watching. Default: the message joins the **session's** queue. By default
+    // it waits for the running turn to end and then starts a turn of its own;
+    // with {"insert": "now"} the running turn adopts it before its next model
+    // request. POST /api/chat/queue does the same, so this route answers with
+    // the same shape and the UI shows the queue strip.
+    //
+    // Replacing the turn needs `{"interrupt": true}`, and even then the old
+    // worker is waited for: it owns its own Session copy and writes it wholesale,
+    // so starting the replacement before it finished used to wipe the new
+    // question and answer off disk (reproducible with
+    // .tea_agent_run/scripts/same_session_race.py). Waiting also means the
+    // replacement loads the session the old turn actually left behind.
+    if (!requested_session.empty()) {
+      std::shared_ptr<ChatTurn> running = find_turn(requested_session);
+      if (running && !running->finished()) {
+        if (!interrupt) {
+if (images_json.is_array() && !images_json.empty()) {
+  send_error(res, 409, "images_not_queued",
+             "this session's turn is still running, and a queued message cannot carry "
+             "images; wait for it to finish, or send {\"interrupt\": true} to replace it");
+  return;
+}
+QueuedPrompt queued;
+queued.id = make_id("q_");
+queued.text = trim(message);
+queued.created_at = now_iso8601();
+queued.mode = insert_mode;
+if (!queue_message(requested_session, queued)) {
+  // The turn closed between the check and the push: fall through and
+  // start a fresh turn instead of dropping the message.
+  LOG_INFO("chat: session ", requested_session,
+           " finished just as the message was queued; starting a new turn");
+} else {
+  std::shared_ptr<InsertQueue> queue = session_queue(requested_session);
+  const int pending = queue ? static_cast<int>(queue->size()) : 0;
+  LOG_INFO("chat: queued message ", queued.id, " (", insert_mode_name(insert_mode),
+           ") for the running turn of session ", requested_session, " (", pending,
+           " pending)");
+  // The other windows of this session show the queue strip too.
+  nlohmann::json queued_event = nlohmann::json::object();
+  queued_event["type"] = "queue_queued";
+  queued_event["id"] = queued.id;
+  queued_event["content"] = queued.text;
+  queued_event["insert"] = insert_mode_name(insert_mode);
+  queued_event["created_at"] = queued.created_at;
+  queued_event["pending"] = pending;
+  running->emit_event(queued_event);
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["queued"] = {{"id", queued.id},
+                 {"content", queued.text},
+                 {"created_at", queued.created_at},
+                 {"insert", insert_mode_name(insert_mode)}};
+  j["pending"] = pending;
+  j["session_id"] = requested_session;
+  j["workspace_id"] = running->workspace_id;
+  // The client uses this to say "another window is answering; your
+  // message waits its turn" instead of pretending it started a turn.
+  j["turn_running"] = true;
+  // The handle of the turn that is already running: the queued
+  // message joins it, so that is the turn to watch.
+  j["turn_id"] = running->turn_id;
+  j["state"] = "running";
+  j["status_url"] = "/api/turns/" + running->turn_id;
+  j["events_url"] = "/api/turns/" + running->turn_id + "/events";
+  // 202 when the caller asked for a handle: the work is under way,
+  // whether it started now or joined a turn that was already running.
+  send_json(res, j, async_submit ? 202 : 200);
+  return;
+}
+        } else {
+running->cancel.store(true);
+LOG_INFO("chat: interrupt requested for the running turn of session ",
+         requested_session, "; waiting up to ", kInterruptWaitMs, " ms for it to stop");
+const int64_t deadline = now_ms() + kInterruptWaitMs;
+while (!running->finished() && now_ms() < deadline) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+}
+if (!running->finished()) {
+  send_error(res, 409, "turn_still_running",
+             "the running turn did not stop within " +
+                 std::to_string(kInterruptWaitMs / 1000) +
+                 " s (it may be inside a long tool call); it was asked to cancel - "
+                 "retry once it has stopped");
+  return;
+}
+// The worker is done, so dropping the entry joins immediately. Do it
+// outside `mu`: the destructor joins, and joining under the lock would
+// freeze every other request.
+std::vector<std::shared_ptr<ChatTurn>> reaped;
+{
+  std::lock_guard<std::mutex> lock(mu);
+  auto it = turns.find(requested_session);
+  if (it != turns.end() && it->second == running) {
+    reaped.push_back(it->second);
+    turns.erase(it);
+  }
+}
+reaped.clear();
+        }
+      }
+    }
+
+    // ---- what the turn is asked to do -------------------------------------
+    TurnSpec spec;
+    spec.workspace_id = workspace_id;
+    spec.session_id = requested_session;
+    spec.message = message;
+    spec.a2_chain = request_chain_with_self(req);
+    spec.request_id = response_request_id(res);
+    spec.provider = json_string(body, "provider");
+    spec.model = json_string(body, "model");
+    // The agent loop as a primitive: a caller that keeps its own policy may hand
+    // in the persona it wants and the tools it is willing to let the model use.
+    spec.system_prompt = trim(json_string(body, "system_prompt"));
+    // The stage profile: the one the caller named, or the workspace's current
+    // one. It is resolved when the turn starts.
+    spec.role_id = trim(json_string(body, "role"));
+    // The task this turn works on (the task queue lives in the task
+    // server, so the caller says what the work is; this side only tells the
+    // model "this turn works on that task").
+    spec.task_id = trim(json_string(body, "task_id"));
+    spec.task_context = trim(json_string(body, "task_context"));
+
+    // The tools this turn may use. The caller may name them at the top level
+    // or inside the policy block (the task queue puts them there). Naming an
+    // empty list means "no tools at all" - that is different from saying
+    // nothing about them.
+    {
+      auto tools_it = body.find("tools");
+      if (tools_it != body.end() && tools_it->is_array()) {
+        spec.tools_given = true;
+        for (std::size_t i = 0; i < tools_it->size(); ++i) {
+if ((*tools_it)[i].is_string()) spec.tools.push_back((*tools_it)[i].get<std::string>());
+        }
+      } else {
+        nlohmann::json::const_iterator policy_it = body.find("policy");
+        if (policy_it != body.end() && policy_it->is_object()) {
+nlohmann::json::const_iterator pol_tools = policy_it->find("tools");
+if (pol_tools != policy_it->end() && !pol_tools->is_null() &&
+    !(pol_tools->is_array() && pol_tools->empty()) &&
+    !(pol_tools->is_string() && trim(pol_tools->get<std::string>()).empty())) {
+  spec.tools_given = true;
+  std::vector<std::string> names;
+  if (pol_tools->is_array()) {
+    for (std::size_t i = 0; i < pol_tools->size(); ++i) {
+      if (pol_tools->at(i).is_string()) names.push_back(trim(pol_tools->at(i).get<std::string>()));
+    }
+  } else if (pol_tools->is_string()) {
+    // "a, b; c" - the queue accepts that spelling too.
+    const std::string raw = trim(pol_tools->get<std::string>());
+    std::string current;
+    for (std::size_t i = 0; i <= raw.size(); ++i) {
+      const char c = i < raw.size() ? raw[i] : ',';
+      if (c == ',' || c == ';' || c == ' ') {
+        if (!current.empty()) names.push_back(current);
+        current.clear();
+      } else {
+        current += c;
+      }
+    }
+  }
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (!names[i].empty()) spec.tools.push_back(names[i]);
+  }
+}
+        }
+      }
+    }
+    // The budget of the turn. The request may only tighten the machine's
+    // ceilings - see TurnBudget::tightened_by.
+    {
+      std::string limits_err;
+      if (!parse_turn_limits(body, &spec.budget, &limits_err)) {
+        send_error(res, 400, "bad_request", limits_err);
+        return;
+      }
+    }
+    // The model knobs for this turn (`reasoning_effort`, `temperature`, ...).
+    // The same overrides /api/llm/chat takes: a caller that drives its own
+    // policy can say "this turn thinks less" without touching the config.
+    {
+      static const char* const kKnobKeys[] = {
+"reasoning_effort", "temperature", "top_p", "top_k",
+"frequency_penalty", "presence_penalty", "seed", "max_tokens"};
+      for (nlohmann::json::const_iterator k = body.begin(); k != body.end(); ++k) {
+        const std::string key = k.key();
+        bool known = false;
+        for (std::size_t i = 0; i < sizeof(kKnobKeys) / sizeof(kKnobKeys[0]); ++i) {
+if (key == kKnobKeys[i]) { known = true; break; }
+        }
+        if (known) spec.knob_overrides[key] = k.value();
+      }
+    }
+    // Extra directories the file tools may touch in this turn. A caller that
+    // drives its own policy says per task what it may work in; the grant lasts
+    // this turn only.
+    {
+      auto allow_it = body.find("allow_paths");
+      if (allow_it != body.end() && allow_it->is_array()) {
+        for (std::size_t i = 0; i < allow_it->size(); ++i) {
+if (!(*allow_it)[i].is_string()) continue;
+std::string one = trim((*allow_it)[i].get<std::string>());
+if (!one.empty()) spec.allow_paths.push_back(one);
+        }
+      }
+    }
+    // The exec fence of this turn: which commands it may run. Empty => the
+    // open semantics (nothing is fenced) - a policy is opt-in.
+    {
+      nlohmann::json::const_iterator policy_it = body.find("policy");
+      if (policy_it != body.end() && policy_it->is_object()) {
+        nlohmann::json::const_iterator exec_it = policy_it->find("exec");
+        if (exec_it != policy_it->end() && exec_it->is_object()) {
+static const char* const kLists[2] = {"allow", "deny"};
+std::vector<std::string>* targets[2] = {&spec.exec_policy.allow,
+                                         &spec.exec_policy.deny};
+for (int k = 0; k < 2; ++k) {
+  nlohmann::json::const_iterator list_it = exec_it->find(kLists[k]);
+  if (list_it == exec_it->end() || !list_it->is_array()) continue;
+  for (std::size_t i = 0; i < list_it->size(); ++i) {
+    if (!(*list_it)[i].is_string()) continue;
+    const std::string pattern = trim((*list_it)[i].get<std::string>());
+    if (!pattern.empty()) targets[k]->push_back(pattern);
+  }
+}
+        }
+      }
+    }
+
+    // ---- image attachments ------------------------------------------------
+    if (images_json.is_array() && !images_json.empty()) {
+      if (images_json.size() > kMaxImagesPerMessage) {
+        send_error(res, 400, "too_many_images",
+         "at most " + std::to_string(kMaxImagesPerMessage) + " images per message");
+        return;
+      }
+      // Reject before doing any work if the target model cannot see images:
+      // otherwise the provider answers with a confusing 400, or silently
+      // ignores them and the user believes the model looked at the picture.
+      const ProviderInfo* pinfo =
+config->provider(spec.provider.empty() ? config->active_provider : spec.provider);
+      std::string model_name = spec.model.empty() ? (pinfo ? pinfo->primary_model() : std::string())
+                                        : spec.model;
+      const ModelInfo* minfo = pinfo ? pinfo->find_model(model_name) : nullptr;
+      // Mirror the agent's fallback: an unknown model name resolves to the
+      // provider's default, so a stale id in the UI must not look like "this
+      // model cannot see images".
+      if (pinfo && !minfo && !pinfo->models.empty()) {
+        model_name = pinfo->primary_model();
+        minfo = pinfo->find_model(model_name);
+      }
+      if (!pinfo || !minfo || !minfo->supports_vision) {
+        send_error(res, 400, "vision_unsupported",
+         "model '" + (pinfo ? pinfo->name : std::string("?")) + " / " + model_name +
+             "' does not declare supports_vision; set it in provider.yaml or pick a "
+             "vision model before attaching images");
+        return;
+      }
+      for (std::size_t i = 0; i < images_json.size(); ++i) {
+        const nlohmann::json& item = images_json[i];
+        std::string raw;
+        if (item.is_string()) raw = item.get<std::string>();
+        else if (item.is_object()) raw = json_string(item, "data");
+        if (raw.empty()) {
+send_error(res, 400, "bad_request", "image " + std::to_string(i + 1) + " has no data");
+return;
+        }
+        spec.image_payloads.push_back(raw);
+      }
+    }
+
+    // ---- start the turn ---------------------------------------------------
+    TurnError launch_err;
+    std::shared_ptr<ChatTurn> turn = launch_turn(spec, &launch_err);
+    if (!turn) {
+      send_error(res, launch_err.status, launch_err.code, launch_err.message);
+      return;
+    }
+
+    // The turn this request started: a retry with the same idempotency key
+    // finds it here and follows it instead of starting a new one. The answer
+    // (the 202 body) is remembered by `send_json`; a stream has no body, so
+    // the turn itself is what is remembered.
+    if (async_submit) {
+      idem.remember_turn(turn->turn_id);
+    } else {
+      idem.save_turn(turn->turn_id);
+    }
+
+    if (async_submit) {
+      // 202: the turn is under way and the caller may walk away. The handle
+      // is how it finds out how it went (GET /api/turns/<id>), how far it got
+      // (GET /api/turns/<id>/events) and how to stop it
+      // (POST /api/turns/<id>/stop).
+      nlohmann::json j = nlohmann::json::object();
+      j["ok"] = true;
+      j["turn_id"] = turn->turn_id;
+      j["session_id"] = turn->session_id;
+      j["workspace_id"] = turn->workspace_id;
+      j["state"] = "running";
+      j["started_at"] = turn->started_at;
+      j["status_url"] = "/api/turns/" + turn->turn_id;
+      j["events_url"] = "/api/turns/" + turn->turn_id + "/events";
+      send_json(res, j, 202);
+      return;
+    }
+
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_header("Access-Control-Allow-Origin", "*");
+    // No resource releaser here on purpose: the response ending (tab closed,
+    // laptop asleep, network dropped) must not cancel the work. Only
+    // /api/chat/stop, an explicit interrupt, or shutting the server down does
+    // that. Whoever comes back re-attaches below.
+    if (!acquire_sse_connection()) {
+      // The server is already streaming more turns than the HTTP pool can
+      // carry. The turn was created above, but a turn nobody can watch still
+      // costs model calls and replay memory, so it is stopped rather than
+      // left running blind. (The idempotency key, when the caller sent one,
+      // makes the retry the same request.)
+      turn->cancel.store(true);
+      res.set_header("Retry-After", "5");
+      send_error(res, 503, "too_many_streams",
+       "the server is already streaming " +
+           std::to_string(max_sse_connections()) +
+           " turn(s); close a window and retry");
+      return;
+    }
+    if (!turn->add_subscriber()) {
+      // Cannot happen for a turn created a few lines above, but do not write an
+      // SSE response without a slot if the cap ever moves.
+      release_sse_connection();
+      send_error(res, 429, "too_many_subscribers",
+       "too many windows are already following this turn (limit " +
+           std::to_string(max_subscribers_per_turn()) + ")");
+      return;
+    }
+    auto sub = std::make_shared<ChatTurn::Subscriber>();
+    auto slot = std::make_shared<SubscriberSlot>(turn, true);
+    res.set_chunked_content_provider(
+        "text/event-stream; charset=utf-8",
+        gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
+return turn->pump(sink, sub);
+        }));
+}
+
+void ApiServer::Impl::handle_chat_recovery(const httplib::Request& req, httplib::Response& res) {
+    const bool refresh = req.has_param("refresh") && req.get_param_value("refresh") != "0";
+    scan_recovery(refresh);
+    std::vector<RecoveredTurn> found;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      for (std::map<std::string, RecoveredTurn>::const_iterator it = recovered_turns.begin();
+ it != recovered_turns.end(); ++it) {
+        found.push_back(it->second);
+      }
+    }
+    // The sessions whose last turn never got an answer - the one case the
+    // trajectory cannot cover: the turn was cut before it wrote a single
+    // line, so only the transcript knows about it.
+    std::vector<WorkspaceEntry> entries;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
+        entries.push_back(registry->entries()[i]);
+      }
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (entries[i].path.empty() || !path_is_dir(entries[i].path)) continue;
+      Workspace ws;
+      std::string err;
+      if (!ws.open(entries[i], config->settings, &err)) continue;
+      std::vector<SessionInfo> sessions = ws.list_sessions();
+      // The newest sessions first, and only a few of them: this reads the
+      // transcript of every session it looks at.
+      std::sort(sessions.begin(), sessions.end(),
+      [](const SessionInfo& a, const SessionInfo& b) {
+        return a.updated_at > b.updated_at;
+      });
+      std::size_t taken = 0;
+      for (std::size_t k = 0; k < sessions.size() && taken < 20; ++k) {
+        ++taken;
+        RecoveredTurn turn;
+        if (!recover_session(ws, sessions[k].id, &turn, &err)) continue;
+        if (!turn.turn_id.empty()) continue;   // the trajectory already has it
+        found.push_back(turn);
+      }
+    }
+    // Newest first.
+    std::sort(found.begin(), found.end(),
+    [](const RecoveredTurn& a, const RecoveredTurn& b) {
+      return a.started_at > b.started_at;
+    });
+    nlohmann::json list = nlohmann::json::array();
+    for (std::size_t i = 0; i < found.size(); ++i) {
+      if (!found[i].abnormal()) continue;
+      list.push_back(found[i].to_json());
+    }
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["turns"] = list;
+    j["count"] = static_cast<long long>(list.size());
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_root(const httplib::Request& req, httplib::Response& res) {
+    const std::string turn_id = req.matches[1].str();
+    // The handle is a file name in the audit trail, so it is held to the same
+    // rule: no separators, no dots, nothing that could walk out of a folder.
+    if (!trajectory_id_is_safe(turn_id)) {
+      send_error(res, 400, "bad_request", "that is not a turn id");
+      return;
+    }
+    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
+    if (turn) {
+      send_json(res, turn->handle_json());
+      return;
+    }
+    // Not in memory: the process that ran it is gone (a restart, a crash, a
+    // power cut). The records it left behind still know what happened to it -
+    // the handle is the audit id, and the audit trail outlives the process.
+    RecoveredTurn recovered;
+    if (find_recovered_turn(turn_id, &recovered)) {
+      send_json(res, recovered.to_json());
+      return;
+    }
+    send_error(res, 404, "unknown_turn",
+     "no turn with this id is known; it was never submitted here, or it "
+     "was dropped after it finished");
+}
+
+void ApiServer::Impl::handle_chat_root_2(const httplib::Request& req, httplib::Response& res) {
+    const std::string turn_id = req.matches[1].str();
+    if (!trajectory_id_is_safe(turn_id)) {
+      send_error(res, 400, "bad_request", "that is not a turn id");
+      return;
+    }
+    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
+    if (!turn) {
+      send_error(res, 404, "unknown_turn", "no turn with this id is known");
+      return;
+    }
+    // The stop is a request, not a promise: the agent checks the flag at the
+    // next model or tool boundary, so a turn that is inside a long tool keeps
+    // running until that tool returns. The state says so.
+    const bool was_running = !turn->finished();
+    turn->cancel.store(true);
+    nlohmann::json j = turn->handle_json(false);
+    j["ok"] = true;
+    j["cancelled"] = was_running;
+    if (was_running) j["state"] = "stopping";
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_root_3(const httplib::Request& req, httplib::Response& res) {
+    const std::string turn_id = req.matches[1].str();
+    if (!trajectory_id_is_safe(turn_id)) {
+      send_error(res, 400, "bad_request", "that is not a turn id");
+      return;
+    }
+    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
+    if (!turn) {
+      send_error(res, 404, "unknown_turn", "no turn with this id is known");
+      return;
+    }
+    // A finished turn can still be read: its frames are in the buffer, and the
+    // caller that comes back later is the one who wants them.
+    if (!acquire_sse_connection()) {
+      res.set_header("Retry-After", "5");
+      send_error(res, 503, "too_many_streams",
+       "the server is already streaming " +
+           std::to_string(max_sse_connections()) +
+           " turn(s); close a window and retry");
+      return;
+    }
+    if (!turn->add_subscriber(true)) {
+      release_sse_connection();
+      send_error(res, 429, "too_many_subscribers",
+       "already " + std::to_string(max_subscribers_per_turn()) +
+           " windows are following this turn; close one of them and reload");
+      return;
+    }
+    auto sub = std::make_shared<ChatTurn::Subscriber>();
+    auto slot = std::make_shared<SubscriberSlot>(turn, true);
+    // `since` is the last seq the client saw: the frames after it are
+    // replayed, then the stream follows live. A client that was disconnected
+    // for a while asks for the last seq it has and picks up where it left.
+    if (req.has_param("since")) {
+      const std::string raw = trim(req.get_param_value("since"));
+      if (!raw.empty() && raw.find_first_not_of("0123456789") == std::string::npos) {
+        const long long since = std::strtoll(raw.c_str(), nullptr, 10);
+        if (since > 0) sub->cursor = since + 1;
+      }
+    }
+    LOG_INFO("chat: following the turn ", turn_id, " (from seq ", sub->cursor, ")");
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_header("Access-Control-Allow-Origin", "*");
+    res.set_chunked_content_provider(
+        "text/event-stream; charset=utf-8",
+        gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
+return turn->pump(sink, sub);
+        }));
+}
+
+void ApiServer::Impl::handle_chat_turn(const httplib::Request& req, httplib::Response& res) {
+    const std::string session_id = query_session_id(req);
+    if (session_id.empty()) {
+      send_error(res, 400, "bad_request", "'session_id' is required (as ?s= or ?session_id=)");
+      return;
+    }
+    std::shared_ptr<ChatTurn> turn;
+    std::vector<std::shared_ptr<ChatTurn>> graveyard;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      // Reap turns whose worker already finished. With no client left to notice
+      // them they would otherwise hold their replay log until the next /api/chat.
+      prune_turns_locked(&graveyard);
+      auto it = turns.find(session_id);
+      if (it != turns.end()) turn = it->second;
+    }
+    graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
+    nlohmann::json j = turn ? turn->status_json() : nlohmann::json::object();
+    if (turn) {
+      // The messages that are waiting for a turn of this session.
+      std::shared_ptr<InsertQueue> queue = session_queue(session_id);
+      j["pending"] = static_cast<long long>(queue ? queue->size() : 0);
+    } else {
+      j["running"] = false;
+      j["session_id"] = session_id;
+      // The process that ran the last turn may be gone. The records still
+      // know what happened to it, and saying so is the difference between
+      // "the answer is still coming" and "that turn never finished".
+      nlohmann::json recovered;
+      if (recover_session_state(session_id, &recovered)) j["recovered"] = recovered;
+    }
+    j["ok"] = true;
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_attach(const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
     const std::string session_id = request_session_id(req, body);
@@ -809,11 +889,11 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
       since = since_it->get<long long>();
     }
     LOG_INFO("chat: re-attaching to the running turn of session ", session_id, " (replay from seq ",
-             since + 1, ", ", turn->subscriber_count(), " subscriber(s))");
+   since + 1, ", ", turn->subscriber_count(), " subscriber(s))");
     follow_turn(req, res, turn, since, false);
-  });
+}
 
-  svr.Post("/api/chat/stop", [this](const httplib::Request& req, httplib::Response& res) {
+void ApiServer::Impl::handle_chat_stop(const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
     const std::string session_id = request_session_id(req, body);
@@ -830,19 +910,9 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     j["ok"] = true;
     j["cancelled"] = found;
     send_json(res, j);
-  });
+}
 
-  // ---- queued messages ---------------------------------------------------
-  // A message typed while a turn is still running does not start a second turn:
-  // it goes into the **session's** queue. By default it waits for the running
-  // turn to end and then starts a turn of its own ("insert": "after"); with
-  // {"insert": "now"} the running turn adopts it before its next model
-  // request.
-  //
-  // The queue belongs to the session, so it outlives the turn: stopping the
-  // turn hands the remaining messages back to the caller (`queue_unconsumed`
-  // on the SSE stream) instead of firing them later in an unrelated turn.
-  svr.Post("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
+void ApiServer::Impl::handle_chat_queue(const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
     const std::string session_id = request_session_id(req, body);
@@ -861,10 +931,10 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
       nlohmann::json::const_iterator it = body.find("insert");
       if (it != body.end() && !it->is_null()) {
         if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), &insert_mode)) {
-          send_error(res, 400, "bad_request",
-                     "'insert' must be \"after\" (the message waits for the running turn to "
-                     "end) or \"now\" (the running turn takes it before its next tool call)");
-          return;
+send_error(res, 400, "bad_request",
+           "'insert' must be \"after\" (the message waits for the running turn to "
+           "end) or \"now\" (the running turn takes it before its next tool call)");
+return;
         }
       }
     }
@@ -875,7 +945,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     auto images_it = body.find("images");
     if (images_it != body.end() && images_it->is_array() && !images_it->empty()) {
       send_error(res, 400, "images_not_queued",
-                 "a queued message cannot carry images; wait for the running turn to finish");
+       "a queued message cannot carry images; wait for the running turn to finish");
       return;
     }
 
@@ -897,7 +967,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
         // The turn closed between the check and the push: fall through and
         // start a turn for the message instead of dropping it.
         LOG_INFO("chat: session ", session_id,
-                 " finished just as the message was queued; starting a turn for it");
+       " finished just as the message was queued; starting a turn for it");
         turn.reset();
       }
     }
@@ -914,8 +984,8 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
       }
       if (workspace_id.empty()) {
         send_error(res, 404, "not_found",
-                   "this session has no running turn and this server does not know it either; "
-                   "send the message with POST /api/chat");
+         "this session has no running turn and this server does not know it either; "
+         "send the message with POST /api/chat");
         return;
       }
       // Into the queue first, so the hand-over picks it up (and keeps the
@@ -930,19 +1000,19 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
         // request was on its way): the message waits for it.
         started = find_turn(session_id);
         if (!started || started->finished()) {
-          send_error(res, 409, "no_active_turn",
-                     "this session has no running turn and the message could not start one; "
-                     "send it with POST /api/chat");
-          return;
+send_error(res, 409, "no_active_turn",
+           "this session has no running turn and the message could not start one; "
+           "send it with POST /api/chat");
+return;
         }
       }
       std::shared_ptr<InsertQueue> queue = session_queue(session_id);
       nlohmann::json j = nlohmann::json::object();
       j["ok"] = true;
       j["queued"] = {{"id", prompt.id},
-                     {"content", prompt.text},
-                     {"created_at", prompt.created_at},
-                     {"insert", insert_mode_name(insert_mode)}};
+           {"content", prompt.text},
+           {"created_at", prompt.created_at},
+           {"insert", insert_mode_name(insert_mode)}};
       j["pending"] = static_cast<int>(queue ? queue->size() : 0);
       j["session_id"] = started->session_id;
       j["workspace_id"] = started->workspace_id;
@@ -952,7 +1022,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
       j["status_url"] = "/api/turns/" + started->turn_id;
       j["events_url"] = "/api/turns/" + started->turn_id + "/events";
       LOG_INFO("chat: started turn ", started->turn_id, " for the queued message ", prompt.id,
-               " of session ", session_id);
+     " of session ", session_id);
       send_json(res, j, 200);
       return;
     }
@@ -960,7 +1030,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     std::shared_ptr<InsertQueue> queue = session_queue(session_id);
     const int pending = queue ? static_cast<int>(queue->size()) : 0;
     LOG_INFO("chat: queued message ", prompt.id, " (", insert_mode_name(insert_mode),
-             ") for session ", session_id, " (", pending, " pending)");
+   ") for session ", session_id, " (", pending, " pending)");
     // The other windows of this session show the queue strip too.
     nlohmann::json queued_event = nlohmann::json::object();
     queued_event["type"] = "queue_queued";
@@ -974,9 +1044,9 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     nlohmann::json j = nlohmann::json::object();
     j["ok"] = true;
     j["queued"] = {{"id", prompt.id},
-                   {"content", prompt.text},
-                   {"created_at", prompt.created_at},
-                   {"insert", insert_mode_name(insert_mode)}};
+         {"content", prompt.text},
+         {"created_at", prompt.created_at},
+         {"insert", insert_mode_name(insert_mode)}};
     j["pending"] = pending;
     j["session_id"] = session_id;
     j["workspace_id"] = turn->workspace_id;
@@ -986,37 +1056,9 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     j["status_url"] = "/api/turns/" + turn->turn_id;
     j["events_url"] = "/api/turns/" + turn->turn_id + "/events";
     send_json(res, j);
-  });
+}
 
-  svr.Post("/api/chat/queue/cancel", [this](const httplib::Request& req,
-                                            httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = request_session_id(req, body);
-    const std::string id = json_string(body, "id");
-    if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required");
-      return;
-    }
-    std::shared_ptr<InsertQueue> queue = session_queue(session_id);
-    int cancelled = 0;
-    int pending = 0;
-    if (queue) {
-      if (id.empty()) {
-        cancelled = static_cast<int>(queue->drain().size());
-      } else {
-        cancelled = queue->remove(id) ? 1 : 0;
-      }
-      pending = static_cast<int>(queue->size());
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["cancelled"] = cancelled;
-    j["pending"] = pending;
-    send_json(res, j);
-  });
-
-  svr.Get("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
+void ApiServer::Impl::handle_chat_queue_2(const httplib::Request& req, httplib::Response& res) {
     const std::string session_id = query_session_id(req);
     if (session_id.empty()) {
       send_error(res, 400, "bad_request", "'session_id' is required (as ?s= or ?session_id=)");
@@ -1028,16 +1070,15 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
     nlohmann::json arr = nlohmann::json::array();
     for (std::size_t i = 0; i < items.size(); ++i) {
       arr.push_back({{"id", items[i].id},
-                     {"content", items[i].text},
-                     {"created_at", items[i].created_at},
-                     {"insert", insert_mode_name(items[i].mode)}});
+           {"content", items[i].text},
+           {"created_at", items[i].created_at},
+           {"insert", insert_mode_name(items[i].mode)}});
     }
     nlohmann::json j = nlohmann::json::object();
     j["ok"] = true;
     j["pending"] = static_cast<int>(items.size());
     j["items"] = arr;
     send_json(res, j);
-  });
-
 }
+
 }  // namespace tea

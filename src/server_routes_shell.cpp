@@ -35,61 +35,12 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   });
 
   svr.Post("/api/shell/session", [this](const httplib::Request& req, httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string shell = json_string(body, "shell");
-    int cols = 80;
-    int rows = 24;
-    if (body.contains("cols") && body["cols"].is_number_integer()) {
-      cols = body["cols"].get<int>();
-    }
-    if (body.contains("rows") && body["rows"].is_number_integer()) {
-      rows = body["rows"].get<int>();
-    }
-    // The shell starts in the workspace the browser is looking at, so "ls"
-    // means the project and not the server's own directory.
-    std::string cwd;
-    const std::string workspace_id = json_string(body, "workspace_id");
-    if (!workspace_id.empty()) {
-      WorkspaceEntry copy;
-      bool found = false;
-      {
-        std::lock_guard<std::mutex> lock(mu);
-        const WorkspaceEntry* entry = registry->find(workspace_id);
-        if (entry) {
-          copy = *entry;
-          found = true;
-        }
-      }
-      if (found && !copy.path.empty() && path_is_dir(copy.path)) cwd = copy.path;
-    }
-    std::string id;
-    std::string err;
-    if (!shells.create(shell, cwd, cols, rows, &id, &err)) {
-      send_error(res, 400, "shell_unavailable", err);
-      return;
-    }
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["id"] = id;
-    if (session) j["session"] = session->status_json();
-    send_json(res, j);
+            handle_shell_session(req, res);
   });
 
   svr.Get(R"(/api/shell/session/([^/]+))",
           [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["id"] = id;
-    j["session"] = session->status_json();
-    send_json(res, j);
+            handle_shell_root(req, res);
   });
 
   // What the user typed. `data` is plain text (the browser sends the keys it
@@ -97,30 +48,7 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   // client that has raw bytes.
   svr.Post(R"(/api/shell/session/([^/]+)/input)",
            [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    std::string data;
-    const std::string b64 = json_string(body, "data_b64");
-    if (!b64.empty()) {
-      if (!base64_decode(b64, &data)) {
-        send_error(res, 400, "bad_request", "'data_b64' is not valid base64");
-        return;
-      }
-    } else {
-      data = json_string(body, "data");
-    }
-    std::string err;
-    if (!session->write(data, &err)) {
-      send_error(res, 409, "write_failed", err);
-      return;
-    }
-    send_ok(res);
+            handle_shell_root_2(req, res);
   });
 
   // The output, as bytes since `cursor`. `wait` makes the request block until
@@ -128,91 +56,17 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   // costs no traffic at all.
   svr.Get(R"(/api/shell/session/([^/]+)/output)",
           [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    // A shell nobody touched for an hour is closed: a forgotten tab must not
-    // keep a process (and its memory) alive forever.
-    shells.reap(60 * 60 * 1000);
-    std::size_t cursor = 0;
-    if (req.has_param("cursor")) {
-      const std::string raw = req.get_param_value("cursor");
-      try {
-        cursor = static_cast<std::size_t>(std::stoull(raw));
-      } catch (...) {
-        cursor = 0;
-      }
-    }
-    int wait_ms = 0;
-    if (req.has_param("wait")) {
-      const std::string raw = req.get_param_value("wait");
-      try {
-        wait_ms = std::stoi(raw);
-      } catch (...) {
-        wait_ms = 0;
-      }
-    }
-    if (wait_ms < 0) wait_ms = 0;
-    if (wait_ms > 30000) wait_ms = 30000;
-    if (wait_ms > 0) session->wait_for_output(cursor, wait_ms);
-
-    std::string data;
-    std::size_t next = cursor;
-    bool resync = false;
-    session->read_since(cursor, &data, &next, &resync);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["id"] = id;
-    j["data_b64"] = base64_encode(data);
-    j["cursor"] = static_cast<long long>(next);
-    j["resync"] = resync;
-    j["ended"] = session->ended();
-    j["running"] = session->running();
-    j["exit_code"] = session->exit_code();
-    send_json(res, j);
+            handle_shell_root_3(req, res);
   });
 
   svr.Post(R"(/api/shell/session/([^/]+)/resize)",
            [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    int cols = 0;
-    int rows = 0;
-    if (body.contains("cols") && body["cols"].is_number_integer()) {
-      cols = body["cols"].get<int>();
-    }
-    if (body.contains("rows") && body["rows"].is_number_integer()) {
-      rows = body["rows"].get<int>();
-    }
-    if (cols <= 0 || rows <= 0) {
-      send_error(res, 400, "bad_request", "'cols' and 'rows' are required");
-      return;
-    }
-    std::string err;
-    if (!session->resize(cols, rows, &err)) {
-      send_error(res, 409, "resize_failed", err);
-      return;
-    }
-    send_ok(res);
+            handle_shell_root_4(req, res);
   });
 
   svr.Delete(R"(/api/shell/session/([^/]+))",
              [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    if (!shells.close(id)) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    send_ok(res);
+            handle_shell_root_5(req, res);
   });
 
   // The same thing, but as a POST: a browser that goes away can only say so
@@ -221,12 +75,7 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   // eight reloads the terminal says "too many shell sessions are open".
   svr.Post(R"(/api/shell/session/([^/]+)/close)",
            [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    if (!shells.close(id)) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    send_ok(res);
+            handle_shell_root_6(req, res);
   });
 
   // ---- files to and from the terminal -----------------------------------
@@ -327,6 +176,191 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   // already has.
   svr.Get(R"(/api/shell/session/([^/]+)/file)",
           [this](const httplib::Request& req, httplib::Response& res) {
+            handle_shell_root_7(req, res);
+  });
+
+}
+
+void ApiServer::Impl::handle_shell_session(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    const std::string shell = json_string(body, "shell");
+    int cols = 80;
+    int rows = 24;
+    if (body.contains("cols") && body["cols"].is_number_integer()) {
+      cols = body["cols"].get<int>();
+    }
+    if (body.contains("rows") && body["rows"].is_number_integer()) {
+      rows = body["rows"].get<int>();
+    }
+    // The shell starts in the workspace the browser is looking at, so "ls"
+    // means the project and not the server's own directory.
+    std::string cwd;
+    const std::string workspace_id = json_string(body, "workspace_id");
+    if (!workspace_id.empty()) {
+      WorkspaceEntry copy;
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        const WorkspaceEntry* entry = registry->find(workspace_id);
+        if (entry) {
+copy = *entry;
+found = true;
+        }
+      }
+      if (found && !copy.path.empty() && path_is_dir(copy.path)) cwd = copy.path;
+    }
+    std::string id;
+    std::string err;
+    if (!shells.create(shell, cwd, cols, rows, &id, &err)) {
+      send_error(res, 400, "shell_unavailable", err);
+      return;
+    }
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["id"] = id;
+    if (session) j["session"] = session->status_json();
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_shell_root(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    if (!session) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["id"] = id;
+    j["session"] = session->status_json();
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_shell_root_2(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    if (!session) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    std::string data;
+    const std::string b64 = json_string(body, "data_b64");
+    if (!b64.empty()) {
+      if (!base64_decode(b64, &data)) {
+        send_error(res, 400, "bad_request", "'data_b64' is not valid base64");
+        return;
+      }
+    } else {
+      data = json_string(body, "data");
+    }
+    std::string err;
+    if (!session->write(data, &err)) {
+      send_error(res, 409, "write_failed", err);
+      return;
+    }
+    send_ok(res);
+}
+
+void ApiServer::Impl::handle_shell_root_3(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    if (!session) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    // A shell nobody touched for an hour is closed: a forgotten tab must not
+    // keep a process (and its memory) alive forever.
+    shells.reap(60 * 60 * 1000);
+    std::size_t cursor = 0;
+    if (req.has_param("cursor")) {
+      const std::string raw = req.get_param_value("cursor");
+      try {
+        cursor = static_cast<std::size_t>(std::stoull(raw));
+      } catch (...) {
+        cursor = 0;
+      }
+    }
+    int wait_ms = 0;
+    if (req.has_param("wait")) {
+      const std::string raw = req.get_param_value("wait");
+      try {
+        wait_ms = std::stoi(raw);
+      } catch (...) {
+        wait_ms = 0;
+      }
+    }
+    if (wait_ms < 0) wait_ms = 0;
+    if (wait_ms > 30000) wait_ms = 30000;
+    if (wait_ms > 0) session->wait_for_output(cursor, wait_ms);
+
+    std::string data;
+    std::size_t next = cursor;
+    bool resync = false;
+    session->read_since(cursor, &data, &next, &resync);
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["id"] = id;
+    j["data_b64"] = base64_encode(data);
+    j["cursor"] = static_cast<long long>(next);
+    j["resync"] = resync;
+    j["ended"] = session->ended();
+    j["running"] = session->running();
+    j["exit_code"] = session->exit_code();
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_shell_root_4(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    if (!session) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    int cols = 0;
+    int rows = 0;
+    if (body.contains("cols") && body["cols"].is_number_integer()) {
+      cols = body["cols"].get<int>();
+    }
+    if (body.contains("rows") && body["rows"].is_number_integer()) {
+      rows = body["rows"].get<int>();
+    }
+    if (cols <= 0 || rows <= 0) {
+      send_error(res, 400, "bad_request", "'cols' and 'rows' are required");
+      return;
+    }
+    std::string err;
+    if (!session->resize(cols, rows, &err)) {
+      send_error(res, 409, "resize_failed", err);
+      return;
+    }
+    send_ok(res);
+}
+
+void ApiServer::Impl::handle_shell_root_5(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    if (!shells.close(id)) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    send_ok(res);
+}
+
+void ApiServer::Impl::handle_shell_root_6(const httplib::Request& req, httplib::Response& res) {
+    const std::string id = req.matches[1].str();
+    if (!shells.close(id)) {
+      send_error(res, 404, "not_found", "no such shell session: " + id);
+      return;
+    }
+    send_ok(res);
+}
+
+void ApiServer::Impl::handle_shell_root_7(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
     std::shared_ptr<ShellSession> session = shells.find(id);
     if (!session) {
@@ -341,10 +375,10 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
     std::string base = session->cwd();
     if (base.empty()) base = path_absolute(".");
     const std::string target = path_is_absolute(raw) ? path_absolute(raw)
-                                                     : path_absolute(path_join(base, raw));
+                                           : path_absolute(path_join(base, raw));
     if (!path_is_file(target)) {
       send_error(res, 404, "not_found",
-                 path_exists(target) ? "not a regular file" : "file not found: " + target);
+       path_exists(target) ? "not a regular file" : "file not found: " + target);
       return;
     }
     LOG_INFO("shell: downloading ", target, " (", human_size(file_size(target)), ")");
@@ -352,7 +386,6 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
       send_error(res, 500, "io_error", "cannot open " + target);
       return;
     }
-  });
-
 }
+
 }  // namespace tea

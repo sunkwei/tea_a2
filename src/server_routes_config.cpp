@@ -23,33 +23,7 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   });
 
   svr.Post("/api/config", [this](const httplib::Request& req, httplib::Response& res) {
-    // Body is the YAML text itself, or {"yaml": "..."} for JSON-only clients.
-    // Decide by content rather than Content-Type: a browser File upload and a
-    // curl --data-binary send the raw text, while the bundled UI wraps it.
-    std::string yaml_text = req.body;
-    if (!trim(req.body).empty() && trim(req.body)[0] == '{') {
-      nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
-      if (body.is_object()) {
-        const std::string wrapped = json_string(body, "yaml");
-        if (!wrapped.empty()) yaml_text = wrapped;
-        else {
-          const std::string alt = json_string(body, "content");
-          if (!alt.empty()) yaml_text = alt;
-        }
-      }
-      // No wrapper key: the body is a YAML flow mapping, keep it verbatim.
-    }
-    if (!apply_config_yaml(yaml_text, "uploaded via the web UI", res)) return;
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = config->path;
-    j["providers"] = config->provider_order;
-    j["active"] = { {"provider", config->active_provider}, {"model", config->active_model} };
-    // A fresh install has no workspace yet, and the conversation needs one:
-    // the home directory becomes the default (an existing one is untouched).
-    const nlohmann::json ws = ensure_default_workspace();
-    if (!ws.empty()) j["workspace"] = ws;
-    send_json(res, j);
+            handle_config_config(req, res);
   });
 
   // Re-read provider.yaml from disk and apply it in place.
@@ -125,257 +99,7 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // agent loop is run and no tool is executed - the caller decides what to do
   // with the answer, which is what makes it usable as a building block.
   svr.Post("/api/llm/chat", [this](const httplib::Request& req, httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    // The idempotency key: a model call costs money, so a retry must not
-    // make a second one. The streaming variant cannot have one: a stream
-    // cannot be replayed, so there is nothing to remember.
-    std::unique_ptr<IdempotencyContext> idem;
-    if (!body.value("stream", false)) {
-      nlohmann::json fingerprint_body = body;
-      fingerprint_body.erase("idempotency_key");
-      idem.reset(new IdempotencyContext(
-          idempotency.get(),
-          idempotency_key_of(req.get_header_value("Idempotency-Key"),
-                             json_string(body, "idempotency_key")),
-          idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res));
-      if (idem->done()) return;      // the answer was replayed, or it conflicts
-    }
-    if (!config->loaded) {
-      send_error(res, 409, "config_missing",
-                 "no provider.yaml is configured yet; upload it in the web UI");
-      return;
-    }
-    const std::string provider_name =
-        trim(json_string(body, "provider", config->active_provider));
-    const ProviderInfo* provider = config->provider(provider_name);
-    if (!provider) {
-      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
-      return;
-    }
-    if (!provider->has_key()) {
-      send_error(res, 409, "no_api_key",
-                 "provider '" + provider->name + "' has no api_key configured");
-      return;
-    }
-    // An unknown model name falls back to the provider's primary model, the same
-    // way the agent does it, so a stale id is not a hard error.
-    std::string model_name = trim(json_string(body, "model"));
-    if (model_name.empty()) model_name = provider->primary_model();
-    const ModelInfo* model_info = provider->find_model(model_name);
-    if (!model_info && !provider->models.empty()) {
-      model_name = provider->primary_model();
-      model_info = provider->find_model(model_name);
-    }
-
-    // ---- messages --------------------------------------------------------
-    std::vector<Message> messages;
-    auto it = body.find("messages");
-    if (it != body.end() && it->is_array()) {
-      for (std::size_t i = 0; i < it->size(); ++i) {
-        const nlohmann::json& m = (*it)[i];
-        if (!m.is_object()) continue;
-        Message msg;
-        msg.role = json_string(m, "role");
-        msg.content = json_string(m, "content");
-        if (msg.role.empty()) continue;
-        messages.push_back(msg);
-      }
-    }
-    const std::string system = trim(json_string(body, "system"));
-    if (!system.empty()) {
-      Message sys = Message::make("system", system);
-      messages.insert(messages.begin(), sys);
-    }
-    const std::string prompt = trim(json_string(body, "prompt"));
-    if (!prompt.empty()) {
-      messages.push_back(Message::make("user", prompt));
-    }
-    if (messages.empty()) {
-      send_error(res, 400, "bad_request", "'messages' or 'prompt' is required");
-      return;
-    }
-
-    // ---- request ---------------------------------------------------------
-    ChatRequest request;
-    request.provider = provider->name;
-    request.model = model_name;
-    request.api_url = provider->api_url;
-    request.api_key = provider->api_key;
-    request.headers = provider->headers;
-    // The provider's own request fields (MiniMax's `thinking`,
-    // `reasoning_split`, ...), merged with the model's.
-    request.extra_body = merged_extra_body(*provider, model_info);
-    for (std::size_t i = 0; i < request.headers.size(); ++i) {
-      request.headers[i].second =
-          replace_all(request.headers[i].second, "${session_id}", "");
-    }
-    request.stream = body.value("stream", false);
-    // The caller asked for the numbers: without usage there is no way to bill or
-    // to budget what just happened.
-    request.include_usage = body.value("include_usage", true);
-    // The knobs of this call: what the caller asked for, then the machine
-    // settings, then the model's own configuration - the same order the agent
-    // loop uses, so both routes make the same decision about what goes on the
-    // wire. A knob nobody set stays out of the request.
-    apply_default_knobs(&request, config->settings, model_info);
-    std::string knob_err;
-    if (!apply_knob_overrides(&request, body, &knob_err)) {
-      // A mistyped knob is reported, not ignored: "I set temperature and it
-      // did nothing" is the worst possible answer.
-      send_error(res, 400, "bad_request", knob_err);
-      return;
-    }
-    // Tool schemas are passed through untouched: the caller owns the protocol,
-    // the server only carries it. Nothing is executed here.
-    auto tools_it = body.find("tools");
-    if (tools_it != body.end() && tools_it->is_array()) request.tools = *tools_it;
-
-    // ---- the web tools ----------------------------------------------------
-    //
-    // With "web_tools": true the model may search the web: the provider's own
-    // search endpoint (DeepSeek's /v1/tools/search and its relatives) is called
-    // by the server, the result goes back to the model, and it answers.
-    //
-    // Only the web tools are executed here. Every other tool call comes back to
-    // the caller as usual - a caller that asked for a model call did not ask
-    // for an agent.
-    const bool want_web_tools = body.value("web_tools", false);
-    if (want_web_tools) {
-      const nlohmann::json schemas = tools->web_tool_schemas(provider, config);
-      if (schemas.empty()) {
-        send_error(res, 400, "no_web_tools",
-                   "no provider can serve the web tools - set supports_search / supports_fetch "
-                   "in provider.yaml, or configure the 'search:' section");
-        return;
-      }
-      for (std::size_t i = 0; i < schemas.size(); ++i) request.tools.push_back(schemas[i]);
-    }
-
-    for (std::size_t i = 0; i < messages.size(); ++i) {
-      request.messages.push_back(messages[i].to_wire(false));
-    }
-    request.connect_timeout_ms = config->settings.http_connect_timeout_ms;
-    request.read_timeout_ms = config->settings.http_read_timeout_ms;
-
-    // The web tools the model asked for: the server runs them and asks again.
-    // The trail is what the caller gets to see afterwards.
-    nlohmann::json web_trail = nlohmann::json::array();
-    int web_calls = 0;
-    const bool echo_reasoning = resolve_reasoning_echo(*config, *provider);
-    // How many times the model may ask for a web tool. The agent has no round
-    // limit at all; here every round is a bill, so it gets one.
-    const int kMaxWebRounds = 4;
-
-    // ---- the call --------------------------------------------------------
-    if (!request.stream) {
-      ChatResult result = llm_chat(request, DeltaCallback(), nullptr);
-      int rounds = 0;
-      while (rounds < kMaxWebRounds &&
-             run_web_tools(&request, &result, provider, model_info, echo_reasoning, &web_calls,
-                           &web_trail, want_web_tools)) {
-        ++rounds;
-        result = llm_chat(request, DeltaCallback(), nullptr);
-      }
-      if (!result.ok) {
-        std::string message = result.error.empty() ? "the model call failed" : result.error;
-        if (!result.detail.empty()) message += ": " + result.detail;
-        send_error(res, 502, "upstream_error", message);
-        return;
-      }
-      nlohmann::json j = nlohmann::json::object();
-      j["ok"] = true;
-      j["provider"] = request.provider;
-      j["model"] = request.model;
-      j["content"] = result.content;
-      j["reasoning"] = result.reasoning;
-      j["finish_reason"] = result.finish_reason;
-      j["elapsed_ms"] = result.elapsed_ms;
-      j["usage"] = result.usage.to_json();
-      // What the provider was actually told: a caller that asked for "no
-      // thinking" can see that the field went out (and that it did not).
-      j["knobs"] = knobs_to_json(request);
-      if (!web_trail.empty()) j["web_tool_calls"] = web_trail;
-      nlohmann::json calls = nlohmann::json::array();
-      for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
-        const ToolCall& call = result.tool_calls[i];
-        nlohmann::json c = nlohmann::json::object();
-        c["id"] = call.id;
-        c["name"] = call.name;
-        c["arguments"] = call.raw_arguments;
-        calls.push_back(c);
-      }
-      j["tool_calls"] = calls;
-      send_json(res, j);
-      return;
-    }
-
-    // Streaming: the deltas as they come, then one done event with the whole
-    // answer (content, tool calls, usage) - the same shape the chat route uses.
-    res.set_header("Cache-Control", "no-cache");
-    res.set_header("X-Accel-Buffering", "no");
-    res.set_chunked_content_provider(
-        "text/event-stream; charset=utf-8",
-        gzip_stream(req, res,
-                    [this, request, provider, model_info, echo_reasoning, kMaxWebRounds,
-                     want_web_tools](std::size_t, httplib::DataSink& sink) mutable {
-          ChatResult result;
-          DeltaCallback on_delta = [&sink, &result](DeltaKind kind, const std::string& text) {
-            nlohmann::json e = nlohmann::json::object();
-            e["type"] = (kind == DeltaKind::Reasoning) ? "reasoning_delta" : "content_delta";
-            e["text"] = text;
-            const std::string frame = "data: " + dump_json(e) + "\n\n";
-            if (!sink.write(frame.data(), frame.size())) return;
-          };
-          // The route handler has returned by the time this runs, so the
-          // trail and the budget live here, not out there.
-          nlohmann::json web_trail = nlohmann::json::array();
-          int web_calls = 0;
-          result = llm_chat(request, on_delta, nullptr);
-          int rounds = 0;
-          while (rounds < kMaxWebRounds &&
-                 run_web_tools(&request, &result, provider, model_info, echo_reasoning,
-                               &web_calls, &web_trail, want_web_tools)) {
-            ++rounds;
-            result = llm_chat(request, on_delta, nullptr);
-          }
-          nlohmann::json done = nlohmann::json::object();
-          done["type"] = "done";
-          done["ok"] = result.ok;
-          done["provider"] = request.provider;
-          done["model"] = request.model;
-          done["content"] = result.content;
-          done["reasoning"] = result.reasoning;
-          done["finish_reason"] = result.finish_reason;
-          done["elapsed_ms"] = result.elapsed_ms;
-          done["usage"] = result.usage.to_json();
-          done["knobs"] = knobs_to_json(request);
-          if (!web_trail.empty()) done["web_tool_calls"] = web_trail;
-          nlohmann::json calls = nlohmann::json::array();
-          for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
-            const ToolCall& call = result.tool_calls[i];
-            nlohmann::json c = nlohmann::json::object();
-            c["id"] = call.id;
-            c["name"] = call.name;
-            c["arguments"] = call.raw_arguments;
-            calls.push_back(c);
-          }
-          done["tool_calls"] = calls;
-          if (!result.ok) {
-            done["error"] = result.error;
-            done["detail"] = result.detail;
-          }
-          const std::string frame = "data: " + dump_json(done) + "\n\n";
-          sink.write(frame.data(), frame.size());
-          // A chunked body is only terminated by done(). Without it httplib
-          // calls the provider again - and again - so the model would be asked
-          // the same question over and over (and billed for it) until the
-          // client hung up. Returning false instead would abort the transfer
-          // without the terminating "0\r\n\r\n" chunk, which browsers report
-          // as "Error in input stream".
-          sink.done();
-          return true;
-        }));
+            handle_config_chat(req, res);
   });
 
   // ---- first-run quick setup: a key is the whole config -------------------
@@ -566,25 +290,7 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // server makes the call with the provider's own key - the browser never
   // sees it.
   svr.Get(R"(/api/providers/([^/]+)/usage)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
-    if (!p->supports_usage) {
-      send_error(res, 400, "usage_not_supported",
-                 "provider '" + name +
-                     "' does not declare supports_usage (set it in provider.yaml to query a quota)");
-      return;
-    }
-    UsageQuota quota;
-    query_usage(*p, &quota);
-    if (!quota.ok) {
-      send_error(res, 502, "usage_failed", quota.error);
-      return;
-    }
-    send_json(res, quota.to_json());
+            handle_config_root(req, res);
   });
 
   // ---- the model list of a provider --------------------------------------
@@ -598,132 +304,14 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // never sees it, and the answer never has to travel through the client to
   // be written back.
   svr.Get(R"(/api/providers/([^/]+)/models)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
-    ModelDiscovery discovery;
-    if (!discover_provider_models(*p, &discovery)) {
-      send_error(res, 502, "models_failed", discovery.error);
-      return;
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["provider"] = p->name;
-    j["url"] = discovery.url;
-    nlohmann::json models = nlohmann::json::array();
-    for (std::size_t i = 0; i < discovery.models.size(); ++i) {
-      models.push_back(model_to_json(discovery.models[i]));
-    }
-    j["models"] = models;
-    nlohmann::json current = nlohmann::json::array();
-    for (std::size_t i = 0; i < discovery.current.size(); ++i) {
-      current.push_back(model_to_json(discovery.current[i]));
-    }
-    j["current"] = current;
-    j["added"] = discovery.added;
-    j["removed"] = discovery.removed;
-    j["warnings"] = discovery.warnings;
-    send_json(res, j);
+            handle_config_root_2(req, res);
   });
 
   // Write the confirmed model list into provider.yaml. Only the `models:`
   // block of this one provider is rewritten - the other providers, the
   // comments and the settings block stay exactly as they were.
   svr.Post(R"(/api/providers/([^/]+)/models)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
-    // The config is reloaded below, which frees the provider table: keep the
-    // name, not the pointer.
-    const std::string provider_name = p->name;
-
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    auto it = body.find("models");
-    if (it == body.end() || !it->is_array()) {
-      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
-      return;
-    }
-    if (it->size() > 512) {
-      send_error(res, 400, "too_many_models",
-                 "a provider with more than 512 models is not a provider");
-      return;
-    }
-
-    std::vector<ModelInfo> models;
-    std::set<std::string> seen;
-    for (std::size_t i = 0; i < it->size(); ++i) {
-      const nlohmann::json& e = (*it)[i];
-      const std::string at = "model #" + std::to_string(i + 1);
-      if (!e.is_object()) {
-        send_error(res, 400, "bad_request", at + " is not an object");
-        return;
-      }
-      ModelInfo m;
-      m.name = trim(json_string(e, "id"));
-      if (m.name.empty()) {
-        send_error(res, 400, "bad_request", at + " has no id");
-        return;
-      }
-      if (m.name.size() > 200) {
-        send_error(res, 400, "bad_request", at + " has an implausibly long name");
-        return;
-      }
-      if (!seen.insert(m.name).second) {
-        send_error(res, 400, "bad_request", "model '" + m.name + "' is listed twice");
-        return;
-      }
-      // What the file already says about this model is kept: the sampling
-      // parameters and the reasoning effort are the user's own tuning, not
-      // something a provider can answer. A field the request does not carry is
-      // left alone as well - the settings page sends all of them, but a
-      // partial request must not silently reset the flags.
-      const ModelInfo* existing = p->find_model(m.name);
-      if (existing) m = *existing;
-      m.name = trim(json_string(e, "id"));
-      std::string field_err;
-      if (!apply_model_json(e, &m, &field_err)) {
-        send_error(res, 400, "bad_request", field_err);
-        return;
-      }
-      models.push_back(m);
-    }
-    if (models.empty()) {
-      send_error(res, 400, "bad_request",
-                 "the model list is empty; a provider needs at least one model");
-      return;
-    }
-
-    std::string yaml_text;
-    if (!read_file(config->path, &yaml_text)) {
-      send_error(res, 500, "io_error", "cannot read " + config->path);
-      return;
-    }
-    std::string patched, patch_err;
-    if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
-      send_error(res, 400, "patch_failed", patch_err);
-      return;
-    }
-    // The normal path: validate the result against a scratch file, replace
-    // provider.yaml and reload the config in place.
-    if (!apply_config_yaml(patched, "model list update for provider '" + provider_name + "'",
-                           res)) {
-      return;
-    }
-    const ProviderInfo* updated = config->provider(provider_name);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = config->path;
-    j["provider"] = provider_name;
-    j["models"] = updated ? updated->models : std::vector<std::string>();
-    j["active"] = {{"provider", config->active_provider}, {"model", config->active_model}};
-    send_json(res, j);
+            handle_config_root_3(req, res);
   });
 
   // Edit the model configuration of a provider - the settings page's
@@ -746,133 +334,7 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // The first model of a provider is its default one, so `default: true`
   // moves that model to the front.
   svr.Put(R"(/api/providers/([^/]+)/models)", [this](const httplib::Request& req, httplib::Response& res) {
-    const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
-    // The config is reloaded below, which frees the provider table: keep the
-    // name and a copy of the model list, not the pointer.
-    const std::string provider_name = p->name;
-    std::vector<ModelInfo> models;
-    std::vector<std::string> order = p->models;
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      const ModelInfo* info = p->find_model(order[i]);
-      ModelInfo m;
-      if (info) m = *info;
-      m.name = order[i];
-      models.push_back(m);
-    }
-
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    auto it = body.find("models");
-    if (it == body.end() || !it->is_array()) {
-      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
-      return;
-    }
-    if (it->size() > 512) {
-      send_error(res, 400, "too_many_models",
-                 "a provider with more than 512 models is not a provider");
-      return;
-    }
-
-    // A model that is added by the request goes to the end of the list; the
-    // ones that are already there keep their place.
-    std::string default_model;
-    std::set<std::string> seen;
-    for (std::size_t i = 0; i < it->size(); ++i) {
-      const nlohmann::json& e = (*it)[i];
-      const std::string at = "model #" + std::to_string(i + 1);
-      if (!e.is_object()) {
-        send_error(res, 400, "bad_request", at + " is not an object");
-        return;
-      }
-      const std::string mname = trim(json_string(e, "id"));
-      if (mname.empty()) {
-        send_error(res, 400, "bad_request", at + " has no id");
-        return;
-      }
-      if (mname.size() > 200) {
-        send_error(res, 400, "bad_request", at + " has an implausibly long name");
-        return;
-      }
-      if (!seen.insert(mname).second) {
-        send_error(res, 400, "bad_request", "model '" + mname + "' is listed twice");
-        return;
-      }
-      // Find the model in the list we are editing.
-      std::size_t idx = models.size();
-      for (std::size_t k = 0; k < models.size(); ++k) {
-        if (models[k].name == mname) { idx = k; break; }
-      }
-      if (idx == models.size()) {
-        ModelInfo fresh;
-        fresh.name = mname;
-        models.push_back(fresh);
-        idx = models.size() - 1;
-      }
-      if (json_bool(e, "remove", false)) {
-        models.erase(models.begin() + static_cast<long>(idx));
-        continue;
-      }
-      std::string field_err;
-      if (!apply_model_json(e, &models[idx], &field_err)) {
-        send_error(res, 400, "bad_request", field_err);
-        return;
-      }
-      if (json_bool(e, "default", false)) default_model = mname;
-    }
-    if (models.empty()) {
-      send_error(res, 400, "bad_request",
-                 "a provider needs at least one model");
-      return;
-    }
-
-    // The default model is the FIRST one in the list.
-    if (!default_model.empty()) {
-      std::size_t at = models.size();
-      for (std::size_t k = 0; k < models.size(); ++k) {
-        if (models[k].name == default_model) { at = k; break; }
-      }
-      if (at < models.size() && at != 0) {
-        const ModelInfo picked = models[at];
-        models.erase(models.begin() + static_cast<long>(at));
-        models.insert(models.begin(), picked);
-      }
-    }
-
-    std::string yaml_text;
-    if (!read_file(config->path, &yaml_text)) {
-      send_error(res, 500, "io_error", "cannot read " + config->path);
-      return;
-    }
-    std::string patched, patch_err;
-    if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
-      send_error(res, 400, "patch_failed", patch_err);
-      return;
-    }
-    if (!apply_config_yaml(patched, "model configuration update for provider '" + provider_name + "'",
-                           res)) {
-      return;
-    }
-    const ProviderInfo* updated = config->provider(provider_name);
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = config->path;
-    j["provider"] = provider_name;
-    j["models"] = updated ? updated->models : std::vector<std::string>();
-    nlohmann::json mi = nlohmann::json::object();
-    if (updated) {
-      for (std::size_t k = 0; k < updated->models.size(); ++k) {
-        const ModelInfo* info = updated->find_model(updated->models[k]);
-        if (info) mi[updated->models[k]] = model_info_to_json(*info);
-      }
-    }
-    j["model_info"] = mi;
-    j["active"] = {{"provider", config->active_provider}, {"model", config->active_model}};
-    send_json(res, j);
+            handle_config_root_4(req, res);
   });
 
   svr.Get("/api/tools", [this](const httplib::Request&, httplib::Response& res) {
@@ -1012,11 +474,579 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   });
 
   svr.Post("/api/asr/transcribe", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_config_transcribe(req, res);
+  });
+
+}
+
+void ApiServer::Impl::handle_config_config(const httplib::Request& req, httplib::Response& res) {
+    // Body is the YAML text itself, or {"yaml": "..."} for JSON-only clients.
+    // Decide by content rather than Content-Type: a browser File upload and a
+    // curl --data-binary send the raw text, while the bundled UI wraps it.
+    std::string yaml_text = req.body;
+    if (!trim(req.body).empty() && trim(req.body)[0] == '{') {
+      nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+      if (body.is_object()) {
+        const std::string wrapped = json_string(body, "yaml");
+        if (!wrapped.empty()) yaml_text = wrapped;
+        else {
+const std::string alt = json_string(body, "content");
+if (!alt.empty()) yaml_text = alt;
+        }
+      }
+      // No wrapper key: the body is a YAML flow mapping, keep it verbatim.
+    }
+    if (!apply_config_yaml(yaml_text, "uploaded via the web UI", res)) return;
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["path"] = config->path;
+    j["providers"] = config->provider_order;
+    j["active"] = { {"provider", config->active_provider}, {"model", config->active_model} };
+    // A fresh install has no workspace yet, and the conversation needs one:
+    // the home directory becomes the default (an existing one is untouched).
+    const nlohmann::json ws = ensure_default_workspace();
+    if (!ws.empty()) j["workspace"] = ws;
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_chat(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    // The idempotency key: a model call costs money, so a retry must not
+    // make a second one. The streaming variant cannot have one: a stream
+    // cannot be replayed, so there is nothing to remember.
+    std::unique_ptr<IdempotencyContext> idem;
+    if (!body.value("stream", false)) {
+      nlohmann::json fingerprint_body = body;
+      fingerprint_body.erase("idempotency_key");
+      idem.reset(new IdempotencyContext(
+idempotency.get(),
+idempotency_key_of(req.get_header_value("Idempotency-Key"),
+                   json_string(body, "idempotency_key")),
+idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res));
+      if (idem->done()) return;      // the answer was replayed, or it conflicts
+    }
+    if (!config->loaded) {
+      send_error(res, 409, "config_missing",
+       "no provider.yaml is configured yet; upload it in the web UI");
+      return;
+    }
+    const std::string provider_name =
+        trim(json_string(body, "provider", config->active_provider));
+    const ProviderInfo* provider = config->provider(provider_name);
+    if (!provider) {
+      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
+      return;
+    }
+    if (!provider->has_key()) {
+      send_error(res, 409, "no_api_key",
+       "provider '" + provider->name + "' has no api_key configured");
+      return;
+    }
+    // An unknown model name falls back to the provider's primary model, the same
+    // way the agent does it, so a stale id is not a hard error.
+    std::string model_name = trim(json_string(body, "model"));
+    if (model_name.empty()) model_name = provider->primary_model();
+    const ModelInfo* model_info = provider->find_model(model_name);
+    if (!model_info && !provider->models.empty()) {
+      model_name = provider->primary_model();
+      model_info = provider->find_model(model_name);
+    }
+
+    // ---- messages --------------------------------------------------------
+    std::vector<Message> messages;
+    auto it = body.find("messages");
+    if (it != body.end() && it->is_array()) {
+      for (std::size_t i = 0; i < it->size(); ++i) {
+        const nlohmann::json& m = (*it)[i];
+        if (!m.is_object()) continue;
+        Message msg;
+        msg.role = json_string(m, "role");
+        msg.content = json_string(m, "content");
+        if (msg.role.empty()) continue;
+        messages.push_back(msg);
+      }
+    }
+    const std::string system = trim(json_string(body, "system"));
+    if (!system.empty()) {
+      Message sys = Message::make("system", system);
+      messages.insert(messages.begin(), sys);
+    }
+    const std::string prompt = trim(json_string(body, "prompt"));
+    if (!prompt.empty()) {
+      messages.push_back(Message::make("user", prompt));
+    }
+    if (messages.empty()) {
+      send_error(res, 400, "bad_request", "'messages' or 'prompt' is required");
+      return;
+    }
+
+    // ---- request ---------------------------------------------------------
+    ChatRequest request;
+    request.provider = provider->name;
+    request.model = model_name;
+    request.api_url = provider->api_url;
+    request.api_key = provider->api_key;
+    request.headers = provider->headers;
+    // The provider's own request fields (MiniMax's `thinking`,
+    // `reasoning_split`, ...), merged with the model's.
+    request.extra_body = merged_extra_body(*provider, model_info);
+    for (std::size_t i = 0; i < request.headers.size(); ++i) {
+      request.headers[i].second =
+replace_all(request.headers[i].second, "${session_id}", "");
+    }
+    request.stream = body.value("stream", false);
+    // The caller asked for the numbers: without usage there is no way to bill or
+    // to budget what just happened.
+    request.include_usage = body.value("include_usage", true);
+    // The knobs of this call: what the caller asked for, then the machine
+    // settings, then the model's own configuration - the same order the agent
+    // loop uses, so both routes make the same decision about what goes on the
+    // wire. A knob nobody set stays out of the request.
+    apply_default_knobs(&request, config->settings, model_info);
+    std::string knob_err;
+    if (!apply_knob_overrides(&request, body, &knob_err)) {
+      // A mistyped knob is reported, not ignored: "I set temperature and it
+      // did nothing" is the worst possible answer.
+      send_error(res, 400, "bad_request", knob_err);
+      return;
+    }
+    // Tool schemas are passed through untouched: the caller owns the protocol,
+    // the server only carries it. Nothing is executed here.
+    auto tools_it = body.find("tools");
+    if (tools_it != body.end() && tools_it->is_array()) request.tools = *tools_it;
+
+    // ---- the web tools ----------------------------------------------------
+    //
+    // With "web_tools": true the model may search the web: the provider's own
+    // search endpoint (DeepSeek's /v1/tools/search and its relatives) is called
+    // by the server, the result goes back to the model, and it answers.
+    //
+    // Only the web tools are executed here. Every other tool call comes back to
+    // the caller as usual - a caller that asked for a model call did not ask
+    // for an agent.
+    const bool want_web_tools = body.value("web_tools", false);
+    if (want_web_tools) {
+      const nlohmann::json schemas = tools->web_tool_schemas(provider, config);
+      if (schemas.empty()) {
+        send_error(res, 400, "no_web_tools",
+         "no provider can serve the web tools - set supports_search / supports_fetch "
+         "in provider.yaml, or configure the 'search:' section");
+        return;
+      }
+      for (std::size_t i = 0; i < schemas.size(); ++i) request.tools.push_back(schemas[i]);
+    }
+
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+      request.messages.push_back(messages[i].to_wire(false));
+    }
+    request.connect_timeout_ms = config->settings.http_connect_timeout_ms;
+    request.read_timeout_ms = config->settings.http_read_timeout_ms;
+
+    // The web tools the model asked for: the server runs them and asks again.
+    // The trail is what the caller gets to see afterwards.
+    nlohmann::json web_trail = nlohmann::json::array();
+    int web_calls = 0;
+    const bool echo_reasoning = resolve_reasoning_echo(*config, *provider);
+    // How many times the model may ask for a web tool. The agent has no round
+    // limit at all; here every round is a bill, so it gets one.
+    const int kMaxWebRounds = 4;
+
+    // ---- the call --------------------------------------------------------
+    if (!request.stream) {
+      ChatResult result = llm_chat(request, DeltaCallback(), nullptr);
+      int rounds = 0;
+      while (rounds < kMaxWebRounds &&
+   run_web_tools(&request, &result, provider, model_info, echo_reasoning, &web_calls,
+                 &web_trail, want_web_tools)) {
+        ++rounds;
+        result = llm_chat(request, DeltaCallback(), nullptr);
+      }
+      if (!result.ok) {
+        std::string message = result.error.empty() ? "the model call failed" : result.error;
+        if (!result.detail.empty()) message += ": " + result.detail;
+        send_error(res, 502, "upstream_error", message);
+        return;
+      }
+      nlohmann::json j = nlohmann::json::object();
+      j["ok"] = true;
+      j["provider"] = request.provider;
+      j["model"] = request.model;
+      j["content"] = result.content;
+      j["reasoning"] = result.reasoning;
+      j["finish_reason"] = result.finish_reason;
+      j["elapsed_ms"] = result.elapsed_ms;
+      j["usage"] = result.usage.to_json();
+      // What the provider was actually told: a caller that asked for "no
+      // thinking" can see that the field went out (and that it did not).
+      j["knobs"] = knobs_to_json(request);
+      if (!web_trail.empty()) j["web_tool_calls"] = web_trail;
+      nlohmann::json calls = nlohmann::json::array();
+      for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
+        const ToolCall& call = result.tool_calls[i];
+        nlohmann::json c = nlohmann::json::object();
+        c["id"] = call.id;
+        c["name"] = call.name;
+        c["arguments"] = call.raw_arguments;
+        calls.push_back(c);
+      }
+      j["tool_calls"] = calls;
+      send_json(res, j);
+      return;
+    }
+
+    // Streaming: the deltas as they come, then one done event with the whole
+    // answer (content, tool calls, usage) - the same shape the chat route uses.
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_chunked_content_provider(
+        "text/event-stream; charset=utf-8",
+        gzip_stream(req, res,
+          [this, request, provider, model_info, echo_reasoning, kMaxWebRounds,
+           want_web_tools](std::size_t, httplib::DataSink& sink) mutable {
+ChatResult result;
+DeltaCallback on_delta = [&sink, &result](DeltaKind kind, const std::string& text) {
+  nlohmann::json e = nlohmann::json::object();
+  e["type"] = (kind == DeltaKind::Reasoning) ? "reasoning_delta" : "content_delta";
+  e["text"] = text;
+  const std::string frame = "data: " + dump_json(e) + "\n\n";
+  if (!sink.write(frame.data(), frame.size())) return;
+};
+// The route handler has returned by the time this runs, so the
+// trail and the budget live here, not out there.
+nlohmann::json web_trail = nlohmann::json::array();
+int web_calls = 0;
+result = llm_chat(request, on_delta, nullptr);
+int rounds = 0;
+while (rounds < kMaxWebRounds &&
+       run_web_tools(&request, &result, provider, model_info, echo_reasoning,
+                     &web_calls, &web_trail, want_web_tools)) {
+  ++rounds;
+  result = llm_chat(request, on_delta, nullptr);
+}
+nlohmann::json done = nlohmann::json::object();
+done["type"] = "done";
+done["ok"] = result.ok;
+done["provider"] = request.provider;
+done["model"] = request.model;
+done["content"] = result.content;
+done["reasoning"] = result.reasoning;
+done["finish_reason"] = result.finish_reason;
+done["elapsed_ms"] = result.elapsed_ms;
+done["usage"] = result.usage.to_json();
+done["knobs"] = knobs_to_json(request);
+if (!web_trail.empty()) done["web_tool_calls"] = web_trail;
+nlohmann::json calls = nlohmann::json::array();
+for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
+  const ToolCall& call = result.tool_calls[i];
+  nlohmann::json c = nlohmann::json::object();
+  c["id"] = call.id;
+  c["name"] = call.name;
+  c["arguments"] = call.raw_arguments;
+  calls.push_back(c);
+}
+done["tool_calls"] = calls;
+if (!result.ok) {
+  done["error"] = result.error;
+  done["detail"] = result.detail;
+}
+const std::string frame = "data: " + dump_json(done) + "\n\n";
+sink.write(frame.data(), frame.size());
+// A chunked body is only terminated by done(). Without it httplib
+// calls the provider again - and again - so the model would be asked
+// the same question over and over (and billed for it) until the
+// client hung up. Returning false instead would abort the transfer
+// without the terminating "0\r\n\r\n" chunk, which browsers report
+// as "Error in input stream".
+sink.done();
+return true;
+        }));
+}
+
+void ApiServer::Impl::handle_config_root(const httplib::Request& req, httplib::Response& res) {
+    const std::string name = req.matches[1];
+    const ProviderInfo* p = config->provider(name);
+    if (!p) {
+      send_error(res, 404, "not_found", "no provider named '" + name + "'");
+      return;
+    }
+    if (!p->supports_usage) {
+      send_error(res, 400, "usage_not_supported",
+       "provider '" + name +
+           "' does not declare supports_usage (set it in provider.yaml to query a quota)");
+      return;
+    }
+    UsageQuota quota;
+    query_usage(*p, &quota);
+    if (!quota.ok) {
+      send_error(res, 502, "usage_failed", quota.error);
+      return;
+    }
+    send_json(res, quota.to_json());
+}
+
+void ApiServer::Impl::handle_config_root_2(const httplib::Request& req, httplib::Response& res) {
+    const std::string name = req.matches[1];
+    const ProviderInfo* p = config->provider(name);
+    if (!p) {
+      send_error(res, 404, "not_found", "no provider named '" + name + "'");
+      return;
+    }
+    ModelDiscovery discovery;
+    if (!discover_provider_models(*p, &discovery)) {
+      send_error(res, 502, "models_failed", discovery.error);
+      return;
+    }
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["provider"] = p->name;
+    j["url"] = discovery.url;
+    nlohmann::json models = nlohmann::json::array();
+    for (std::size_t i = 0; i < discovery.models.size(); ++i) {
+      models.push_back(model_to_json(discovery.models[i]));
+    }
+    j["models"] = models;
+    nlohmann::json current = nlohmann::json::array();
+    for (std::size_t i = 0; i < discovery.current.size(); ++i) {
+      current.push_back(model_to_json(discovery.current[i]));
+    }
+    j["current"] = current;
+    j["added"] = discovery.added;
+    j["removed"] = discovery.removed;
+    j["warnings"] = discovery.warnings;
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_root_3(const httplib::Request& req, httplib::Response& res) {
+    const std::string name = req.matches[1];
+    const ProviderInfo* p = config->provider(name);
+    if (!p) {
+      send_error(res, 404, "not_found", "no provider named '" + name + "'");
+      return;
+    }
+    // The config is reloaded below, which frees the provider table: keep the
+    // name, not the pointer.
+    const std::string provider_name = p->name;
+
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    auto it = body.find("models");
+    if (it == body.end() || !it->is_array()) {
+      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
+      return;
+    }
+    if (it->size() > 512) {
+      send_error(res, 400, "too_many_models",
+       "a provider with more than 512 models is not a provider");
+      return;
+    }
+
+    std::vector<ModelInfo> models;
+    std::set<std::string> seen;
+    for (std::size_t i = 0; i < it->size(); ++i) {
+      const nlohmann::json& e = (*it)[i];
+      const std::string at = "model #" + std::to_string(i + 1);
+      if (!e.is_object()) {
+        send_error(res, 400, "bad_request", at + " is not an object");
+        return;
+      }
+      ModelInfo m;
+      m.name = trim(json_string(e, "id"));
+      if (m.name.empty()) {
+        send_error(res, 400, "bad_request", at + " has no id");
+        return;
+      }
+      if (m.name.size() > 200) {
+        send_error(res, 400, "bad_request", at + " has an implausibly long name");
+        return;
+      }
+      if (!seen.insert(m.name).second) {
+        send_error(res, 400, "bad_request", "model '" + m.name + "' is listed twice");
+        return;
+      }
+      // What the file already says about this model is kept: the sampling
+      // parameters and the reasoning effort are the user's own tuning, not
+      // something a provider can answer. A field the request does not carry is
+      // left alone as well - the settings page sends all of them, but a
+      // partial request must not silently reset the flags.
+      const ModelInfo* existing = p->find_model(m.name);
+      if (existing) m = *existing;
+      m.name = trim(json_string(e, "id"));
+      std::string field_err;
+      if (!apply_model_json(e, &m, &field_err)) {
+        send_error(res, 400, "bad_request", field_err);
+        return;
+      }
+      models.push_back(m);
+    }
+    if (models.empty()) {
+      send_error(res, 400, "bad_request",
+       "the model list is empty; a provider needs at least one model");
+      return;
+    }
+
+    std::string yaml_text;
+    if (!read_file(config->path, &yaml_text)) {
+      send_error(res, 500, "io_error", "cannot read " + config->path);
+      return;
+    }
+    std::string patched, patch_err;
+    if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
+      send_error(res, 400, "patch_failed", patch_err);
+      return;
+    }
+    // The normal path: validate the result against a scratch file, replace
+    // provider.yaml and reload the config in place.
+    if (!apply_config_yaml(patched, "model list update for provider '" + provider_name + "'",
+                 res)) {
+      return;
+    }
+    const ProviderInfo* updated = config->provider(provider_name);
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["path"] = config->path;
+    j["provider"] = provider_name;
+    j["models"] = updated ? updated->models : std::vector<std::string>();
+    j["active"] = {{"provider", config->active_provider}, {"model", config->active_model}};
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_root_4(const httplib::Request& req, httplib::Response& res) {
+    const std::string name = req.matches[1];
+    const ProviderInfo* p = config->provider(name);
+    if (!p) {
+      send_error(res, 404, "not_found", "no provider named '" + name + "'");
+      return;
+    }
+    // The config is reloaded below, which frees the provider table: keep the
+    // name and a copy of the model list, not the pointer.
+    const std::string provider_name = p->name;
+    std::vector<ModelInfo> models;
+    std::vector<std::string> order = p->models;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      const ModelInfo* info = p->find_model(order[i]);
+      ModelInfo m;
+      if (info) m = *info;
+      m.name = order[i];
+      models.push_back(m);
+    }
+
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    auto it = body.find("models");
+    if (it == body.end() || !it->is_array()) {
+      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
+      return;
+    }
+    if (it->size() > 512) {
+      send_error(res, 400, "too_many_models",
+       "a provider with more than 512 models is not a provider");
+      return;
+    }
+
+    // A model that is added by the request goes to the end of the list; the
+    // ones that are already there keep their place.
+    std::string default_model;
+    std::set<std::string> seen;
+    for (std::size_t i = 0; i < it->size(); ++i) {
+      const nlohmann::json& e = (*it)[i];
+      const std::string at = "model #" + std::to_string(i + 1);
+      if (!e.is_object()) {
+        send_error(res, 400, "bad_request", at + " is not an object");
+        return;
+      }
+      const std::string mname = trim(json_string(e, "id"));
+      if (mname.empty()) {
+        send_error(res, 400, "bad_request", at + " has no id");
+        return;
+      }
+      if (mname.size() > 200) {
+        send_error(res, 400, "bad_request", at + " has an implausibly long name");
+        return;
+      }
+      if (!seen.insert(mname).second) {
+        send_error(res, 400, "bad_request", "model '" + mname + "' is listed twice");
+        return;
+      }
+      // Find the model in the list we are editing.
+      std::size_t idx = models.size();
+      for (std::size_t k = 0; k < models.size(); ++k) {
+        if (models[k].name == mname) { idx = k; break; }
+      }
+      if (idx == models.size()) {
+        ModelInfo fresh;
+        fresh.name = mname;
+        models.push_back(fresh);
+        idx = models.size() - 1;
+      }
+      if (json_bool(e, "remove", false)) {
+        models.erase(models.begin() + static_cast<long>(idx));
+        continue;
+      }
+      std::string field_err;
+      if (!apply_model_json(e, &models[idx], &field_err)) {
+        send_error(res, 400, "bad_request", field_err);
+        return;
+      }
+      if (json_bool(e, "default", false)) default_model = mname;
+    }
+    if (models.empty()) {
+      send_error(res, 400, "bad_request",
+       "a provider needs at least one model");
+      return;
+    }
+
+    // The default model is the FIRST one in the list.
+    if (!default_model.empty()) {
+      std::size_t at = models.size();
+      for (std::size_t k = 0; k < models.size(); ++k) {
+        if (models[k].name == default_model) { at = k; break; }
+      }
+      if (at < models.size() && at != 0) {
+        const ModelInfo picked = models[at];
+        models.erase(models.begin() + static_cast<long>(at));
+        models.insert(models.begin(), picked);
+      }
+    }
+
+    std::string yaml_text;
+    if (!read_file(config->path, &yaml_text)) {
+      send_error(res, 500, "io_error", "cannot read " + config->path);
+      return;
+    }
+    std::string patched, patch_err;
+    if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
+      send_error(res, 400, "patch_failed", patch_err);
+      return;
+    }
+    if (!apply_config_yaml(patched, "model configuration update for provider '" + provider_name + "'",
+                 res)) {
+      return;
+    }
+    const ProviderInfo* updated = config->provider(provider_name);
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["path"] = config->path;
+    j["provider"] = provider_name;
+    j["models"] = updated ? updated->models : std::vector<std::string>();
+    nlohmann::json mi = nlohmann::json::object();
+    if (updated) {
+      for (std::size_t k = 0; k < updated->models.size(); ++k) {
+        const ModelInfo* info = updated->find_model(updated->models[k]);
+        if (info) mi[updated->models[k]] = model_info_to_json(*info);
+      }
+    }
+    j["model_info"] = mi;
+    j["active"] = {{"provider", config->active_provider}, {"model", config->active_model}};
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_transcribe(const httplib::Request& req, httplib::Response& res) {
     if (!config->asr.configured || config->asr.url.empty()) {
       send_error(res, 400, "asr_not_configured",
-                 config->asr.error.empty()
-                     ? "no speech-to-text service is configured; add an 'asr:' section to provider.yaml"
-                     : config->asr.error);
+       config->asr.error.empty()
+           ? "no speech-to-text service is configured; add an 'asr:' section to provider.yaml"
+           : config->asr.error);
       return;
     }
     if (req.body.empty()) {
@@ -1031,7 +1061,7 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
     }
     if (!is_wav_file(req.body)) {
       send_error(res, 400, "bad_request",
-                 "the audio must be a WAV file (the browser encodes 16 kHz mono PCM)");
+       "the audio must be a WAV file (the browser encodes 16 kHz mono PCM)");
       return;
     }
     const AsrResult r = asr_transcribe(config->asr, req.body);
@@ -1046,7 +1076,6 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
     j["text"] = r.text;
     j["elapsed_ms"] = r.elapsed_ms;
     send_json(res, j);
-  });
-
 }
+
 }  // namespace tea
