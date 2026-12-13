@@ -14,7 +14,7 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::string q = trim(req.has_param("q") ? req.get_param_value("q") : "");
             if (q.empty()) {
               send_error(res, 400, "bad_request", "'q' is required");
@@ -82,7 +82,7 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::vector<SessionInfo> sessions = ws.list_sessions();
             nlohmann::json list = nlohmann::json::array();
             for (std::size_t i = 0; i < sessions.size(); ++i) list.push_back(sessions[i].to_json());
@@ -100,7 +100,7 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
            [this](const httplib::Request& req, httplib::Response& res) {
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_workspace(req, res, &ws, &err)) return;
              const Settings& s = ws.settings();
              HistoryGcLimits limits;
              limits.max_age_days = s.history_max_age_days;
@@ -148,10 +148,9 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
   svr.Post(R"(/api/workspaces/([^/]+)/sessions)",
            [this](const httplib::Request& req, httplib::Response& res) {
              nlohmann::json body;
-             if (!parse_json_body(req, &body, res)) return;
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_input(req, res, &body, &ws, &err)) return;
              Session session;
              if (!ws.create_session(json_string(body, "title"), &session, &err)) {
                send_error(res, 400, "session_error", err);
@@ -311,7 +310,7 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
            [this](const httplib::Request& req, httplib::Response& res) {
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_workspace(req, res, &ws, &err)) return;
              if (trim(req.body).empty()) {
                send_error(res, 400, "bad_request",
                           "send the exported .html file, {\"html\": \"...\"} or the session "

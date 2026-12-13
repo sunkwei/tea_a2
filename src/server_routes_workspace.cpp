@@ -269,7 +269,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
             if (rel.empty()) {
               send_error(res, 400, "bad_request", "'path' is required");
@@ -309,7 +309,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
             if (rel.empty()) {
               send_error(res, 400, "bad_request", "'path' is required");
@@ -353,7 +353,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
             if (rel.empty()) {
               send_error(res, 400, "bad_request", "'path' is required");
@@ -386,10 +386,9 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/file)",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             const std::string rel = json_string(body, "path");
             if (rel.empty()) {
               send_error(res, 400, "bad_request", "'path' is required");
@@ -462,17 +461,16 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             send_json(res, system_prompt_info(ws));
           });
 
   svr.Put(R"(/api/workspaces/([^/]+)/system-prompt)",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             std::string content = json_string(body, "content");
             // The editor is seeded with the persona that is currently in effect,
             // so "saved without touching it" arrives as a copy of the default.
@@ -499,7 +497,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             Agent agent(config, tools);
             Session session;
             session.info.created_at = now_iso8601();
@@ -549,7 +547,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             nlohmann::json j = nlohmann::json::object();
             j["allow_outside_workspace"] = ws.settings().allow_outside_workspace;
             j["fixed_by_cli"] = config->cli_allow_outside_workspace;
@@ -562,10 +560,9 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/settings)",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
 
             auto want = body.find("allow_outside_workspace");
             if (want == body.end() || !want->is_boolean()) {
@@ -613,7 +610,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             std::size_t tail = 300;
             if (req.has_param("tail")) {
               try {
@@ -642,7 +639,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             // The default is the run directory: that is what "download this
             // workspace's tea_agent data" means. Any other directory inside the
             // workspace works the same way - resolve_path is what refuses to
@@ -701,7 +698,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const BundleExport bundle = export_workspace_bundle(ws);
             if (!bundle.ok) {
               send_error(res, 500, "bundle_failed", bundle.error);
@@ -734,7 +731,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
            [this](const httplib::Request& req, httplib::Response& res) {
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_workspace(req, res, &ws, &err)) return;
              if (req.body.empty()) {
                send_error(res, 400, "bad_bundle", "send the .zip file as the body");
                return;

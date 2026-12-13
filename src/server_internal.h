@@ -2152,6 +2152,21 @@ struct ApiServer::Impl {
     return false;
   }
 
+  /// The workspace of a route, without a JSON body. Every route that works on
+  /// one workspace did these two steps the same way; this is that, once.
+  bool route_workspace(const httplib::Request& req, httplib::Response& res, Workspace* ws,
+                       std::string* err) {
+    return open_workspace_or_404(req.matches[1].str(), ws, res, err);
+  }
+
+  /// The JSON body and the workspace of a route, in one step: the 400/404 is
+  /// sent here and the route stops.
+  bool route_input(const httplib::Request& req, httplib::Response& res, nlohmann::json* body,
+                   Workspace* ws, std::string* err) {
+    if (!parse_json_body(req, body, res)) return false;
+    return open_workspace_or_404(req.matches[1].str(), ws, res, err);
+  }
+
   bool open_workspace(const std::string& id, Workspace* out, std::string* err) {
     WorkspaceEntry copy;
     {

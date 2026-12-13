@@ -11,7 +11,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::vector<MemoryNote> notes = ws.load_memory_notes(&err);
             nlohmann::json list = nlohmann::json::array();
             std::size_t manual = 0, agent = 0;
@@ -54,10 +54,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Post(R"(/api/workspaces/([^/]+)/memory)",
            [this](const httplib::Request& req, httplib::Response& res) {
              nlohmann::json body;
-             if (!parse_json_body(req, &body, res)) return;
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_input(req, res, &body, &ws, &err)) return;
              // This route is the human's way in: a note added here is
              // permanent (w=1) and never decays. The agent's own notes go
              // through toolkit_memory and are not.
@@ -77,7 +76,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
              [this](const httplib::Request& req, httplib::Response& res) {
                Workspace ws;
                std::string err;
-               if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+               if (!route_workspace(req, res, &ws, &err)) return;
                if (!ws.delete_memory_note(req.matches[2].str(), &err)) {
                  send_error(res, 404, "not_found", err);
                  return;
@@ -93,7 +92,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             bool truncated = false;
             const std::string content = ws.load_agent_doc(&truncated);
             std::vector<DirEntryInfo> scripts;
@@ -119,10 +118,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/agent-doc)",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             const std::string content = json_string(body, "content");
             if (!ws.save_agent_doc(content, &err)) {
               send_error(res, 400, "bad_request", err);
@@ -144,7 +142,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             nlohmann::json j = nlohmann::json::object();
             j["pages"] = ws.knowledge_pages();
             j["dir"] = ws.display_path(ws.knowledge_dir());
@@ -155,7 +153,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             std::string content;
             std::string title;
             if (!ws.knowledge_read(req.matches[2].str(), &content, &title, &err)) {
@@ -173,10 +171,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/knowledge/([^/]+))",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             const std::string content = json_string(body, "content");
             if (!ws.knowledge_write(req.matches[2].str(), content, &err)) {
               send_error(res, 400, "bad_request", err);
@@ -194,7 +191,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
              [this](const httplib::Request& req, httplib::Response& res) {
                Workspace ws;
                std::string err;
-               if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+               if (!route_workspace(req, res, &ws, &err)) return;
                if (!ws.knowledge_delete(req.matches[2].str(), &err)) {
                  send_error(res, 404, "not_found", err);
                  return;
@@ -237,7 +234,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             nlohmann::json j = nlohmann::json::object();
             j["days"] = ws.journal_days();
             j["dir"] = ws.display_path(ws.journal_dir());
@@ -258,7 +255,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             std::string content;
             if (!ws.journal_read(req.matches[2].str(), &content, &err)) {
               send_error(res, 404, "not_found", err);
@@ -274,10 +271,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/journal/([^/]+))",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             const std::string content = json_string(body, "content");
             if (!ws.journal_write(req.matches[2].str(), content, &err)) {
               send_error(res, 400, "bad_request", err);
@@ -308,7 +304,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             send_json(res, roles_info(ws));
           });
 
@@ -316,7 +312,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
           [this](const httplib::Request& req, httplib::Response& res) {
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_workspace(req, res, &ws, &err)) return;
             const std::string id = req.matches[2].str();
             if (!valid_role_id(id)) {
               send_error(res, 400, "bad_request", "'" + id + "' is not a usable role name");
@@ -348,10 +344,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Put(R"(/api/workspaces/([^/]+)/roles/([^/]+))",
           [this](const httplib::Request& req, httplib::Response& res) {
             nlohmann::json body;
-            if (!parse_json_body(req, &body, res)) return;
             Workspace ws;
             std::string err;
-            if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+            if (!route_input(req, res, &body, &ws, &err)) return;
             const std::string id = req.matches[2].str();
             if (!valid_role_id(id)) {
               send_error(res, 400, "bad_request", "'" + id + "' is not a usable role name");
@@ -386,7 +381,7 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
             [this](const httplib::Request& req, httplib::Response& res) {
               Workspace ws;
               std::string err;
-              if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+              if (!route_workspace(req, res, &ws, &err)) return;
               const std::string id = req.matches[2].str();
               if (!valid_role_id(id)) {
                 send_error(res, 400, "bad_request", "'" + id + "' is not a usable role name");
@@ -428,10 +423,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Post(R"(/api/workspaces/([^/]+)/roles/([^/]+)/copy)",
            [this](const httplib::Request& req, httplib::Response& res) {
              nlohmann::json body;
-             if (!parse_json_body(req, &body, res)) return;
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_input(req, res, &body, &ws, &err)) return;
              const std::string id = req.matches[2].str();
              if (!valid_role_id(id)) {
                send_error(res, 400, "bad_request", "'" + id + "' is not a usable role name");
@@ -506,10 +500,9 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
   svr.Post(R"(/api/workspaces/([^/]+)/role)",
            [this](const httplib::Request& req, httplib::Response& res) {
              nlohmann::json body;
-             if (!parse_json_body(req, &body, res)) return;
              Workspace ws;
              std::string err;
-             if (!open_workspace_or_404(req.matches[1].str(), &ws, res, &err)) return;
+             if (!route_input(req, res, &body, &ws, &err)) return;
              const std::string id = trim(json_string(body, "role"));
              if (!ws.set_current_role(id, &err)) {
                send_error(res, 400, "bad_request", err);
