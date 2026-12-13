@@ -215,240 +215,10 @@ return;
       }
     }
 
-    // ---- same-session policy: queue by default, replace only on request -----
-    //
-    // Two windows on one topic are a feature, so a second message must not
-    // silently throw away what the other window (or the other machine) is
-    // watching. Default: the message joins the **session's** queue. By default
-    // it waits for the running turn to end and then starts a turn of its own;
-    // with {"insert": "now"} the running turn adopts it before its next model
-    // request. POST /api/chat/queue does the same, so this route answers with
-    // the same shape and the UI shows the queue strip.
-    //
-    // Replacing the turn needs `{"interrupt": true}`, and even then the old
-    // worker is waited for: it owns its own Session copy and writes it wholesale,
-    // so starting the replacement before it finished used to wipe the new
-    // question and answer off disk (reproducible with
-    // .tea_agent_run/scripts/same_session_race.py). Waiting also means the
-    // replacement loads the session the old turn actually left behind.
-    if (!requested_session.empty()) {
-      std::shared_ptr<ChatTurn> running = find_turn(requested_session);
-      if (running && !running->finished()) {
-        if (!interrupt) {
-if (images_json.is_array() && !images_json.empty()) {
-  send_error(res, 409, "images_not_queued",
-             "this session's turn is still running, and a queued message cannot carry "
-             "images; wait for it to finish, or send {\"interrupt\": true} to replace it");
-  return;
-}
-QueuedPrompt queued;
-queued.id = make_id("q_");
-queued.text = trim(message);
-queued.created_at = now_iso8601();
-queued.mode = insert_mode;
-if (!queue_message(requested_session, queued)) {
-  // The turn closed between the check and the push: fall through and
-  // start a fresh turn instead of dropping the message.
-  LOG_INFO("chat: session ", requested_session,
-           " finished just as the message was queued; starting a new turn");
-} else {
-  std::shared_ptr<InsertQueue> queue = session_queue(requested_session);
-  const int pending = queue ? static_cast<int>(queue->size()) : 0;
-  LOG_INFO("chat: queued message ", queued.id, " (", insert_mode_name(insert_mode),
-           ") for the running turn of session ", requested_session, " (", pending,
-           " pending)");
-  // The other windows of this session show the queue strip too.
-  nlohmann::json queued_event = nlohmann::json::object();
-  queued_event["type"] = "queue_queued";
-  queued_event["id"] = queued.id;
-  queued_event["content"] = queued.text;
-  queued_event["insert"] = insert_mode_name(insert_mode);
-  queued_event["created_at"] = queued.created_at;
-  queued_event["pending"] = pending;
-  running->emit_event(queued_event);
-  nlohmann::json j = nlohmann::json::object();
-  j["ok"] = true;
-  j["queued"] = {{"id", queued.id},
-                 {"content", queued.text},
-                 {"created_at", queued.created_at},
-                 {"insert", insert_mode_name(insert_mode)}};
-  j["pending"] = pending;
-  j["session_id"] = requested_session;
-  j["workspace_id"] = running->workspace_id;
-  // The client uses this to say "another window is answering; your
-  // message waits its turn" instead of pretending it started a turn.
-  j["turn_running"] = true;
-  // The handle of the turn that is already running: the queued
-  // message joins it, so that is the turn to watch.
-  j["turn_id"] = running->turn_id;
-  j["state"] = "running";
-  j["status_url"] = "/api/turns/" + running->turn_id;
-  j["events_url"] = "/api/turns/" + running->turn_id + "/events";
-  // 202 when the caller asked for a handle: the work is under way,
-  // whether it started now or joined a turn that was already running.
-  send_json(res, j, async_submit ? 202 : 200);
-  return;
-}
-        } else {
-running->cancel.store(true);
-LOG_INFO("chat: interrupt requested for the running turn of session ",
-         requested_session, "; waiting up to ", kInterruptWaitMs, " ms for it to stop");
-const int64_t deadline = now_ms() + kInterruptWaitMs;
-while (!running->finished() && now_ms() < deadline) {
-  std::this_thread::sleep_for(std::chrono::milliseconds(25));
-}
-if (!running->finished()) {
-  send_error(res, 409, "turn_still_running",
-             "the running turn did not stop within " +
-                 std::to_string(kInterruptWaitMs / 1000) +
-                 " s (it may be inside a long tool call); it was asked to cancel - "
-                 "retry once it has stopped");
-  return;
-}
-// The worker is done, so dropping the entry joins immediately. Do it
-// outside `mu`: the destructor joins, and joining under the lock would
-// freeze every other request.
-std::vector<std::shared_ptr<ChatTurn>> reaped;
-{
-  std::lock_guard<std::mutex> lock(mu);
-  auto it = turns.find(requested_session);
-  if (it != turns.end() && it->second == running) {
-    reaped.push_back(it->second);
-    turns.erase(it);
-  }
-}
-reaped.clear();
-        }
-      }
-    }
-
-    // ---- what the turn is asked to do -------------------------------------
+    if (chat_same_session_policy(res, message, images_json, requested_session, interrupt,
+                           insert_mode, async_submit)) return;
     TurnSpec spec;
-    spec.workspace_id = workspace_id;
-    spec.session_id = requested_session;
-    spec.message = message;
-    spec.a2_chain = request_chain_with_self(req);
-    spec.request_id = response_request_id(res);
-    spec.provider = json_string(body, "provider");
-    spec.model = json_string(body, "model");
-    // The agent loop as a primitive: a caller that keeps its own policy may hand
-    // in the persona it wants and the tools it is willing to let the model use.
-    spec.system_prompt = trim(json_string(body, "system_prompt"));
-    // The stage profile: the one the caller named, or the workspace's current
-    // one. It is resolved when the turn starts.
-    spec.role_id = trim(json_string(body, "role"));
-    // The task this turn works on (the task queue lives in the task
-    // server, so the caller says what the work is; this side only tells the
-    // model "this turn works on that task").
-    spec.task_id = trim(json_string(body, "task_id"));
-    spec.task_context = trim(json_string(body, "task_context"));
-
-    // The tools this turn may use. The caller may name them at the top level
-    // or inside the policy block (the task queue puts them there). Naming an
-    // empty list means "no tools at all" - that is different from saying
-    // nothing about them.
-    {
-      auto tools_it = body.find("tools");
-      if (tools_it != body.end() && tools_it->is_array()) {
-        spec.tools_given = true;
-        for (std::size_t i = 0; i < tools_it->size(); ++i) {
-if ((*tools_it)[i].is_string()) spec.tools.push_back((*tools_it)[i].get<std::string>());
-        }
-      } else {
-        nlohmann::json::const_iterator policy_it = body.find("policy");
-        if (policy_it != body.end() && policy_it->is_object()) {
-nlohmann::json::const_iterator pol_tools = policy_it->find("tools");
-if (pol_tools != policy_it->end() && !pol_tools->is_null() &&
-    !(pol_tools->is_array() && pol_tools->empty()) &&
-    !(pol_tools->is_string() && trim(pol_tools->get<std::string>()).empty())) {
-  spec.tools_given = true;
-  std::vector<std::string> names;
-  if (pol_tools->is_array()) {
-    for (std::size_t i = 0; i < pol_tools->size(); ++i) {
-      if (pol_tools->at(i).is_string()) names.push_back(trim(pol_tools->at(i).get<std::string>()));
-    }
-  } else if (pol_tools->is_string()) {
-    // "a, b; c" - the queue accepts that spelling too.
-    const std::string raw = trim(pol_tools->get<std::string>());
-    std::string current;
-    for (std::size_t i = 0; i <= raw.size(); ++i) {
-      const char c = i < raw.size() ? raw[i] : ',';
-      if (c == ',' || c == ';' || c == ' ') {
-        if (!current.empty()) names.push_back(current);
-        current.clear();
-      } else {
-        current += c;
-      }
-    }
-  }
-  for (std::size_t i = 0; i < names.size(); ++i) {
-    if (!names[i].empty()) spec.tools.push_back(names[i]);
-  }
-}
-        }
-      }
-    }
-    // The budget of the turn. The request may only tighten the machine's
-    // ceilings - see TurnBudget::tightened_by.
-    {
-      std::string limits_err;
-      if (!parse_turn_limits(body, &spec.budget, &limits_err)) {
-        send_error(res, 400, "bad_request", limits_err);
-        return;
-      }
-    }
-    // The model knobs for this turn (`reasoning_effort`, `temperature`, ...).
-    // The same overrides /api/llm/chat takes: a caller that drives its own
-    // policy can say "this turn thinks less" without touching the config.
-    {
-      static const char* const kKnobKeys[] = {
-"reasoning_effort", "temperature", "top_p", "top_k",
-"frequency_penalty", "presence_penalty", "seed", "max_tokens"};
-      for (nlohmann::json::const_iterator k = body.begin(); k != body.end(); ++k) {
-        const std::string key = k.key();
-        bool known = false;
-        for (std::size_t i = 0; i < sizeof(kKnobKeys) / sizeof(kKnobKeys[0]); ++i) {
-if (key == kKnobKeys[i]) { known = true; break; }
-        }
-        if (known) spec.knob_overrides[key] = k.value();
-      }
-    }
-    // Extra directories the file tools may touch in this turn. A caller that
-    // drives its own policy says per task what it may work in; the grant lasts
-    // this turn only.
-    {
-      auto allow_it = body.find("allow_paths");
-      if (allow_it != body.end() && allow_it->is_array()) {
-        for (std::size_t i = 0; i < allow_it->size(); ++i) {
-if (!(*allow_it)[i].is_string()) continue;
-std::string one = trim((*allow_it)[i].get<std::string>());
-if (!one.empty()) spec.allow_paths.push_back(one);
-        }
-      }
-    }
-    // The exec fence of this turn: which commands it may run. Empty => the
-    // open semantics (nothing is fenced) - a policy is opt-in.
-    {
-      nlohmann::json::const_iterator policy_it = body.find("policy");
-      if (policy_it != body.end() && policy_it->is_object()) {
-        nlohmann::json::const_iterator exec_it = policy_it->find("exec");
-        if (exec_it != policy_it->end() && exec_it->is_object()) {
-static const char* const kLists[2] = {"allow", "deny"};
-std::vector<std::string>* targets[2] = {&spec.exec_policy.allow,
-                                         &spec.exec_policy.deny};
-for (int k = 0; k < 2; ++k) {
-  nlohmann::json::const_iterator list_it = exec_it->find(kLists[k]);
-  if (list_it == exec_it->end() || !list_it->is_array()) continue;
-  for (std::size_t i = 0; i < list_it->size(); ++i) {
-    if (!(*list_it)[i].is_string()) continue;
-    const std::string pattern = trim((*list_it)[i].get<std::string>());
-    if (!pattern.empty()) targets[k]->push_back(pattern);
-  }
-}
-        }
-      }
-    }
-
+    if (!chat_build_turn_spec(req, res, body, message, workspace_id, requested_session, &spec)) return;
     // ---- image attachments ------------------------------------------------
     if (images_json.is_array() && !images_json.empty()) {
       if (images_json.size() > kMaxImagesPerMessage) {
@@ -1092,6 +862,257 @@ void ApiServer::Impl::handle_chat_cancel(const httplib::Request& req, httplib::R
   j["cancelled"] = cancelled;
   j["pending"] = pending;
   send_json(res, j);
+}
+
+
+bool ApiServer::Impl::chat_same_session_policy(httplib::Response& res,
+                                            const std::string& message,
+                                            const nlohmann::json& images_json,
+                                            const std::string& requested_session,
+                                            bool interrupt, InsertMode insert_mode,
+                                            bool async_submit) {
+  // ---- same-session policy: queue by default, replace only on request -----
+  //
+  // Two windows on one topic are a feature, so a second message must not
+  // silently throw away what the other window (or the other machine) is
+  // watching. Default: the message joins the **session's** queue. By default
+  // it waits for the running turn to end and then starts a turn of its own;
+  // with {"insert": "now"} the running turn adopts it before its next model
+  // request. POST /api/chat/queue does the same, so this route answers with
+  // the same shape and the UI shows the queue strip.
+  //
+  // Replacing the turn needs `{"interrupt": true}`, and even then the old
+  // worker is waited for: it owns its own Session copy and writes it wholesale,
+  // so starting the replacement before it finished used to wipe the new
+  // question and answer off disk (reproducible with
+  // .tea_agent_run/scripts/same_session_race.py). Waiting also means the
+  // replacement loads the session the old turn actually left behind.
+  if (!requested_session.empty()) {
+    std::shared_ptr<ChatTurn> running = find_turn(requested_session);
+    if (running && !running->finished()) {
+      if (!interrupt) {
+if (images_json.is_array() && !images_json.empty()) {
+send_error(res, 409, "images_not_queued",
+           "this session's turn is still running, and a queued message cannot carry "
+           "images; wait for it to finish, or send {\"interrupt\": true} to replace it");
+return true;
+}
+QueuedPrompt queued;
+queued.id = make_id("q_");
+queued.text = trim(message);
+queued.created_at = now_iso8601();
+queued.mode = insert_mode;
+if (!queue_message(requested_session, queued)) {
+// The turn closed between the check and the push: fall through and
+// start a fresh turn instead of dropping the message.
+LOG_INFO("chat: session ", requested_session,
+         " finished just as the message was queued; starting a new turn");
+} else {
+std::shared_ptr<InsertQueue> queue = session_queue(requested_session);
+const int pending = queue ? static_cast<int>(queue->size()) : 0;
+LOG_INFO("chat: queued message ", queued.id, " (", insert_mode_name(insert_mode),
+         ") for the running turn of session ", requested_session, " (", pending,
+         " pending)");
+// The other windows of this session show the queue strip too.
+nlohmann::json queued_event = nlohmann::json::object();
+queued_event["type"] = "queue_queued";
+queued_event["id"] = queued.id;
+queued_event["content"] = queued.text;
+queued_event["insert"] = insert_mode_name(insert_mode);
+queued_event["created_at"] = queued.created_at;
+queued_event["pending"] = pending;
+running->emit_event(queued_event);
+nlohmann::json j = nlohmann::json::object();
+j["ok"] = true;
+j["queued"] = {{"id", queued.id},
+               {"content", queued.text},
+               {"created_at", queued.created_at},
+               {"insert", insert_mode_name(insert_mode)}};
+j["pending"] = pending;
+j["session_id"] = requested_session;
+j["workspace_id"] = running->workspace_id;
+// The client uses this to say "another window is answering; your
+// message waits its turn" instead of pretending it started a turn.
+j["turn_running"] = true;
+// The handle of the turn that is already running: the queued
+// message joins it, so that is the turn to watch.
+j["turn_id"] = running->turn_id;
+j["state"] = "running";
+j["status_url"] = "/api/turns/" + running->turn_id;
+j["events_url"] = "/api/turns/" + running->turn_id + "/events";
+// 202 when the caller asked for a handle: the work is under way,
+// whether it started now or joined a turn that was already running.
+send_json(res, j, async_submit ? 202 : 200);
+return true;
+}
+      } else {
+running->cancel.store(true);
+LOG_INFO("chat: interrupt requested for the running turn of session ",
+       requested_session, "; waiting up to ", kInterruptWaitMs, " ms for it to stop");
+const int64_t deadline = now_ms() + kInterruptWaitMs;
+while (!running->finished() && now_ms() < deadline) {
+std::this_thread::sleep_for(std::chrono::milliseconds(25));
+}
+if (!running->finished()) {
+send_error(res, 409, "turn_still_running",
+           "the running turn did not stop within " +
+               std::to_string(kInterruptWaitMs / 1000) +
+               " s (it may be inside a long tool call); it was asked to cancel - "
+               "retry once it has stopped");
+return true;
+}
+// The worker is done, so dropping the entry joins immediately. Do it
+// outside `mu`: the destructor joins, and joining under the lock would
+// freeze every other request.
+std::vector<std::shared_ptr<ChatTurn>> reaped;
+{
+std::lock_guard<std::mutex> lock(mu);
+auto it = turns.find(requested_session);
+if (it != turns.end() && it->second == running) {
+  reaped.push_back(it->second);
+  turns.erase(it);
+}
+}
+reaped.clear();
+      }
+    }
+  }
+
+  return false;
+}
+
+bool ApiServer::Impl::chat_build_turn_spec(const httplib::Request& req,
+                                          httplib::Response& res, const nlohmann::json& body,
+                                          const std::string& message,
+                                          const std::string& workspace_id,
+                                          const std::string& requested_session, TurnSpec* spec) {
+  // ---- what the turn is asked to do -------------------------------------
+  spec->workspace_id = workspace_id;
+  spec->session_id = requested_session;
+  spec->message = message;
+  spec->a2_chain = request_chain_with_self(req);
+  spec->request_id = response_request_id(res);
+  spec->provider = json_string(body, "provider");
+  spec->model = json_string(body, "model");
+  // The agent loop as a primitive: a caller that keeps its own policy may hand
+  // in the persona it wants and the tools it is willing to let the model use.
+  spec->system_prompt = trim(json_string(body, "system_prompt"));
+  // The stage profile: the one the caller named, or the workspace's current
+  // one. It is resolved when the turn starts.
+  spec->role_id = trim(json_string(body, "role"));
+  // The task this turn works on (the task queue lives in the task
+  // server, so the caller says what the work is; this side only tells the
+  // model "this turn works on that task").
+  spec->task_id = trim(json_string(body, "task_id"));
+  spec->task_context = trim(json_string(body, "task_context"));
+
+  // The tools this turn may use. The caller may name them at the top level
+  // or inside the policy block (the task queue puts them there). Naming an
+  // empty list means "no tools at all" - that is different from saying
+  // nothing about them.
+  {
+    auto tools_it = body.find("tools");
+    if (tools_it != body.end() && tools_it->is_array()) {
+      spec->tools_given = true;
+      for (std::size_t i = 0; i < tools_it->size(); ++i) {
+if ((*tools_it)[i].is_string()) spec->tools.push_back((*tools_it)[i].get<std::string>());
+      }
+    } else {
+      nlohmann::json::const_iterator policy_it = body.find("policy");
+      if (policy_it != body.end() && policy_it->is_object()) {
+nlohmann::json::const_iterator pol_tools = policy_it->find("tools");
+if (pol_tools != policy_it->end() && !pol_tools->is_null() &&
+  !(pol_tools->is_array() && pol_tools->empty()) &&
+  !(pol_tools->is_string() && trim(pol_tools->get<std::string>()).empty())) {
+spec->tools_given = true;
+std::vector<std::string> names;
+if (pol_tools->is_array()) {
+  for (std::size_t i = 0; i < pol_tools->size(); ++i) {
+    if (pol_tools->at(i).is_string()) names.push_back(trim(pol_tools->at(i).get<std::string>()));
+  }
+} else if (pol_tools->is_string()) {
+  // "a, b; c" - the queue accepts that spelling too.
+  const std::string raw = trim(pol_tools->get<std::string>());
+  std::string current;
+  for (std::size_t i = 0; i <= raw.size(); ++i) {
+    const char c = i < raw.size() ? raw[i] : ',';
+    if (c == ',' || c == ';' || c == ' ') {
+      if (!current.empty()) names.push_back(current);
+      current.clear();
+    } else {
+      current += c;
+    }
+  }
+}
+for (std::size_t i = 0; i < names.size(); ++i) {
+  if (!names[i].empty()) spec->tools.push_back(names[i]);
+}
+}
+      }
+    }
+  }
+  // The budget of the turn. The request may only tighten the machine's
+  // ceilings - see TurnBudget::tightened_by.
+  {
+    std::string limits_err;
+    if (!parse_turn_limits(body, &spec->budget, &limits_err)) {
+      send_error(res, 400, "bad_request", limits_err);
+      return false;
+    }
+  }
+  // The model knobs for this turn (`reasoning_effort`, `temperature`, ...).
+  // The same overrides /api/llm/chat takes: a caller that drives its own
+  // policy can say "this turn thinks less" without touching the config.
+  {
+    static const char* const kKnobKeys[] = {
+"reasoning_effort", "temperature", "top_p", "top_k",
+"frequency_penalty", "presence_penalty", "seed", "max_tokens"};
+    for (nlohmann::json::const_iterator k = body.begin(); k != body.end(); ++k) {
+      const std::string key = k.key();
+      bool known = false;
+      for (std::size_t i = 0; i < sizeof(kKnobKeys) / sizeof(kKnobKeys[0]); ++i) {
+if (key == kKnobKeys[i]) { known = true; break; }
+      }
+      if (known) spec->knob_overrides[key] = k.value();
+    }
+  }
+  // Extra directories the file tools may touch in this turn. A caller that
+  // drives its own policy says per task what it may work in; the grant lasts
+  // this turn only.
+  {
+    auto allow_it = body.find("allow_paths");
+    if (allow_it != body.end() && allow_it->is_array()) {
+      for (std::size_t i = 0; i < allow_it->size(); ++i) {
+if (!(*allow_it)[i].is_string()) continue;
+std::string one = trim((*allow_it)[i].get<std::string>());
+if (!one.empty()) spec->allow_paths.push_back(one);
+      }
+    }
+  }
+  // The exec fence of this turn: which commands it may run. Empty => the
+  // open semantics (nothing is fenced) - a policy is opt-in.
+  {
+    nlohmann::json::const_iterator policy_it = body.find("policy");
+    if (policy_it != body.end() && policy_it->is_object()) {
+      nlohmann::json::const_iterator exec_it = policy_it->find("exec");
+      if (exec_it != policy_it->end() && exec_it->is_object()) {
+static const char* const kLists[2] = {"allow", "deny"};
+std::vector<std::string>* targets[2] = {&spec->exec_policy.allow,
+                                       &spec->exec_policy.deny};
+for (int k = 0; k < 2; ++k) {
+nlohmann::json::const_iterator list_it = exec_it->find(kLists[k]);
+if (list_it == exec_it->end() || !list_it->is_array()) continue;
+for (std::size_t i = 0; i < list_it->size(); ++i) {
+  if (!(*list_it)[i].is_string()) continue;
+  const std::string pattern = trim((*list_it)[i].get<std::string>());
+  if (!pattern.empty()) targets[k]->push_back(pattern);
+}
+}
+      }
+    }
+  }
+
+  return true;
 }
 
 }  // namespace tea

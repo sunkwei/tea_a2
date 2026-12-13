@@ -595,303 +595,311 @@ void TurnRunner::run_tools(int iteration) {
       emit(event);
     }
 
-    for (std::size_t i = 0; i < chat.tool_calls.size(); ++i) {
-      const ToolCall& call = chat.tool_calls[i];
-
-      // The budget of this call, computed before it runs: the UI shows it
-      // next to the running tool, so "it has been running for 40 s, and the
-      // deadline is 180 s" is answerable while it is still running.
-      ToolContext tool_ctx;
-      tool_ctx.config = agent.config_;
-      tool_ctx.provider = provider_info;
-      tool_ctx.model = model_info;
-      tool_ctx.workspace = &workspace;
-      tool_ctx.session = session;
-      tool_ctx.cancel = cancel;
-      tool_ctx.web_tool_calls = &web_tool_calls;
-      tool_ctx.mcp = agent.tools_->mcp();
-      if (!options.task_id.empty()) tool_ctx.task_id = &options.task_id;
-      // The exec fence of this turn (empty => nothing is fenced).
-      if (!options.exec_policy.empty()) tool_ctx.exec_policy = &options.exec_policy;
-      // The stage's fence applies on top of the turn's: a command has to pass
-      // both. The role may only tighten what the turn may do.
-      if (role && !role->exec.empty()) tool_ctx.exec_policy_role = &role->exec;
-      // A read-only stage may not modify anything: the file tools refuse to
-      // write, delete or move.
-      if (role && role->read_only) tool_ctx.read_only = true;
-      // The turn's wall clock is the tool's deadline too: a build that runs
-      // past the end of the budget must not keep the turn alive.
-      tool_ctx.deadline_ms = budget_deadline_ms;
-      tool_ctx.a2_chain = options.a2_chain;
-      // What a tool needs to start turns of its own: the turn's own options
-      // (persona, tool allowlist, grants), where this turn's events go, and
-      // the agent that runs the turns (toolkit_subagent).
-      tool_ctx.turn_options = &options;
-      tool_ctx.emit = &emit_user;
-      tool_ctx.agent = &agent;
-      const int timeout_ms = agent.tools_->timeout_ms(call.name, call.arguments, tool_ctx);
-
-      const int64_t tool_started = now_ms();
-      const std::string tool_started_at = now_iso8601_ms();
-
-      nlohmann::json start_ev = nlohmann::json::object();
-      start_ev["type"] = "tool_start";
-      start_ev["id"] = call.id;
-      start_ev["name"] = call.name;
-      start_ev["arguments"] = call.arguments;
-      start_ev["started_at"] = tool_started_at;
-      start_ev["timeout_ms"] = timeout_ms;
-      emit(start_ev);
-
-      Message tool_message;
-      tool_message.role = "tool";
-      tool_message.tool_call_id = call.id;
-      tool_message.name = call.name;
-      tool_message.created_at = now_iso8601();
-      tool_message.started_at = tool_started_at;
-      tool_message.timeout_ms = timeout_ms;
-
-      ToolResult tool_result;
-
-      // Re-parse the raw arguments so a malformed payload is reported back to
-      // the model instead of silently becoming an empty argument object.
-      bool arguments_valid = true;
-      nlohmann::json parsed_arguments = call.arguments;
-      if (!call.raw_arguments.empty()) {
-        try {
-          parsed_arguments = nlohmann::json::parse(call.raw_arguments);
-        } catch (const std::exception& e) {
-          arguments_valid = false;
-          tool_result.ok = false;
-          tool_result.output = std::string("error: arguments are not valid JSON (") + e.what() +
-                               "). Raw arguments:\n" + truncate_utf8(call.raw_arguments, 2000);
-        }
-      }
-
-      // The permissions of this turn: a tool the caller did not allow is
-      // refused **even when the model asks for it**. The allowlist is not only
-      // about what the model is shown (see the tool schema above) - it is the
-      // caller's decision, and the agent enforces it.
-      bool tool_allowed = true;
-      if (options.tools_given) {
-        tool_allowed = tool_allowed_by(options.tools, call.name);
-      }
-      const bool tool_not_allowed = arguments_valid && !tool_allowed;
-      // The budget of the turn: a tool call that would cross the ceiling does
-      // not run. The call still gets an answer (a provider rejects a tool call
-      // without a result), and the turn ends right after - with the reason
-      // why, so the caller knows it was the budget and not a failure.
-      const bool tool_budget_exhausted = arguments_valid && budget.max_tool_calls > 0 &&
-                                         budget_tool_calls >= budget.max_tool_calls;
-      if (tool_budget_exhausted) {
-        tool_result.ok = false;
-        tool_result.output =
-            "budget: this turn has used up its tool-call budget (" +
-            std::to_string(budget.max_tool_calls) + " calls); the turn stops here.";
-        out.stop_reason = "budget";
-        out.budget_used.limit = "tool_calls";
-        budget_stopped = true;
-        LOG_WARN("agent: the turn reached its tool-call budget (", budget.max_tool_calls,
-                 ") - the call ", call.name, " does not run");
-      } else if (tool_not_allowed) {
-        // The caller did not allow this tool. The model is told so (it may
-        // pick another one); the tool does not run.
-        tool_result.ok = false;
-        tool_result.output = "this turn may not use the tool '" + call.name +
-                             "' (the caller of this turn allowed a different set of tools)";
-        LOG_WARN("agent: the turn asked for the tool ", call.name,
-                 ", which this turn is not allowed to use - it does not run");
-      } else if (arguments_valid && cancel && cancel->load()) {
-        // The turn was stopped before this tool ran. The call still needs an
-        // answer: a tool call without a result is a request no provider
-        // accepts ("invalid params, 400 (2013)" on MiniMax), so an interrupt
-        // that skipped the answer would break the session for the next turn.
-        out.cancelled = true;
-        tool_result.ok = false;
-        tool_result.cancelled = true;
-        tool_result.output =
-            "cancelled by user: the turn was interrupted before this tool ran";
-      } else if (arguments_valid) {
-        tool_result = agent.tools_->execute(call.name, parsed_arguments, tool_ctx);
-        ++budget_tool_calls;
-      }
-
-      // What the tool spent on model calls of its own (a subagent pool runs
-      // turns of its own): it belongs to this turn's budget.
-      if (tool_result.meta.is_object() && tool_result.meta.contains("usage") &&
-          tool_result.meta["usage"].is_object()) {
-        const nlohmann::json& spent = tool_result.meta["usage"];
-        subagent_tokens += spent.value("total_tokens", static_cast<long long>(0));
-      }
-
-      // Images the tool produced: encode once, then hand them to the follow-up
-      // user message below. A model without vision keeps the text result but
-      // never gets an image it cannot read.
-      for (std::size_t k = 0; k < tool_result.images.size(); ++k) {
-        const ImageAttachment& att = tool_result.images[k];
-        if (tool_images_attached >= kMaxToolImagesPerTurn) {
-          tool_result.output +=
-              "\n(per-turn image limit reached; this image was not attached. "
-              "Look at it in a later turn or downscale/combine the images.)";
-          LOG_WARN("agent: per-turn image limit reached (", call.name, ")");
-          continue;
-        }
-        if (!model_info || !model_info->supports_vision) {
-          tool_result.output +=
-              "\n(the active model does not declare vision support, so the image was not "
-              "attached)";
-          continue;
-        }
-        std::string bytes;
-        const std::string absolute = workspace.resolve_path(att.path, nullptr);
-        if (absolute.empty() || !read_file_binary(absolute, &bytes)) {
-          tool_result.output += "\n(cannot read the stored image back; not attached)";
-          LOG_WARN("agent: cannot read stored tool image ", att.path);
-          continue;
-        }
-        image_urls[att.path] = "data:" + att.mime + ";base64," + base64_encode(bytes);
-        tool_images.push_back(att);
-        tool_image_tools.push_back(call.name);
-        ++tool_images_attached;
-      }
-
-      // Files this call produced. toolkit_file/toolkit_load_image report the
-      // path themselves; a command cannot, so its output window is scanned for
-      // files with an interesting extension (bounded, noise dirs skipped).
-      {
-        bool changed = false;
-        bool scan_truncated = false;
-        const nlohmann::json& meta = tool_result.meta;
-        if (tool_result.ok && meta.is_object()) {
-          const std::string file_op =
-              meta.contains("file_op") && meta["file_op"].is_string()
-                  ? meta["file_op"].get<std::string>()
-                  : std::string();
-          const std::string reported =
-              meta.contains("path") && meta["path"].is_string()
-                  ? meta["path"].get<std::string>()
-                  : std::string();
-          // toolkit_load_image copies into .tea_agent_run/artifacts, which
-          // record_artifact filters out on purpose: the user already has the
-          // original, and offering an internal copy as "produced" is noise.
-          if (!reported.empty() && (file_op == "write" || file_op == "append")) {
-            changed |= workspace.record_artifact(session, reported, call.name, turn_number);
-          }
-          if (file_op == "move" && meta.contains("dest") && meta["dest"].is_string()) {
-            changed |= workspace.record_artifact(
-                session, meta["dest"].get<std::string>(), call.name, turn_number);
-          }
-          // The files a subagent pool's children produced. They are listed by
-          // the pool (it ran the children, it knows what they wrote), and they
-          // belong to THIS turn: the user asked for them here.
-          if (meta.contains("artifacts") && meta["artifacts"].is_array()) {
-            const nlohmann::json& made = meta["artifacts"];
-            for (std::size_t k = 0; k < made.size(); ++k) {
-              if (!made[k].is_string()) continue;
-              changed |= workspace.record_artifact(session, made[k].get<std::string>(), call.name,
-                                                   turn_number);
-            }
-          }
-          const std::string command =
-              meta.contains("command") && meta["command"].is_string()
-                  ? meta["command"].get<std::string>()
-                  : std::string();
-          if (!command.empty()) {
-            const std::vector<std::string> touched =
-                workspace.recent_artifacts(tool_started, &scan_truncated);
-            for (std::size_t k = 0; k < touched.size(); ++k) {
-              changed |= workspace.record_artifact(session, touched[k], call.name, turn_number);
-            }
-            if (scan_truncated) {
-              // Say so: a silent cap would look like "that was all of them".
-              tool_result.output +=
-                  "\n(more files were produced than the list can show; the count above is "
-                  "capped)";
-            }
-          }
-        }
-        if (changed) {
-          nlohmann::json arts = nlohmann::json::array();
-          for (std::size_t k = 0; k < session->artifacts.size(); ++k) {
-            arts.push_back(session->artifacts[k].to_json());
-          }
-          nlohmann::json art_event = nlohmann::json::object();
-          art_event["type"] = "artifacts";
-          art_event["iteration"] = iteration;
-          art_event["turn"] = turn_number;
-          art_event["items"] = arts;
-          art_event["truncated"] = scan_truncated;
-          emit(art_event);
-        }
-      }
-
-      // A changed task list is user-visible state, not just tool output: persist
-      // it now (a long iteration must not lose it) and push it to every attached
-      // client so progress updates while the turn is still running.
-      if (tool_result.todos_changed) {
-        nlohmann::json todo_event = nlohmann::json::object();
-        todo_event["type"] = "todo";
-        todo_event["iteration"] = iteration;
-        int total = 0, done = 0;
-        todo_counts(session->todos, &total, &done);
-        todo_event["total"] = total;
-        todo_event["done"] = done;
-        nlohmann::json items = nlohmann::json::array();
-        for (std::size_t k = 0; k < session->todos.size(); ++k) {
-          items.push_back(session->todos[k].to_json());
-        }
-        todo_event["items"] = items;
-        emit(todo_event);
-        // The list has its own write path: the session save would write this
-        // turn's (possibly older) copy of it over the file.
-        std::string todo_save_err;
-        if (!workspace.save_todos(session->info.id, session->todos, &todo_save_err)) {
-          LOG_WARN("todo: cannot persist the task list: ", todo_save_err);
-        }
-      }
-
-      tool_message.content = tool_result.output;
-      tool_message.ok = tool_result.ok;
-      tool_message.truncated = tool_result.truncated;
-      tool_message.cancelled = tool_result.cancelled;
-      tool_message.elapsed_ms = now_ms() - tool_started;
-      session->messages.push_back(tool_message);
-
-      // 模型这一轮看得到的回答：打转判据要它（同一个调用、同样的结果才算）。
-      iteration_results += call.name;
-      iteration_results += '\x1f';
-      iteration_results += result_fingerprint(tool_message.content);
-      iteration_results += '\x1e';
-
-      nlohmann::json result_event = nlohmann::json::object();
-      result_event["type"] = "tool_result";
-      result_event["id"] = call.id;
-      result_event["name"] = call.name;
-      result_event["ok"] = tool_result.ok;
-      result_event["cancelled"] = tool_result.cancelled;
-      result_event["elapsed_ms"] = tool_message.elapsed_ms;
-      result_event["started_at"] = tool_message.started_at;
-      result_event["timeout_ms"] = tool_message.timeout_ms;
-      result_event["output"] = tool_result.output;
-      result_event["truncated"] = tool_result.truncated;
-      emit(result_event);
-
-      // Trajectory: the raw arguments the model emitted plus what the tool
-      // actually reported (paths, byte counts, exit code, filter decisions).
-      trajectory.record_tool(call.name,
-                             call.raw_arguments.empty() ? dump_json(call.arguments)
-                                                        : call.raw_arguments,
-                             tool_result, tool_message.elapsed_ms);
-
-      // An interrupted batch is NOT cut short here: the calls that come after
-      // the interrupted one still need their answer, or the next request would
-      // carry a tool call nobody replied to. The cancel flag is still set, so
-      // the next round of the loop takes the branch above and answers them
-      // without running anything.
-    }
+  for (std::size_t i = 0; i < chat.tool_calls.size(); ++i) {
+    run_one_tool(iteration, i);
+  }
 
     // The tool budget ran out: the turn stops here. Every announced call got
     // its answer, so the session stays usable for the next turn.
+}
+
+void TurnRunner::run_one_tool(int iteration, std::size_t i) {
+  const ToolCall& call = chat.tool_calls[i];
+
+  // The budget of this call, computed before it runs: the UI shows it
+  // next to the running tool, so "it has been running for 40 s, and the
+  // deadline is 180 s" is answerable while it is still running.
+  ToolContext tool_ctx;
+  tool_ctx.config = agent.config_;
+  tool_ctx.provider = provider_info;
+  tool_ctx.model = model_info;
+  tool_ctx.workspace = &workspace;
+  tool_ctx.session = session;
+  tool_ctx.cancel = cancel;
+  tool_ctx.web_tool_calls = &web_tool_calls;
+  tool_ctx.mcp = agent.tools_->mcp();
+  if (!options.task_id.empty()) tool_ctx.task_id = &options.task_id;
+  // The exec fence of this turn (empty => nothing is fenced).
+  if (!options.exec_policy.empty()) tool_ctx.exec_policy = &options.exec_policy;
+  // The stage's fence applies on top of the turn's: a command has to pass
+  // both. The role may only tighten what the turn may do.
+  if (role && !role->exec.empty()) tool_ctx.exec_policy_role = &role->exec;
+  // A read-only stage may not modify anything: the file tools refuse to
+  // write, delete or move.
+  if (role && role->read_only) tool_ctx.read_only = true;
+  // The turn's wall clock is the tool's deadline too: a build that runs
+  // past the end of the budget must not keep the turn alive.
+  tool_ctx.deadline_ms = budget_deadline_ms;
+  tool_ctx.a2_chain = options.a2_chain;
+  // What a tool needs to start turns of its own: the turn's own options
+  // (persona, tool allowlist, grants), where this turn's events go, and
+  // the agent that runs the turns (toolkit_subagent).
+  tool_ctx.turn_options = &options;
+  tool_ctx.emit = &emit_user;
+  tool_ctx.agent = &agent;
+  const int timeout_ms = agent.tools_->timeout_ms(call.name, call.arguments, tool_ctx);
+
+  const int64_t tool_started = now_ms();
+  const std::string tool_started_at = now_iso8601_ms();
+
+  nlohmann::json start_ev = nlohmann::json::object();
+  start_ev["type"] = "tool_start";
+  start_ev["id"] = call.id;
+  start_ev["name"] = call.name;
+  start_ev["arguments"] = call.arguments;
+  start_ev["started_at"] = tool_started_at;
+  start_ev["timeout_ms"] = timeout_ms;
+  emit(start_ev);
+
+  Message tool_message;
+  tool_message.role = "tool";
+  tool_message.tool_call_id = call.id;
+  tool_message.name = call.name;
+  tool_message.created_at = now_iso8601();
+  tool_message.started_at = tool_started_at;
+  tool_message.timeout_ms = timeout_ms;
+
+  ToolResult tool_result;
+
+  // Re-parse the raw arguments so a malformed payload is reported back to
+  // the model instead of silently becoming an empty argument object.
+  bool arguments_valid = true;
+  nlohmann::json parsed_arguments = call.arguments;
+  if (!call.raw_arguments.empty()) {
+    try {
+      parsed_arguments = nlohmann::json::parse(call.raw_arguments);
+    } catch (const std::exception& e) {
+      arguments_valid = false;
+      tool_result.ok = false;
+      tool_result.output = std::string("error: arguments are not valid JSON (") + e.what() +
+                           "). Raw arguments:\n" + truncate_utf8(call.raw_arguments, 2000);
+    }
+  }
+
+  // The permissions of this turn: a tool the caller did not allow is
+  // refused **even when the model asks for it**. The allowlist is not only
+  // about what the model is shown (see the tool schema above) - it is the
+  // caller's decision, and the agent enforces it.
+  bool tool_allowed = true;
+  if (options.tools_given) {
+    tool_allowed = tool_allowed_by(options.tools, call.name);
+  }
+  const bool tool_not_allowed = arguments_valid && !tool_allowed;
+  // The budget of the turn: a tool call that would cross the ceiling does
+  // not run. The call still gets an answer (a provider rejects a tool call
+  // without a result), and the turn ends right after - with the reason
+  // why, so the caller knows it was the budget and not a failure.
+  const bool tool_budget_exhausted = arguments_valid && budget.max_tool_calls > 0 &&
+                                     budget_tool_calls >= budget.max_tool_calls;
+  if (tool_budget_exhausted) {
+    tool_result.ok = false;
+    tool_result.output =
+        "budget: this turn has used up its tool-call budget (" +
+        std::to_string(budget.max_tool_calls) + " calls); the turn stops here.";
+    out.stop_reason = "budget";
+    out.budget_used.limit = "tool_calls";
+    budget_stopped = true;
+    LOG_WARN("agent: the turn reached its tool-call budget (", budget.max_tool_calls,
+             ") - the call ", call.name, " does not run");
+  } else if (tool_not_allowed) {
+    // The caller did not allow this tool. The model is told so (it may
+    // pick another one); the tool does not run.
+    tool_result.ok = false;
+    tool_result.output = "this turn may not use the tool '" + call.name +
+                         "' (the caller of this turn allowed a different set of tools)";
+    LOG_WARN("agent: the turn asked for the tool ", call.name,
+             ", which this turn is not allowed to use - it does not run");
+  } else if (arguments_valid && cancel && cancel->load()) {
+    // The turn was stopped before this tool ran. The call still needs an
+    // answer: a tool call without a result is a request no provider
+    // accepts ("invalid params, 400 (2013)" on MiniMax), so an interrupt
+    // that skipped the answer would break the session for the next turn.
+    out.cancelled = true;
+    tool_result.ok = false;
+    tool_result.cancelled = true;
+    tool_result.output =
+        "cancelled by user: the turn was interrupted before this tool ran";
+  } else if (arguments_valid) {
+    tool_result = agent.tools_->execute(call.name, parsed_arguments, tool_ctx);
+    ++budget_tool_calls;
+  }
+
+  // What the tool spent on model calls of its own (a subagent pool runs
+  // turns of its own): it belongs to this turn's budget.
+  if (tool_result.meta.is_object() && tool_result.meta.contains("usage") &&
+      tool_result.meta["usage"].is_object()) {
+    const nlohmann::json& spent = tool_result.meta["usage"];
+    subagent_tokens += spent.value("total_tokens", static_cast<long long>(0));
+  }
+
+  attach_tool_images(call, &tool_result);
+
+  // Files this call produced. toolkit_file/toolkit_load_image report the
+  // path themselves; a command cannot, so its output window is scanned for
+  // files with an interesting extension (bounded, noise dirs skipped).
+  {
+    bool changed = false;
+    bool scan_truncated = false;
+    const nlohmann::json& meta = tool_result.meta;
+    if (tool_result.ok && meta.is_object()) {
+      const std::string file_op =
+          meta.contains("file_op") && meta["file_op"].is_string()
+              ? meta["file_op"].get<std::string>()
+              : std::string();
+      const std::string reported =
+          meta.contains("path") && meta["path"].is_string()
+              ? meta["path"].get<std::string>()
+              : std::string();
+      // toolkit_load_image copies into .tea_agent_run/artifacts, which
+      // record_artifact filters out on purpose: the user already has the
+      // original, and offering an internal copy as "produced" is noise.
+      if (!reported.empty() && (file_op == "write" || file_op == "append")) {
+        changed |= workspace.record_artifact(session, reported, call.name, turn_number);
+      }
+      if (file_op == "move" && meta.contains("dest") && meta["dest"].is_string()) {
+        changed |= workspace.record_artifact(
+            session, meta["dest"].get<std::string>(), call.name, turn_number);
+      }
+      // The files a subagent pool's children produced. They are listed by
+      // the pool (it ran the children, it knows what they wrote), and they
+      // belong to THIS turn: the user asked for them here.
+      if (meta.contains("artifacts") && meta["artifacts"].is_array()) {
+        const nlohmann::json& made = meta["artifacts"];
+        for (std::size_t k = 0; k < made.size(); ++k) {
+          if (!made[k].is_string()) continue;
+          changed |= workspace.record_artifact(session, made[k].get<std::string>(), call.name,
+                                               turn_number);
+        }
+      }
+      const std::string command =
+          meta.contains("command") && meta["command"].is_string()
+              ? meta["command"].get<std::string>()
+              : std::string();
+      if (!command.empty()) {
+        const std::vector<std::string> touched =
+            workspace.recent_artifacts(tool_started, &scan_truncated);
+        for (std::size_t k = 0; k < touched.size(); ++k) {
+          changed |= workspace.record_artifact(session, touched[k], call.name, turn_number);
+        }
+        if (scan_truncated) {
+          // Say so: a silent cap would look like "that was all of them".
+          tool_result.output +=
+              "\n(more files were produced than the list can show; the count above is "
+              "capped)";
+        }
+      }
+    }
+    if (changed) {
+      nlohmann::json arts = nlohmann::json::array();
+      for (std::size_t k = 0; k < session->artifacts.size(); ++k) {
+        arts.push_back(session->artifacts[k].to_json());
+      }
+      nlohmann::json art_event = nlohmann::json::object();
+      art_event["type"] = "artifacts";
+      art_event["iteration"] = iteration;
+      art_event["turn"] = turn_number;
+      art_event["items"] = arts;
+      art_event["truncated"] = scan_truncated;
+      emit(art_event);
+    }
+  }
+
+  // A changed task list is user-visible state, not just tool output: persist
+  // it now (a long iteration must not lose it) and push it to every attached
+  // client so progress updates while the turn is still running.
+  if (tool_result.todos_changed) {
+    nlohmann::json todo_event = nlohmann::json::object();
+    todo_event["type"] = "todo";
+    todo_event["iteration"] = iteration;
+    int total = 0, done = 0;
+    todo_counts(session->todos, &total, &done);
+    todo_event["total"] = total;
+    todo_event["done"] = done;
+    nlohmann::json items = nlohmann::json::array();
+    for (std::size_t k = 0; k < session->todos.size(); ++k) {
+      items.push_back(session->todos[k].to_json());
+    }
+    todo_event["items"] = items;
+    emit(todo_event);
+    // The list has its own write path: the session save would write this
+    // turn's (possibly older) copy of it over the file.
+    std::string todo_save_err;
+    if (!workspace.save_todos(session->info.id, session->todos, &todo_save_err)) {
+      LOG_WARN("todo: cannot persist the task list: ", todo_save_err);
+    }
+  }
+
+  tool_message.content = tool_result.output;
+  tool_message.ok = tool_result.ok;
+  tool_message.truncated = tool_result.truncated;
+  tool_message.cancelled = tool_result.cancelled;
+  tool_message.elapsed_ms = now_ms() - tool_started;
+  session->messages.push_back(tool_message);
+
+  // 模型这一轮看得到的回答：打转判据要它（同一个调用、同样的结果才算）。
+  iteration_results += call.name;
+  iteration_results += '\x1f';
+  iteration_results += result_fingerprint(tool_message.content);
+  iteration_results += '\x1e';
+
+  nlohmann::json result_event = nlohmann::json::object();
+  result_event["type"] = "tool_result";
+  result_event["id"] = call.id;
+  result_event["name"] = call.name;
+  result_event["ok"] = tool_result.ok;
+  result_event["cancelled"] = tool_result.cancelled;
+  result_event["elapsed_ms"] = tool_message.elapsed_ms;
+  result_event["started_at"] = tool_message.started_at;
+  result_event["timeout_ms"] = tool_message.timeout_ms;
+  result_event["output"] = tool_result.output;
+  result_event["truncated"] = tool_result.truncated;
+  emit(result_event);
+
+  // Trajectory: the raw arguments the model emitted plus what the tool
+  // actually reported (paths, byte counts, exit code, filter decisions).
+  trajectory.record_tool(call.name,
+                         call.raw_arguments.empty() ? dump_json(call.arguments)
+                                                    : call.raw_arguments,
+                         tool_result, tool_message.elapsed_ms);
+
+  // An interrupted batch is NOT cut short here: the calls that come after
+  // the interrupted one still need their answer, or the next request would
+  // carry a tool call nobody replied to. The cancel flag is still set, so
+  // the next round of the loop takes the branch above and answers them
+  // without running anything.
+}
+
+void TurnRunner::attach_tool_images(const ToolCall& call, ToolResult* tool_result) {
+  // Images the tool produced: encode once, then hand them to the follow-up
+  // user message below. A model without vision keeps the text result but
+  // never gets an image it cannot read.
+  for (std::size_t k = 0; k < tool_result->images.size(); ++k) {
+    const ImageAttachment& att = tool_result->images[k];
+    if (tool_images_attached >= kMaxToolImagesPerTurn) {
+      tool_result->output +=
+          "\n(per-turn image limit reached; this image was not attached. "
+          "Look at it in a later turn or downscale/combine the images.)";
+      LOG_WARN("agent: per-turn image limit reached (", call.name, ")");
+      continue;
+    }
+    if (!model_info || !model_info->supports_vision) {
+      tool_result->output +=
+          "\n(the active model does not declare vision support, so the image was not "
+          "attached)";
+      continue;
+    }
+    std::string bytes;
+    const std::string absolute = workspace.resolve_path(att.path, nullptr);
+    if (absolute.empty() || !read_file_binary(absolute, &bytes)) {
+      tool_result->output += "\n(cannot read the stored image back; not attached)";
+      LOG_WARN("agent: cannot read stored tool image ", att.path);
+      continue;
+    }
+    image_urls[att.path] = "data:" + att.mime + ";base64," + base64_encode(bytes);
+    tool_images.push_back(att);
+    tool_image_tools.push_back(call.name);
+    ++tool_images_attached;
+  }
 }
 
 }  // namespace tea

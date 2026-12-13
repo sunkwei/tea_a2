@@ -1961,6 +1961,14 @@ struct ApiServer::Impl {
   void handle_config_root_4(const httplib::Request& req, httplib::Response& res);
   void handle_config_transcribe(const httplib::Request& req, httplib::Response& res);
   void handle_chat_chat(const httplib::Request& req, httplib::Response& res);
+  bool chat_same_session_policy(httplib::Response& res, const std::string& message,
+                                    const nlohmann::json& images_json,
+                                    const std::string& requested_session, bool interrupt,
+                                    InsertMode insert_mode, bool async_submit);
+  bool chat_build_turn_spec(const httplib::Request& req, httplib::Response& res,
+                              const nlohmann::json& body, const std::string& message,
+                              const std::string& workspace_id,
+                              const std::string& requested_session, TurnSpec* spec);
   void handle_chat_recovery(const httplib::Request& req, httplib::Response& res);
   void handle_chat_root(const httplib::Request& req, httplib::Response& res);
   void handle_chat_root_2(const httplib::Request& req, httplib::Response& res);

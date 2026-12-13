@@ -83,6 +83,8 @@ struct TurnRunner {
   bool build_request(int iteration);
   void call_provider(int iteration);
   void run_tools(int iteration);
+  void run_one_tool(int iteration, std::size_t i);
+  void attach_tool_images(const ToolCall& call, ToolResult* tool_result);
   void finalize();
 
   Agent& agent;
