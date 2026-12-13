@@ -1,7 +1,7 @@
 # 需求说明：C++ 代码精简（第二轮）
 
-日期：2026-12-13　状态：**待确认**（§9 的 N1~N9 未答复前不进入实现）
-作者：需求分析（只出需求说明，不含架构与实现方案）
+日期：2026-12-13　状态：**已确认（N1~N9 已答复）**；只剩 N10/N11 两个口径问题待确认
+作者：需求分析（只出需求说明，不含架构与实现方案；实现由实现阶段按 §10 的清单逐项推进）
 基线：`main` @ `e8c9e52`
 
 ---
@@ -9,8 +9,9 @@
 ## 0. 一句话
 
 接着 2026-12-12 那四刀（`workspace.cpp` / `server.cpp` / `agent.cpp` / `tools.cpp` 各自拆成模块）**继续精简 `src/` 的 C++**：
-把还剩下的「一个函数上千行」「一个文件只有一个巨型路由注册函数」「同一段样板复制十几遍」收掉，
-**行为、对外接口、JSON 字段、CLI 参数、错误文案一律不变**，并且每条改动都要能说清「哪条用例验过」。
+本轮做三处最痛的——`Agent::run_turn`（1470 行）、七个巨型 `install_*_routes`（1044/1036/700/529/516/450/351）、
+路由里复制十几遍的样板（全仓 472 组 6 行重复窗口）。**零语义改动**：行为、对外接口、JSON 字段、CLI 参数、
+错误文案一律不变；每项单独提交、验完即推。
 
 ---
 
@@ -38,32 +39,31 @@
 - 最长的若干函数（行数；口径见附录 A.2，`run_turn` 的跨度含它内部的 lambda 与 case 块，
   **不代表它自己的有效代码有 1470 行**）：
 
-| 行数 | 位置 | 函数 |
-| --- | --- | --- |
-| 1470 | `agent_turn.cpp:294` | `Agent::run_turn` |
-| 1446 | `tunnel_sidecar.cpp:655` | `main` |
-| 1044 | `server_routes_config.cpp:8` | `install_config_routes` |
-| 1036 | `server_routes_chat.cpp:7` | `install_chat_routes` |
-| 700 | `server_routes_session.cpp:7` | `install_session_routes` |
-| 556 | `main.cpp:380` | `tea_agent_main` |
-| 529 | `server_routes_workspace.cpp:7` | `install_workspace_routes` |
-| 516 | `server_routes_memory.cpp:8` | `install_memory_routes` |
-| 450 | `server_routes_meta.cpp:8` | `install_meta_routes` |
-| 429 | `subagent.cpp:336` | `tool_subagent` |
-| 378 | `tunnel_broker.cpp:1284` | `main` |
-| 355 | `tunnel_term.cpp:148` | `TerminalService::Impl::install_routes` |
-| 351 | `server_routes_shell.cpp:7` | `install_shell_routes` |
-| 339 | `config.cpp:538` | `AppConfig::load` |
-| 305 | `server.cpp:575` | `launch_turn` |
-| 303 | `tunnel_broker.cpp:978` | `run_account_command` |
-| 302 | `workspace_bundle.cpp:542` | `import_workspace_bundle` |
-| 287 | `http_winhttp.cpp:61` | `http_perform_winhttp`（Windows 专属，不在本轮） |
+| 行数 | 位置 | 函数 | 本轮 |
+| --- | --- | --- | --- |
+| 1470 | `agent_turn.cpp:294` | `Agent::run_turn` | C1 |
+| 1446 | `tunnel_sidecar.cpp:655` | `main` | 隧道，不拆（N5） |
+| 1044 | `server_routes_config.cpp:8` | `install_config_routes` | C2 |
+| 1036 | `server_routes_chat.cpp:7` | `install_chat_routes` | C2 |
+| 700 | `server_routes_session.cpp:7` | `install_session_routes` | C2 |
+| 556 | `main.cpp:380` | `tea_agent_main` | 后续（C9） |
+| 529 | `server_routes_workspace.cpp:7` | `install_workspace_routes` | C2 |
+| 516 | `server_routes_memory.cpp:8` | `install_memory_routes` | C2 |
+| 450 | `server_routes_meta.cpp:8` | `install_meta_routes` | C2 |
+| 429 | `subagent.cpp:336` | `tool_subagent` | 后续 |
+| 378 | `tunnel_broker.cpp:1284` | `main` | 隧道，不拆（N5） |
+| 355 | `tunnel_term.cpp:148` | `TerminalService::Impl::install_routes` | 隧道，不拆（N5） |
+| 351 | `server_routes_shell.cpp:7` | `install_shell_routes` | C2 |
+| 339 | `config.cpp:538` | `AppConfig::load` | 后续（C5） |
+| 305 | `server.cpp:575` | `launch_turn` | 后续 |
+| 303 | `tunnel_broker.cpp:978` | `run_account_command` | 隧道，不拆（N5） |
+| 302 | `workspace_bundle.cpp:542` | `import_workspace_bundle` | 后续 |
+| 287 | `http_winhttp.cpp:61` | `http_perform_winhttp` | Windows 专属，不动 |
 
-- **四个路由文件现在是「一个文件 = 一个顶层函数」**：`server_routes_config.cpp` 1052 行 / 1 个定义，
+- **四个路由文件现在是「一个文件 = 一次函数调用都不剩的单一函数」**：`server_routes_config.cpp` 1052 行 / 1 个顶层定义，
   `server_routes_chat.cpp` 1043 / 1，`server_routes_session.cpp` 708 / 1。上一轮切开了文件，但**函数本身没切**。
-- 重复：**472 组**重复的 6 行窗口（去空白后合计 ≥120 字符），折算**约 3,228 行**是多余副本；
-  热点文件 `server_routes_config.cpp` 68 组、`tools_search.cpp` 62、`workspace_bundle.cpp` 56、
-  `server_routes_workspace.cpp` 54、`server_routes_session.cpp` 52、`server_routes_chat.cpp` 47。
+- 重复：**472 组**重复的 6 行窗口（去空白后合计 ≥120 字符），折算**约 3,228 行**是多余副本。
+  其中**局限在 7 个路由文件内部**的有 **111 组 / 906 行**；**任一副本落在路由文件**的有 **162 组 / 1,236 行**。
   最极端的一处：`server_routes_memory.cpp` 里同一段 6 行样板出现在 **11 个**位置。
 
 ### 1.3 与「精简」有关的既有约束（别踩）
@@ -77,39 +77,70 @@
 
 ## 2. 目标（可测）
 
-把「精简」拆成四个可分别验收的维度——**做到哪一档由用户拍板（N2）**，下表是建议值，不是结论。
+### 2.1 已确认的决定（N1~N9，2026-12-13 用户答复）
 
-| # | 维度 | 基线 | 建议目标（待确认） | 度量口径 |
+| # | 问题 | 答复 | 含义 |
+| --- | --- | --- | --- |
+| N1 | 优先维度 | **三条都做** | 拆超长函数/文件（结构）+ 去重 + 删死代码；顺序按 §5 |
+| N2 | 量化目标 | **采纳 M1~M4** | 见 §2.2 的全程目标 |
+| N3 | 新增文件 | **允许** | 可新增 `.cpp` 与 `*_internal.h`，`CMakeLists.txt` 补行 |
+| N4 | 等价标准 | **零语义** | 只搬代码、只抽 helper、只删重复副本；不改内部实现逻辑 |
+| N5 | 隧道 | **不拆** | `tunnel_*` 全部移出本轮 |
+| N6 | 验证口径 | **本机口径** | 两个 CMake 工程构建 + smoke 全绿 + 定义集合不变 + 行为对比；e2e 不进验收 |
+| N7 | 提交/推送 | **一项一推** | 一个提交只做一项，验完即 push（push 前 `git fetch` + `git rebase origin/main`） |
+| N8 | 文档同步 | **顺带改** | 每项提交里把指向被改/改名文件的旧路径引用一起改掉 |
+| N9 | 收工线 | **到 C3** | 本轮 = C1 + C2 + C3（最痛的三处），C4 以后留后续 |
+
+### 2.2 全程目标（M1~M4，已采纳；**本轮达不到，见 2.3**）
+
+| # | 维度 | 基线 | 目标 | 度量口径 |
 | --- | --- | --- | --- | --- |
 | M1 | 单函数体量 | ≥300 行 17 个；最大 1470 | ≥300 行 ≤4 个；`run_turn` ≤400 | 附录 A.2 |
 | M2 | 单文件体量 | ≥1500 行 7 个；≥1000 行 16 个 | 无 ≥1500 行；≥1000 行 ≤9 | 附录 A.1 |
 | M3 | 重复样板 | 冗余 ≈3,228 行 | ≤1,200 行 | 附录 A.3 |
 | M4 | 总行数 | 59,161 | ≤54,400（-8%） | 附录 A.1 |
 
-> M4 是**结果指标**，不是手段：只搬代码/拆函数，总行数几乎不动；只有 M3（去重）与删死代码（§5 C7）会降行数。
-> 这也是 N1 必须先定的原因。
+### 2.3 本轮（C1~C3）能结算的部分与差距（**N10 待确认**）
+
+「N2 采纳 M1~M4」与「N9 只到 C3」这两条**在数字上互不相容**，先把账算清（都是实测口径）：
+
+| 指标 | 全程目标 | 本轮最多能到 | 差在哪 |
+| --- | --- | --- | --- |
+| ≥300 行函数 | ≤4 | **17 → 9** | 17 个里：8 个在 C1/C2 范围内（`run_turn` + 七个 `install_*`）；4 个是隧道（N5 不拆）；5 个属 C5/C9 等后续（`tea_agent_main`、`tool_subagent`、`AppConfig::load`、`launch_turn`、`import_workspace_bundle`） |
+| ≥1500 行文件 | 0 个 | **7 → 6** | 7 个里只有 `agent_turn.cpp`（1765）在范围内，且**必须连文件一起切**才降（只切函数，文件仍是 1765 行）；`server_internal.h` 2624 属 C8，`workspace_memory.cpp` 2403 / `server.cpp` 1707 / `html_export.cpp` 1692 属后续，两个隧道文件按 N5 不动 |
+| 重复冗余 | ≤1,200 行 | **3,228 → 约 2,300** | C3 只覆盖路由样板：局限在 7 个路由文件内部的 906 行；剩下的 1,992 行里，多数在 `tools_search.cpp`(62 组)、`workspace_bundle.cpp`(56)、`tunnel_term.cpp`(43) 等后续项 |
+| 总行数 | ≤54,400 | **约 58,300** | 零语义下唯一的减法是去重，上限约 1,236 行；M4 的 -4,761 行要靠删死代码（C7）与后续各项 |
+
+> 结论：M1~M4 作为**全程目标**保留没问题，但**本轮不能拿它当验收**（A6 会永远红）。N10 请二选一：
+> **(a)** 本轮按上表的中间指标验收（建议：≥300 行函数 ≤9、无新增 ≥1500 行文件、重复 ≤2,300 行、总行数 ≤58,300）；
+> **(b)** 把 N9 的收工线往后挪（至少到 C8/C7），让 M1~M4 在本轮内可能达成。
+> 未答复前本文件按 (a) 的中间指标执行，且 A6 只对中间指标生效。
 
 ---
 
-## 3. 范围
+## 3. 范围（按 N9 = 到 C3 收窄后）
 
-### 3.1 这次做
+### 3.1 本轮做（只有这三项 + 顺带的文档路径）
 
-1. `src/` 下 C++ 的**函数内拆分**（超长函数切子函数 / 按阶段切）与**文件切分**（沿用 R2、R3）。
-2. 把重复样板抽成共用 helper（同文件内或 `*_internal.h`），**等价替换**，不改行为。
-3. 死代码清理：**只删能证明「无引用、无入口、无测试依赖」的**，并且逐个点名（§5 C7）。
-4. `CMakeLists.txt` 里为新增源文件补一行（拆分的必要副作用，不算「改配置」）。
+| 项 | 内容 | 允许新增文件（N3） |
+| --- | --- | --- |
+| **C1** | `Agent::run_turn` 1470 行按「一轮的阶段」切子函数；**并把 `agent_turn.cpp`（1765 行）切到 ≤1500 行**（否则 M2 动不了） | 可以 |
+| **C3** | 路由样板去重：把重复块抽成 helper（`*_internal.h` 里标 `inline`），重复块换成一次调用 | 只在 `server_internal.h` 内部整理或新增内部头 |
+| **C2** | 七个 `install_*_routes` 在同一文件内按 URL 前缀/资源切子函数；注册顺序与 handler 内容不变 | 默认不新增（要新增须先说明理由） |
 
-### 3.2 这次不做
+顺序：**C1 → C3 → C2**（C3 先把样板收掉，C2 切的时候直接调 helper，避免切完再拆一遍）。
+每项一个提交、验完即推（N7）；提交里顺带改 `docs/`、`tea_a2_agent.md` 中指向被改文件的旧路径（N8）。
 
-- 不改任何**对外契约**：HTTP 路径/方法/状态码、JSON 字段名与结构、SSE 事件名、工具名与 schema、
+### 3.2 本轮不做
+
+- **不改任何对外契约**：HTTP 路径/方法/状态码、JSON 字段名与结构、SSE 事件名、工具名与 schema、
   CLI 参数、配置文件键名、错误码与错误文案、日志格式。
-- 不改**行为**：不加功能、不做性能优化、不改并发模型、不改依赖（不新增第三方库、不换 httplib/nlohmann）。
-- 不碰 `web/`、`sched/`、`tests/`、`docs/` 的语义（仅为文件清单做必要路径更新可以，见 N8）。
-- 不做架构重新分层（不引入新抽象层、不重划 `Workspace`/`ApiServer` 的职责）。
-- 不动隧道协议、MQTT 主题、认证与证书逻辑（只做函数内部的机械拆分；隧道进不进本轮见 N5）。
-- 不拆 Windows 专属代码（`http_winhttp.cpp` 等），除非 N6 另有要求。
-- 不升版本号、不发版（版本号改动属发版流程）。
+- **不改行为**（N4 零语义）：不加功能、不做性能优化、不改并发模型、不换依赖。
+- **不拆隧道**（N5）：`tunnel_sidecar.cpp`、`tunnel_broker.cpp`、`tunnel_term.cpp`、`tunnel_video.cpp`、
+  `tunnel_desktop_*` 全部不动，包括其中的 `main` 与 `install_routes`。
+- **不做** C4（隧道）、C5（config）、C6（html_export）、C7（死代码）、C8（`server_internal.h` 拆分）、C9（`main.cpp`/`mcp`/`platform_fs`/`util`）——按 N9 留后续轮次。
+- 不碰 `web/`、`sched/`、`tests/`；不拆 Windows 专属代码（`http_winhttp.cpp` 等）。
+- 不升版本号、不发版。
 
 ---
 
@@ -126,22 +157,19 @@
 
 ---
 
-## 5. 候选清单（按证据强度排序，取舍与顺序待 N1 确认）
+## 5. 候选清单（本轮三项已定，其余留后续）
 
-| # | 对象 | 现状证据 | 建议做法（不含实现细节） | 本条怎么验收 |
-| --- | --- | --- | --- | --- |
-| C1 | `Agent::run_turn`（1470 行） | 全仓最长；一轮的准备、provider 调用、工具循环、收尾、错误处置全在一个函数 | 按「一轮的阶段」切子函数，**阶段顺序与 400 处置顺序不动** | 定义集合不变（A3）；`smoke_compaction_overflow`、`smoke_effort_chain`、`smoke_agent_doc` + e2e 的 chat/工具用例；C1 专项：同一请求改动前后 SSE 事件序列逐条相同（A5） |
-| C2 | 七个巨型 `install_*_routes`（1044/1036/700/529/516/450/351） | 上一轮只切了文件，函数没切 | **同一文件内**按 URL 前缀/资源切子函数，注册顺序与 handler 内容不变 | 每个路由：`curl` 同一请求，改动前后 `status` + JSON 键集合 + 关键字段值一致；`smoke_api_docs`、`smoke_error_catalog`、`smoke_bind_urls` |
-| C3 | 路由样板重复（`server_routes_memory.cpp` 同一 6 行块 ×11；全仓冗余 ≈3,228 行） | 附录 A.3 | 抽 helper（取工作区或 404、取 JSON body 或 400、分页参数解析…），重复块替换成一次调用 | 定义集合不变；C2 的接口对比全绿；**且**同一批 4xx 用例的 `error` 文案逐字相同（`smoke_error_catalog` 兜底） |
-| C4 | 隧道两个 `main`（1446 / 378）+ `peer_loop` 351 + `run_account_command` 303 | 独立 CMake 工程；`install`/`usage`/子命令解析混在 `main` 里 | 按子命令/阶段切函数；**不动协议、认证、证书** | `cmake --build build/tunnel -j8` 零错误；`python3 tests/smoke_tunnel.py $(pwd)/build`；`smoke_broker_*` 系列 |
-| C5 | `AppConfig::load` 339 + `config.cpp` 1299 | 一个函数读完所有配置段 | 按配置段切子函数（provider / settings / mcp / 隧道…），**解析顺序与默认值不变** | `smoke_config_quickstart`；同一份 `config.yaml` 改动前后 `GET /api/config`（脱敏后）逐字一致 |
-| C6 | `html_export.cpp` 1692 / `export_conversation_html` 234 | 模板拼接与转义混在一起 | 模板拼接段与转义 helper 分开；**输出字节不变** | `smoke_export_html`、`smoke_export_merge`；同一会话导出文件 `sha256` 改动前后相同 |
-| C7 | 死代码 | 目前**没有**可信清单（只查过 `grep TODO/FIXME`，0 条） | 先用 `-Wunused-function/-Wunused-variable` 与引用计数找候选，**逐个列名字**给用户确认再删 | 构建零新增 warning；删除清单逐条附「无引用证据」；全量 smoke + e2e 不新增失败；A3 允许的差异只含清单里的名字 |
-| C8 | `server_internal.h` 2624 行 | 一个内部头装着 8 个路由模块共享的一切 | 按域拆成几个内部头（只搬声明），或收紧到「谁用谁声明」 | 编译零错误；A3 不变；`smoke_api_docs` 等 |
-| C9 | `main.cpp` 1060 / `tea_agent_main` 556、`mcp.cpp` 1265、`platform_fs.cpp` 1147、`util.cpp` 1065 | 次一级体量 | 只做函数内拆分，不新增文件（除非 N3 同意） | 构建 + smoke 全量；`--help` 输出逐字不变 |
-
-**建议推进顺序**（先拿最痛的两处，且各有强用例兜底）：C1 → C3（顺带覆盖 C2 的样板）→ C2 → C8 → C5 → C4 → C6 → C7 → C9。
-**每完成一项就停、验、提交**，不要在一个提交里混两项。
+| # | 对象 | 现状证据 | 做法 | 本条怎么验收 | 本轮 |
+| --- | --- | --- | --- | --- | --- |
+| C1 | `Agent::run_turn`（1470 行）+ `agent_turn.cpp`（1765 行） | 全仓最长；一轮的准备、provider 调用、工具循环、收尾、错误处置全在一个函数 | 按「一轮的阶段」切子函数，**阶段顺序与 400 处置顺序不动**；文件同时切到 ≤1500 行 | A3 + `smoke_compaction_overflow`、`smoke_effort_chain`、`smoke_agent_doc`；C1 专项：同一请求改动前后 SSE 事件序列逐条相同（A5） | ✅ |
+| C3 | 路由样板重复（7 个路由文件内 111 组 / 906 行） | 附录 A.3；`server_routes_memory.cpp` 同一 6 行块 ×11 | 抽 helper：取工作区或 404、取 JSON body 或 400、分页参数解析… | A3 + A5（4xx 用例的 `error` 文案逐字相同，`smoke_error_catalog` 兜底） | ✅ |
+| C2 | 七个 `install_*_routes`（1044/1036/700/529/516/450/351） | 一个文件只有一个顶层函数 | 同一文件内按 URL 前缀/资源切子函数，注册顺序与 handler 内容不变 | A3 + 每个路由 `curl` 对比改动前后 `status` + JSON 键集合 + 关键字段值；`smoke_api_docs`、`smoke_error_catalog`、`smoke_bind_urls` | ✅ |
+| C4 | 隧道两个 `main`、`peer_loop`、`run_account_command` 等 | 独立 CMake 工程 | — | — | ❌ N5 |
+| C5 | `AppConfig::load` 339 + `config.cpp` 1299 | 一个函数读完所有配置段 | 按配置段切子函数 | `smoke_config_quickstart`；`GET /api/config` 脱敏后逐字一致 | ❌ 后续 |
+| C6 | `html_export.cpp` 1692 / `export_conversation_html` 234 | 模板拼接与转义混在一起 | 分段 + 抽 helper，输出字节不变 | `smoke_export_html`、`smoke_export_merge`；导出文件 `sha256` 相同 | ❌ 后续 |
+| C7 | 死代码 | 尚无清单（`grep TODO/FIXME` 0 条） | 用 `-Wunused-*` 与引用计数找候选，**逐个列名字**再删 | 见 N11（与 N4 的零语义口径冲突） | ❌ 后续 |
+| C8 | `server_internal.h` 2624 行 | 一个内部头装 8 个路由模块共享的一切 | 按域拆成几个内部头，或收紧到「谁用谁声明」 | 编译零错误 + A3 | ❌ 后续 |
+| C9 | `main.cpp`/`tea_agent_main`、`mcp.cpp`、`platform_fs.cpp`、`util.cpp` | 次一级体量 | 只做函数内拆分 | `--help` 逐字不变 + smoke 全量 | ❌ 后续 |
 
 ---
 
@@ -154,40 +182,43 @@
 期望：退出码 0；错误 0；**新增 warning 0**（与改动前同一命令的 warning 集合比较）。
 
 **A2 构建（隧道工程）**
-输入：同上。动作：`cmake --build build/tunnel -j8`。期望：退出码 0，错误 0。
+输入：同上。动作：`cmake --build build/tunnel -j8`。
+期望：退出码 0，错误 0（本轮不碰隧道源码，这条只是防止改动意外波及；隧道相关 smoke 不在本轮验收内）。
 
-**A3 定义集合不变（每个拆分提交必做）**
+**A3 定义集合不变（每个提交必做）**
 输入：改动前 `HEAD` 与改动后工作树各构建一次。
 动作：按附录 A.4 各导出一份「已定义符号名集合」并 `diff`。
-期望：**两份完全相同**；若本项含 C7 删死代码，差异必须**只含清单里点过名的符号**。
+期望：**两份完全相同**。若为去重/抽 helper 新增了 `inline` 函数，新增项必须逐个列出并说明「只被本项替换点调用」；
+不允许出现「消失但没解释」的符号。
 
-**A4 回归不新增失败**
+**A4 回归不新增失败（本机口径，N6）**
 输入：改动后的 `build/bin/tea_agent`。动作：`setsid .tea_agent_run/scripts/run_suite.sh smoke`（必须后台，见 `agent.md`）。
 期望：与基线相比**新增失败 0**；基线已知失败逐条写出（格式：`<用例名> —— 改动前同样失败，原因：…`）。
-隧道项另跑 `python3 tests/smoke_tunnel.py $(pwd)/build`，同口径。
+`tests/e2e.ps1` **不在验收内**（本机没有 `pwsh`；N6 已确认），但提交信息里要写明「e2e 未跑」。
 
-**A5 行为一致（C1/C2/C3/C5/C6 各录一次）**
+**A5 行为一致（C1/C2/C3 各录一次）**
 输入：`tests/fixtures/` 里现成的 workspace + 一串固定请求。
 动作：改动前二进制录一遍响应，改动后同一串请求再录一遍。
 期望：HTTP `status`、JSON **键集合与值**、SSE **事件序列（type + 顺序）**逐条相同；
 天然不同的字段（时间戳、随机 id、耗时）不比较，且在验证记录里写出字段名。
 
-**A6 量化指标达标**
+**A6 量化指标达标（本轮按 §2.3 的中间指标）**
 输入：改动后的 `src/`。动作：附录 A.1/A.2/A.3 的测量。
-期望：达到 §2 里**最终确认过的** M1~M4 数值（未确认前本条不成立）。
+期望：本轮结算值达标（N10 未答复前用建议值：≥300 行函数 ≤9、无新增 ≥1500 行文件、重复 ≤2,300 行、总行数 ≤58,300）；
+每项提交里报「本项把哪个数从多少改到多少」，不要求三项合计一次达标。
 
-**A7 提交纪律**
-输入：一个改动。动作：`git show --stat`。
-期望：一个提交只碰一类东西（一个文件拆分 / 一类重复去重 / 一份死代码清单）；
-`git add` 只点名本项文件；提交信息含「为什么 + 怎么保证等价 + 验了什么」。
+**A7 提交纪律（一项一推，N7）**
+输入：一个改动。动作：`git show --stat`、`git log origin/main..main`。
+期望：一个提交只做一项（C1 / C3 / C2 各一个）；`git add` 只点名本项文件；
+提交信息含「为什么 + 怎么保证等价 + 验了什么 + 本项指标变化」；验完即 push，push 前 `git fetch` + `git rebase origin/main`。
 
 **A8 对外契约不变（抽样）**
 输入：改动后的二进制。动作：`GET /api/tools`、`GET /api/config`（脱敏）、`tea_agent --help`。
 期望：三处输出与改动前**逐字相同**（工具顺序尤其不能变，见 R3）。
 
-**A9 文档路径同步（若 N8 为「要」）**
-输入：改动后的 `src/` 文件清单。动作：`grep -rn "src/[a-z_]*\.cpp" docs/ tea_a2_agent.md`。
-期望：指向被删/改名文件的引用为 0；新文件出现在相应清单里。
+**A9 文档路径同步（N8：顺带改）**
+输入：每项提交涉及的文件清单。动作：`grep -rn "src/[a-z_]*\.\(cpp\|h\)" docs/ tea_a2_agent.md`。
+期望：指向被删/改名文件的引用在本项提交里已改成新路径；新文件在相应清单里出现；不留「下次一起改」。
 
 ---
 
@@ -195,7 +226,7 @@
 
 - **可读性优先于行数**：拆出来的函数名字要能说清「干什么」；不允许为了一两行服务的包装函数。
 - **不引入新依赖、不改编译选项**；主工程全量构建时间增幅 ≤10%，`build/bin/tea_agent` 体积增幅 ≤2%。
-- 新增代码的软约束：**单文件 ≤1200 行、单函数 ≤300 行**（存量按 M1/M2 逐步收）。
+- 新增代码的软约束：**单文件 ≤1200 行、单函数 ≤300 行**（存量按 §2.3 的中间指标逐步收）。
 - `*_internal.h` 只放「确实被两个以上模块用到」的东西，且标 `inline`（沿用 R2）。
 - 改动必须能在本机（Linux）完整验证；Windows 专属代码不拆。
 
@@ -207,39 +238,42 @@
 | --- | --- | --- | --- |
 | K1 | `run_turn` 的 400 处置顺序/状态机被无意重排 | 重试、压缩、图片拒绝等路径行为变化，mock 测试红 | 只做「整块搬进子函数」，不调顺序；A5 的 SSE 序列对比 |
 | K2 | 去重时把「看着一样、其实不同」的样板合并（错误码/文案/边界差一点） | 4xx 语义变化，用户可见 | 合并前逐块 diff；`smoke_error_catalog` + A5 |
-| K3 | e2e 在本机跑不了（无 `pwsh`，`tests/e2e.ps1` 是 PowerShell） | 覆盖率下降，回归只靠 smoke | N6 明确口径 |
-| K4 | 上一轮已知红的 e2e 用例（`tea_a2_agent.md` 目录完整性，`tests/e2e.ps1:856`）被当成新问题 | 误报、返工 | A4 的基线失败清单写进每次提交信息 |
+| K3 | 本机不跑 e2e（N6） | 覆盖率下降，只剩 smoke + 行为对比 | A5 的行为对比必须做，且覆盖面写进提交信息 |
+| K4 | 上一轮已知红的 e2e 用例（`tea_a2_agent.md` 目录完整性，`tests/e2e.ps1:856`）被当成新问题 | 误报、返工 | 本轮不跑 e2e，提交信息固定写「e2e 未跑（N6）」 |
 | K5 | 拆分把「文件内私有」的函数搬进共享头，破坏封装 | 后续改动面变大 | 只在同一模块内共享；跨模块共享要单列理由 |
 | K6 | 行数指标驱动出「为减行数而压行」的代码 | 可读性下降 | M3/M4 只作结果指标；评审以「函数是否更好读」为准 |
-| K7 | 工作量误判：C1 一项就可能吃掉大部分时间 | 半途而废、留下半拆状态 | 每项独立成提交，先做收益/风险最划算的 C1+C3 |
+| K7 | 工作量误判：C1 一项就可能吃掉大部分时间 | 半途而废、留下半拆状态 | 每项独立成提交，C1 做完先提交再动 C3 |
+| K8 | 只切函数不切文件 → `agent_turn.cpp` 仍 1765 行，M2 白做 | 指标不动、重复劳动 | C1 的验收里明确要求文件也 ≤1500 行（§3.1） |
 
 ---
 
-## 9. 待确认问题（N1~N9，未答复前不动手）
+## 9. 待确认（只剩两条）
 
-**N1 优先维度**：按哪种为主——(a) 拆超长函数/文件（结构，行数基本不变）、(b) 去重（行数会降）、(c) 删死代码（行数会降，先要清单）？还是三条都做、按 §5 建议顺序推进？
+**N10 本轮用哪把尺子**：§2.3 已给出「M1~M4 全程目标 vs 本轮最多能到的数」的差账。选 **(a)** 本轮按中间指标验收
+（≥300 行函数 ≤9、无新增 ≥1500 行文件、重复 ≤2,300 行、总行数 ≤58,300），M1~M4 留作全程目标；还是 **(b)** 把收工线后挪。
+未答复前按 (a) 执行。
 
-**N2 量化目标**：§2 的 M1~M4 建议值（≥300 行 ≤4 个、无 ≥1500 行文件、重复 ≤1200 行、总行数 ≤54,400）采纳吗？或给数字 / 「不设数字，看着顺眼为止」。
+**N11 删死代码怎么算零语义**：N1 说「三条都做」，但 N4 的零语义写的只是「搬代码、抽 helper、删重复副本」，
+C7（删死代码）也排在 N9 的收工线之后。请确认：**(a)** 死代码清理属「零语义的例外」，仍做，但必须**逐条列名字**给用户确认后删；
+**(b)** 本轮不做，留到后续轮次（按 N9 的收工线，建议 (b)）。
 
-**N3 新增文件**：允许为拆分新增 `.cpp`（`CMakeLists.txt` 加一行）和 `*_internal.h` 吗？（上一轮允许，已有 `workspace_internal.h` / `server_internal.h` / `tools_internal.h`。）
+---
 
-**N4 等价标准**：去重时允许**改写内部实现**（合并等价分支、换循环写法）吗？还是必须「零语义改动」——只搬代码、只抽 helper、只删重复副本？
+## 10. 本轮执行清单（交给实现阶段，一项一提交）
 
-**N5 隧道是否在范围内**：`tunnel_sidecar.cpp` / `tunnel_broker.cpp` 是独立 CMake 工程、单独二进制、验证成本更高。本轮拆吗？不拆则 C4 移出。
+| 序 | 项 | 做完的标志 | 提交信息必须写 |
+| --- | --- | --- | --- |
+| 1 | C1 `run_turn` + `agent_turn.cpp` | `run_turn` ≤400 行、`agent_turn.cpp` ≤1500 行；A3 定义集合一致；A4 smoke 不新增失败；A5 SSE 序列一致 | 拆成哪几段、400 处置顺序未动、e2e 未跑（N6）、两项指标变化 |
+| 2 | C3 路由样板去重 | 7 个路由文件内部重复 ≤ 少量；A3（新增 `inline` 逐个列出）；A4；A5 的 4xx 文案逐字相同 | 抽了哪几个 helper、各自被几处调用、重复行数 3,228 → ? |
+| 3 | C2 七个 `install_*_routes` | 每个 `install_*` ≤300 行；A3；A4；A5 的路由对比全绿；A8 | 每个文件切成哪几个 `register_*`、注册顺序未动、≥300 行函数 17 → ? |
 
-**N6 验证口径**：本机**没有 `pwsh`**，`tests/e2e.ps1` 在这里跑不了。以「两个工程构建 + `run_suite.sh smoke` + 定义集合不变 + A5 行为对比」为准可以吗？还是必须由 Windows 那台跑完 e2e（158/159，已知红 1）才算过？
-
-**N7 提交/推送节奏**：一项一个提交、每项验完就 push，还是攒一批？推送前按仓库约定 `git fetch` + `git rebase origin/main`。
-
-**N8 文档同步**：拆分改名后，`docs/` 与 `tea_a2_agent.md` 里指向旧路径的行（如 `src/agent.cpp:1349`）顺带改，还是最后一次性清？
-
-**N9 收工线**：这一轮做到哪儿算完——只做 C1~C3（最痛的三处），还是按 §5 顺序推到 C9？
+> 三项都完成后再看 A6：报一次全量测量（附录 A.1~A.4），决定下一轮是否继续 C8/C5/C7。
 
 ---
 
 ## 附录 A：测量命令（只读，可复现）
 
-A.1~A.4 用下面这份脚本（本轮临时放在 `/tmp/measure_cpp.py`，**不入库**；想长期留着就放
+A.1~A.3 用下面这份脚本（本轮临时放在 `/tmp/measure_cpp.py`，**不入库**；想长期留着就放
 `.tea_agent_run/scripts/measure_cpp.py` 并在 `agent.md` 里记一行）：
 
 ```python
@@ -324,7 +358,7 @@ python3 /tmp/measure_cpp.py | sed -n '3,24p'
 # A.3 重复 6 行窗口（去空白后合计 ≥120 字符）
 python3 /tmp/measure_cpp.py --dups | tail -2
 
-# A.4 已定义符号集合（拆分前后各导一份再 diff）
+# A.4 已定义符号集合（改动前后各导一份再 diff）
 nm -C --defined-only build/CMakeFiles/tea_agent.dir/src/*.o \
   | awk 'NF>2 { $1=""; print }' | sed 's/^ *//' | sort -u > /tmp/defs_after.txt
 
@@ -332,7 +366,6 @@ nm -C --defined-only build/CMakeFiles/tea_agent.dir/src/*.o \
 cmake --build build -j8
 cmake --build build/tunnel -j8
 setsid .tea_agent_run/scripts/run_suite.sh smoke > /tmp/suite.log 2>&1 &
-python3 tests/smoke_tunnel.py "$(pwd)/build"
 ```
 
-> 附录里的数字只对 `e8c9e52` 这个基线成立；实现前按 A.1~A.4 复测一遍再动。
+> 附录里的数字只对 `e8c9e52` 这个基线成立；每项动工前按 A.1~A.4 复测一遍再改。
