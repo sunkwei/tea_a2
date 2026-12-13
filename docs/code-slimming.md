@@ -394,6 +394,8 @@ setsid .tea_agent_run/scripts/run_suite.sh smoke > /tmp/suite.log 2>&1 &
 | C1 | `10bb91a` | `run_turn` 1470 → 17 行（TurnRunner）；`agent_turn.cpp` 1765 → 17 行；新文件都 <1500。smoke 123/5/2，红的与基线逐条相同。**遗留**：`TurnRunner::run_tools` 313 行 |
 | C3 第一步 | `900e95b` | 36 个路由处理器的「body + 工作区」前奏抽成 `route_input`(11) / `route_workspace`(25)；路由文件里的重复行 906 → 840，全仓 3,228 → 3,144 |
 | C2 | `9a5374b` | 七个 `install_*_routes` 里的 **76 个**路由处理器抽成 `handle_*` 方法（22 个没搬：捕获非 `[this]` 或非标准 handler）；≥300 行函数 **17 → 12**；**总行数 59,369 → 59,756（+387）** |
+| C2 续 | `5526152` | 上一轮没搬的 20 个也搬了（`install_config_routes` 473 → 300 行以下）；≥300 行函数 12 → 11 |
+| C2 收尾 | `3d8ca30` | `TurnRunner::run_tools` 314 → 3 个函数、`handle_chat_chat` 464 → 3 个函数；**≥300 行函数 11 → 9（中间指标 ≤9 达成）**；总行数 59,756 → 59,902（+146） |
 
 ### M1 与 M4 打架（拆函数的代价）
 
@@ -402,8 +404,10 @@ C2 把 ≥300 行的函数从 17 个降到 12 个，**但总行数 +387**：每�
 在同一轮里只能取一个。本轮取 M1 方向（函数粒度），M4 留给后面真正减代码的活
 （去重、删死代码）。
 
-仍 ≥300 行的还剩三个本轮范围内的：`install_config_routes` 473、
-`handle_chat_chat` 464、`TurnRunner::run_tools` 314——切掉这三个就是中间指标 ≤9。
+**本轮范围内的 ≥300 行函数已清零**：中间指标「≥300 行 ≤9」达成（17 → 9）。
+剩下的 9 个属于后续轮次（`main.cpp` 的 tea_agent_main、`subagent.cpp` 的 tool_subagent、
+`config.cpp` 的 AppConfig::load、`server.cpp` 的 launch_turn、`workspace_bundle.cpp` 的
+import_workspace_bundle，以及三个隧道文件——隧道按 N5 本轮不拆）。
 
 ### N12（本轮新增，要拍板）
 
