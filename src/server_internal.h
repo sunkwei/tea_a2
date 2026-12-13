@@ -2004,6 +2004,12 @@ struct ApiServer::Impl {
   void handle_workspace_root_9(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_10(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_11(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_settings(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_settings_update(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_logs(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_archive(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_bundle(const httplib::Request& req, httplib::Response& res);
+  void handle_workspace_bundle_import(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_2(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_3(const httplib::Request& req, httplib::Response& res);

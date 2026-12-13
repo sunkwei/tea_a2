@@ -116,87 +116,18 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
   //     freshly updated Workspace rather than echoed from the request.
   svr.Get(R"(/api/workspaces/([^/]+)/settings)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            nlohmann::json j = nlohmann::json::object();
-            j["allow_outside_workspace"] = ws.settings().allow_outside_workspace;
-            j["fixed_by_cli"] = config->cli_allow_outside_workspace;
-            j["workspace_root"] = ws.root();
-            j["settings_file"] = ws.settings_file();
-            j["relative_settings_file"] = ws.display_path(ws.settings_file());
-            send_json(res, j);
+            handle_workspace_settings(req, res);
           });
 
   svr.Put(R"(/api/workspaces/([^/]+)/settings)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            nlohmann::json body;
-            Workspace ws;
-            std::string err;
-            if (!route_input(req, res, &body, &ws, &err)) return;
-
-            auto want = body.find("allow_outside_workspace");
-            if (want == body.end() || !want->is_boolean()) {
-              send_error(res, 400, "bad_request",
-                         "'allow_outside_workspace' must be a boolean");
-              return;
-            }
-            const bool value = want->get<bool>();
-
-            if (!value && config->cli_allow_outside_workspace) {
-              send_error(res, 409, "fixed_by_cli",
-                          "this process was started with --allow-outside-workspace, which "
-                          "cannot be switched off from the web UI; restart it without the "
-                          "flag to restore the workspace boundary");
-              return;
-            }
-
-            if (!ws.write_setting_bool("allow_outside_workspace", value, &err)) {
-              send_error(res, 400, "settings_error", err);
-              return;
-            }
-            if (value) {
-              // Worth a WARN of its own: from now on the tools (and the file page)
-              // reach the whole machine, not just this directory.
-              LOG_WARN("workspace ", ws.id(), ": file access widened to the whole machine "
-                                              "(allow_outside_workspace = true) via the web UI");
-            } else {
-              LOG_INFO("workspace ", ws.id(),
-                       ": file access restricted to the workspace again (allow_outside_workspace "
-                       "= false)");
-            }
-
-            nlohmann::json j = nlohmann::json::object();
-            j["ok"] = true;
-            j["allow_outside_workspace"] = ws.settings().allow_outside_workspace;
-            j["fixed_by_cli"] = config->cli_allow_outside_workspace;
-            j["workspace_root"] = ws.root();
-            j["settings_file"] = ws.settings_file();
-            j["relative_settings_file"] = ws.display_path(ws.settings_file());
-            send_json(res, j);
+            handle_workspace_settings_update(req, res);
           });
 
   // ---- logs --------------------------------------------------------------
   svr.Get(R"(/api/workspaces/([^/]+)/logs)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            std::size_t tail = 300;
-            if (req.has_param("tail")) {
-              try {
-                const long long v = std::stoll(req.get_param_value("tail"));
-                if (v > 0) tail = static_cast<std::size_t>(v > 5000 ? 5000 : v);
-              } catch (const std::exception&) {
-              }
-            }
-            const std::vector<std::string> lines = ws.tail_log(tail);
-            nlohmann::json list = nlohmann::json::array();
-            for (std::size_t i = 0; i < lines.size(); ++i) list.push_back(lines[i]);
-            nlohmann::json j = nlohmann::json::object();
-            j["path"] = ws.log_file();
-            j["lines"] = list;
-            send_json(res, j);
+            handle_workspace_logs(req, res);
           });
 
   // ---- workspace archive download ----------------------------------------
@@ -208,51 +139,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
   // whole download.
   svr.Get(R"(/api/workspaces/([^/]+)/archive)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            // The default is the run directory: that is what "download this
-            // workspace's tea_agent data" means. Any other directory inside the
-            // workspace works the same way - resolve_path is what refuses to
-            // leave the sandbox, so `../..` never reaches the zipper.
-            std::string rel = req.has_param("path") ? trim(req.get_param_value("path")) : "";
-            if (rel.empty()) rel = ".tea_agent_run";
-            const std::string target = ws.resolve_path(rel, &err);
-            if (target.empty()) {
-              send_error(res, 403, "forbidden", err);
-              return;
-            }
-            if (!path_exists(target)) {
-              send_error(res, 404, "not_found", "no such directory: " + rel);
-              return;
-            }
-            if (!path_is_dir(target)) {
-              send_error(res, 400, "not_a_directory",
-                         "not a directory: " + rel + " (a single file is /raw)");
-              return;
-            }
-            const ArchiveResult archive = zip_directory(target, rel);
-            if (!archive.ok) {
-              send_error(res, 500, "archive_failed", archive.error);
-              return;
-            }
-            const std::string ascii = ascii_archive_name(path_filename(ws.root()), rel);
-            res.set_header("Content-Disposition",
-                           "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" +
-                               rfc5987_name(ascii));
-            res.set_header("Cache-Control", "no-store");
-            res.set_header("Access-Control-Allow-Origin", "*");
-            // Lets a caller say what it got without unpacking: how much went in
-            // and how much the limits left out.
-            res.set_header("Access-Control-Expose-Headers",
-                           "Content-Disposition, X-Archive-Entries, X-Archive-Skipped, "
-                           "X-Archive-Uncompressed");
-            res.set_header("X-Archive-Entries", std::to_string(archive.entries));
-            res.set_header("X-Archive-Skipped", std::to_string(archive.skipped.size()));
-            res.set_header("X-Archive-Uncompressed", std::to_string(archive.uncompressed));
-            LOG_INFO("archive: ", ws.display_path(target), " -> ", ascii, " (", archive.bytes.size(),
-                     " B, ", archive.entries, " entries, ", archive.skipped.size(), " skipped)");
-            res.set_content(archive.bytes, "application/zip");
+            handle_workspace_archive(req, res);
           });
 
   // ---- workspace bundle ---------------------------------------------------
@@ -267,64 +154,202 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
   // bundle twice changes nothing the second time.
   svr.Get(R"(/api/workspaces/([^/]+)/bundle)",
           [this](const httplib::Request& req, httplib::Response& res) {
-            Workspace ws;
-            std::string err;
-            if (!route_workspace(req, res, &ws, &err)) return;
-            const BundleExport bundle = export_workspace_bundle(ws);
-            if (!bundle.ok) {
-              send_error(res, 500, "bundle_failed", bundle.error);
-              return;
-            }
-            const std::string ascii = ascii_archive_name(path_filename(ws.root()), "bundle");
-            res.set_header("Content-Disposition",
-                           "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" +
-                               rfc5987_name(ascii));
-            res.set_header("Cache-Control", "no-store");
-            res.set_header("Access-Control-Allow-Origin", "*");
-            // Lets a caller say what it got without unpacking: how many
-            // topics, trajectories, pictures and notes went in.
-            res.set_header("Access-Control-Expose-Headers",
-                           "Content-Disposition, X-Bundle-Sessions, X-Bundle-Trajectories, "
-                           "X-Bundle-Images, X-Bundle-Notes");
-            res.set_header("X-Bundle-Sessions", std::to_string(bundle.sessions));
-            res.set_header("X-Bundle-Trajectories", std::to_string(bundle.trajectories));
-            res.set_header("X-Bundle-Images", std::to_string(bundle.images));
-            res.set_header("X-Bundle-Notes", std::to_string(bundle.notes));
-            LOG_INFO("bundle: ", ws.id(), " -> ", ascii, " (", bundle.bytes.size(), " B, ",
-                     bundle.sessions, " topic(s))");
-            res.set_content(bundle.bytes, "application/zip");
+            handle_workspace_bundle(req, res);
           });
 
   // Import: the body is the .zip file itself. The answer says what was
   // restored and what was kept, because "the local data wins" means the
   // caller has to be told which ones those were.
   svr.Post(R"(/api/workspaces/([^/]+)/bundle/import)",
-           [this](const httplib::Request& req, httplib::Response& res) {
-             Workspace ws;
-             std::string err;
-             if (!route_workspace(req, res, &ws, &err)) return;
-             if (req.body.empty()) {
-               send_error(res, 400, "bad_bundle", "send the .zip file as the body");
-               return;
-             }
-             if (req.body.size() > 256u * 1024u * 1024u) {
-               send_error(res, 413, "too_large", "the bundle must be smaller than 256 MB");
-               return;
-             }
-             BundleImport report;
-             if (!import_workspace_bundle(ws, req.body, &report, &err)) {
-               send_error(res, 400, "bad_bundle", err);
-               return;
-             }
-             nlohmann::json j = report.to_json();
-             j["ok"] = true;
-             j["workspace_id"] = ws.id();
-             LOG_INFO("bundle: imported into ", ws.id(), ": ", report.sessions,
-                      " topic(s) restored, ", report.sessions_conflict, " kept (local)");
-             send_json(res, j);
-           });
+          [this](const httplib::Request& req, httplib::Response& res) {
+            handle_workspace_bundle_import(req, res);
+          });
 
 }
+
+void ApiServer::Impl::handle_workspace_settings(const httplib::Request& req, httplib::Response& res) {
+    Workspace ws;
+    std::string err;
+    if (!route_workspace(req, res, &ws, &err)) return;
+    nlohmann::json j = nlohmann::json::object();
+    j["allow_outside_workspace"] = ws.settings().allow_outside_workspace;
+    j["fixed_by_cli"] = config->cli_allow_outside_workspace;
+    j["workspace_root"] = ws.root();
+    j["settings_file"] = ws.settings_file();
+    j["relative_settings_file"] = ws.display_path(ws.settings_file());
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_settings_update(const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json body;
+    Workspace ws;
+    std::string err;
+    if (!route_input(req, res, &body, &ws, &err)) return;
+
+    auto want = body.find("allow_outside_workspace");
+    if (want == body.end() || !want->is_boolean()) {
+      send_error(res, 400, "bad_request",
+                 "'allow_outside_workspace' must be a boolean");
+      return;
+    }
+    const bool value = want->get<bool>();
+
+    if (!value && config->cli_allow_outside_workspace) {
+      send_error(res, 409, "fixed_by_cli",
+                  "this process was started with --allow-outside-workspace, which "
+                  "cannot be switched off from the web UI; restart it without the "
+                  "flag to restore the workspace boundary");
+      return;
+    }
+
+    if (!ws.write_setting_bool("allow_outside_workspace", value, &err)) {
+      send_error(res, 400, "settings_error", err);
+      return;
+    }
+    if (value) {
+      // Worth a WARN of its own: from now on the tools (and the file page)
+      // reach the whole machine, not just this directory.
+      LOG_WARN("workspace ", ws.id(), ": file access widened to the whole machine "
+                                      "(allow_outside_workspace = true) via the web UI");
+    } else {
+      LOG_INFO("workspace ", ws.id(),
+               ": file access restricted to the workspace again (allow_outside_workspace "
+               "= false)");
+    }
+
+    nlohmann::json j = nlohmann::json::object();
+    j["ok"] = true;
+    j["allow_outside_workspace"] = ws.settings().allow_outside_workspace;
+    j["fixed_by_cli"] = config->cli_allow_outside_workspace;
+    j["workspace_root"] = ws.root();
+    j["settings_file"] = ws.settings_file();
+    j["relative_settings_file"] = ws.display_path(ws.settings_file());
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_logs(const httplib::Request& req, httplib::Response& res) {
+    Workspace ws;
+    std::string err;
+    if (!route_workspace(req, res, &ws, &err)) return;
+    std::size_t tail = 300;
+    if (req.has_param("tail")) {
+      try {
+        const long long v = std::stoll(req.get_param_value("tail"));
+        if (v > 0) tail = static_cast<std::size_t>(v > 5000 ? 5000 : v);
+      } catch (const std::exception&) {
+      }
+    }
+    const std::vector<std::string> lines = ws.tail_log(tail);
+    nlohmann::json list = nlohmann::json::array();
+    for (std::size_t i = 0; i < lines.size(); ++i) list.push_back(lines[i]);
+    nlohmann::json j = nlohmann::json::object();
+    j["path"] = ws.log_file();
+    j["lines"] = list;
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_archive(const httplib::Request& req, httplib::Response& res) {
+    Workspace ws;
+    std::string err;
+    if (!route_workspace(req, res, &ws, &err)) return;
+    // The default is the run directory: that is what "download this
+    // workspace's tea_agent data" means. Any other directory inside the
+    // workspace works the same way - resolve_path is what refuses to
+    // leave the sandbox, so `../..` never reaches the zipper.
+    std::string rel = req.has_param("path") ? trim(req.get_param_value("path")) : "";
+    if (rel.empty()) rel = ".tea_agent_run";
+    const std::string target = ws.resolve_path(rel, &err);
+    if (target.empty()) {
+      send_error(res, 403, "forbidden", err);
+      return;
+    }
+    if (!path_exists(target)) {
+      send_error(res, 404, "not_found", "no such directory: " + rel);
+      return;
+    }
+    if (!path_is_dir(target)) {
+      send_error(res, 400, "not_a_directory",
+                 "not a directory: " + rel + " (a single file is /raw)");
+      return;
+    }
+    const ArchiveResult archive = zip_directory(target, rel);
+    if (!archive.ok) {
+      send_error(res, 500, "archive_failed", archive.error);
+      return;
+    }
+    const std::string ascii = ascii_archive_name(path_filename(ws.root()), rel);
+    res.set_header("Content-Disposition",
+                   "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" +
+                       rfc5987_name(ascii));
+    res.set_header("Cache-Control", "no-store");
+    res.set_header("Access-Control-Allow-Origin", "*");
+    // Lets a caller say what it got without unpacking: how much went in
+    // and how much the limits left out.
+    res.set_header("Access-Control-Expose-Headers",
+                   "Content-Disposition, X-Archive-Entries, X-Archive-Skipped, "
+                   "X-Archive-Uncompressed");
+    res.set_header("X-Archive-Entries", std::to_string(archive.entries));
+    res.set_header("X-Archive-Skipped", std::to_string(archive.skipped.size()));
+    res.set_header("X-Archive-Uncompressed", std::to_string(archive.uncompressed));
+    LOG_INFO("archive: ", ws.display_path(target), " -> ", ascii, " (", archive.bytes.size(),
+             " B, ", archive.entries, " entries, ", archive.skipped.size(), " skipped)");
+    res.set_content(archive.bytes, "application/zip");
+}
+
+void ApiServer::Impl::handle_workspace_bundle(const httplib::Request& req, httplib::Response& res) {
+    Workspace ws;
+    std::string err;
+    if (!route_workspace(req, res, &ws, &err)) return;
+    const BundleExport bundle = export_workspace_bundle(ws);
+    if (!bundle.ok) {
+      send_error(res, 500, "bundle_failed", bundle.error);
+      return;
+    }
+    const std::string ascii = ascii_archive_name(path_filename(ws.root()), "bundle");
+    res.set_header("Content-Disposition",
+                   "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" +
+                       rfc5987_name(ascii));
+    res.set_header("Cache-Control", "no-store");
+    res.set_header("Access-Control-Allow-Origin", "*");
+    // Lets a caller say what it got without unpacking: how many
+    // topics, trajectories, pictures and notes went in.
+    res.set_header("Access-Control-Expose-Headers",
+                   "Content-Disposition, X-Bundle-Sessions, X-Bundle-Trajectories, "
+                   "X-Bundle-Images, X-Bundle-Notes");
+    res.set_header("X-Bundle-Sessions", std::to_string(bundle.sessions));
+    res.set_header("X-Bundle-Trajectories", std::to_string(bundle.trajectories));
+    res.set_header("X-Bundle-Images", std::to_string(bundle.images));
+    res.set_header("X-Bundle-Notes", std::to_string(bundle.notes));
+    LOG_INFO("bundle: ", ws.id(), " -> ", ascii, " (", bundle.bytes.size(), " B, ",
+             bundle.sessions, " topic(s))");
+    res.set_content(bundle.bytes, "application/zip");
+}
+
+void ApiServer::Impl::handle_workspace_bundle_import(const httplib::Request& req, httplib::Response& res) {
+    Workspace ws;
+    std::string err;
+    if (!route_workspace(req, res, &ws, &err)) return;
+    if (req.body.empty()) {
+      send_error(res, 400, "bad_bundle", "send the .zip file as the body");
+      return;
+    }
+    if (req.body.size() > 256u * 1024u * 1024u) {
+      send_error(res, 413, "too_large", "the bundle must be smaller than 256 MB");
+      return;
+    }
+    BundleImport report;
+    if (!import_workspace_bundle(ws, req.body, &report, &err)) {
+      send_error(res, 400, "bad_bundle", err);
+      return;
+    }
+    nlohmann::json j = report.to_json();
+    j["ok"] = true;
+    j["workspace_id"] = ws.id();
+    LOG_INFO("bundle: imported into ", ws.id(), ": ", report.sessions,
+             " topic(s) restored, ", report.sessions_conflict, " kept (local)");
+    send_json(res, j);
+}
+
 
 void ApiServer::Impl::handle_workspace_workspaces(const httplib::Request& req, httplib::Response& res) {
     nlohmann::json body;
