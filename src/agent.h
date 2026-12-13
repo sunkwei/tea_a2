@@ -211,6 +211,8 @@ class Agent {
                               const std::string& repeat_notice = std::string()) const;
 
  private:
+  friend struct TurnRunner;
+
   void build_context(const Workspace& workspace, const Session& session, const ModelInfo* model,
                      std::vector<Message>* out, ContextStats* stats = nullptr,
                      const std::string& persona_override = std::string(),

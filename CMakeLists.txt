@@ -473,6 +473,9 @@ set(TEA_SOURCES
   src/agent_prompt.cpp
   src/agent_context.cpp
   src/agent_turn.cpp
+  src/agent_turn_loop.cpp
+  src/agent_turn_run.cpp
+  src/agent_turn_util.cpp
   src/html_export.cpp
   src/model_discovery.cpp
   src/provider_yaml.cpp
