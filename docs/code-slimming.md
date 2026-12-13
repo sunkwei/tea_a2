@@ -188,14 +188,28 @@
 
 **A3 定义集合不变（每个提交必做）**
 输入：改动前 `HEAD` 与改动后工作树各构建一次。
-动作：按附录 A.4 各导出一份「已定义符号名集合」并 `diff`。
+动作：按附录 A.4 导出改动后的符号集合，与**开工前已录好的基线** `.tea_agent_run/baseline/defs-<rev>.txt`
+（2026-12-13 录制，主工程 5,420 个定义；隧道工程另有一份 12,001 个，N5 不涉及）`diff`。
 期望：**两份完全相同**。若为去重/抽 helper 新增了 `inline` 函数，新增项必须逐个列出并说明「只被本项替换点调用」；
 不允许出现「消失但没解释」的符号。
 
 **A4 回归不新增失败（本机口径，N6）**
 输入：改动后的 `build/bin/tea_agent`。动作：`setsid .tea_agent_run/scripts/run_suite.sh smoke`（必须后台，见 `agent.md`）。
-期望：与基线相比**新增失败 0**；基线已知失败逐条写出（格式：`<用例名> —— 改动前同样失败，原因：…`）。
+期望：与**开工前录好的基线**相比**新增失败 0**。
 `tests/e2e.ps1` **不在验收内**（本机没有 `pwsh`；N6 已确认），但提交信息里要写明「e2e 未跑」。
+
+基线（2026-12-13 录制，`.tea_agent_run/baseline/suite-baseline/results.tsv`）：130 个 smoke **123 过 / 5 红 / 2 跳过**。
+下面 5 条是「改动前就红」，任何一项提交都不得再新增红（这 5 条本身也别顺手修——那不属于本轮）：
+
+| 用例 | 失败点 | 原因（日志所见；未深究的已标注） |
+| --- | --- | --- |
+| `smoke_bus.py` | `the ids start again at 1 after a restart` | 测试期望「重启后 id 接着涨」，实现是重新从 1 开始；未深究 |
+| `smoke_error_catalog.py` | 28/30：`the catalog has no entry the code cannot send`、`the catalog lists every pair` | catalog 与代码实际能发的 code 对不上；未深究 |
+| `smoke_task_queue_perf.py` | `sched/task_server.py:1818 AttributeError: 'Namespace' object has no attribute 'log_throttle'` | 测试用简化 args 构造 Engine，缺 `log_throttle`（`agent.md` 里有同源的历史结论） |
+| `smoke_queue_policy.py` | 4/9：队列没把 agent 事件桥到 bus 上（取到 `[]`） | 本机 bus 环境问题；未深究 |
+| `smoke_wechat_bot.py` | `sched/wechat_bot.py:277 AttributeError: 'IPv4FirstHandler' object has no attribute '_check_hostname'` | Python 3.14 的 urllib HTTPS handler 签名变化 |
+
+跳过 2 条（rc=77）：`smoke_appstub_version.py`、`smoke_reload_on_rebuild.py`。
 
 **A5 行为一致（C1/C2/C3 各录一次）**
 输入：`tests/fixtures/` 里现成的 workspace + 一串固定请求。
@@ -252,7 +266,7 @@
 
 **N10 本轮用哪把尺子**：§2.3 已给出「M1~M4 全程目标 vs 本轮最多能到的数」的差账。选 **(a)** 本轮按中间指标验收
 （≥300 行函数 ≤9、无新增 ≥1500 行文件、重复 ≤2,300 行、总行数 ≤58,300），M1~M4 留作全程目标；还是 **(b)** 把收工线后挪。
-未答复前按 (a) 执行。
+未答复前按 (a) 执行（2026-12-13 用户说「开工」、未提出改成 (b)，即按 (a) 开工）。
 
 **N11（已答复 2026-12-13）**：删死代码**本轮不做**（选 (b)）——与 N4 的零语义口径一致，C7 整体留后续轮次；
 将来要做时先出候选清单、逐条列名字给用户确认再删。§9 现在只剩 N10。
@@ -263,6 +277,7 @@
 
 | 序 | 项 | 做完的标志 | 提交信息必须写 |
 | --- | --- | --- | --- |
+| 0 | **开工前基线快照**（2026-12-13 已做完） | `.tea_agent_run/baseline/` 里有：`README.txt`（rev + 时间）、`defs-*.txt`（符号集合）、`binaries-*.md5`、`suite-baseline/results.tsv`（smoke 基线） | 不需要提交（`baseline/` 在 `.tea_agent_run/` 下，已被 gitignore） |
 | 1 | C1 `run_turn` + `agent_turn.cpp` | `run_turn` ≤400 行、`agent_turn.cpp` ≤1500 行；A3 定义集合一致；A4 smoke 不新增失败；A5 SSE 序列一致 | 拆成哪几段、400 处置顺序未动、e2e 未跑（N6）、两项指标变化 |
 | 2 | C3 路由样板去重 | 7 个路由文件内部重复 ≤ 少量；A3（新增 `inline` 逐个列出）；A4；A5 的 4xx 文案逐字相同 | 抽了哪几个 helper、各自被几处调用、重复行数 3,228 → ? |
 | 3 | C2 七个 `install_*_routes` | 每个 `install_*` ≤300 行；A3；A4；A5 的路由对比全绿；A8 | 每个文件切成哪几个 `register_*`、注册顺序未动、≥300 行函数 17 → ? |
