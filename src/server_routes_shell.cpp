@@ -11,27 +11,12 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
   // Linux, PowerShell on Windows) that runs on this device. The output is
   // read with a cursor, so a browser that reloads - or opens the page on
   // another machine - picks up where it left off.
-  svr.Get("/api/shell", [this](const httplib::Request&, httplib::Response& res) {
-    const ShellCapability cap = shell_capability();
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["available"] = cap.available;
-    j["platform"] = cap.platform;
-    j["backend"] = cap.backend;
-    j["shell"] = cap.shell;
-    j["reason"] = cap.reason;
-    // The UI refuses a too-big file before sending it, and says why. The same
-    // number the upload route enforces, from the one place that defines it.
-    j["upload_max_bytes"] = static_cast<long long>(upload_max_bytes());
-    j["upload_max_text"] = upload_max_text();
-    send_json(res, j);
+  svr.Get("/api/shell", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_shell_shell(req, res);
   });
 
-  svr.Get("/api/shell/sessions", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["sessions"] = shells.list_json();
-    send_json(res, j);
+  svr.Get("/api/shell/sessions", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_shell_sessions(req, res);
   });
 
   svr.Post("/api/shell/session", [this](const httplib::Request& req, httplib::Response& res) {
@@ -386,6 +371,30 @@ void ApiServer::Impl::handle_shell_root_7(const httplib::Request& req, httplib::
       send_error(res, 500, "io_error", "cannot open " + target);
       return;
     }
+}
+
+
+void ApiServer::Impl::handle_shell_shell(const httplib::Request& req, httplib::Response& res) {
+  const ShellCapability cap = shell_capability();
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["available"] = cap.available;
+  j["platform"] = cap.platform;
+  j["backend"] = cap.backend;
+  j["shell"] = cap.shell;
+  j["reason"] = cap.reason;
+  // The UI refuses a too-big file before sending it, and says why. The same
+  // number the upload route enforces, from the one place that defines it.
+  j["upload_max_bytes"] = static_cast<long long>(upload_max_bytes());
+  j["upload_max_text"] = upload_max_text();
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_shell_sessions(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["sessions"] = shells.list_json();
+  send_json(res, j);
 }
 
 }  // namespace tea

@@ -36,10 +36,8 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   });
 
   // ---- static ------------------------------------------------------------
-  svr.Get("/", [this](const httplib::Request&, httplib::Response& res) {
-    if (!serve_asset("index.html", res)) {
-      send_error(res, 500, "no_assets", "the embedded web UI is missing");
-    }
+  svr.Get("/", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_meta_root_2(req, res);
   });
   // NOTE: inside a bracket expression write the '-' LAST and unescaped:
   // libstdc++ up to GCC 6 throws std::regex_error("Invalid range in bracket
@@ -78,51 +76,8 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   });
 
   // ---- meta --------------------------------------------------------------
-  svr.Get("/api/health", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["version"] = std::string(tea::version_string());
-    // Which commit this build came from, when the build info file is next to the
-    // binary. Empty means "no build info here" - a single-file copy.
-    j["git_hash"] = tea::version_git_hash();
-    j["uptime_s"] = static_cast<double>(now_ms() - started_ms) / 1000.0;
-    j["provider"] = config->active_provider;
-    j["model"] = config->active_model;
-    // Which provider and model the task queue should use for its work
-    // (`task_model:` in provider.yaml). The queue asks the agent for this.
-    if (!config->task_model.empty()) {
-      j["task_model"] = config->task_model;
-      j["task_provider"] = config->task_provider;
-      j["task_model_name"] = config->task_model_name;
-    }
-    j["http_engine"] = http_engine();
-    // Hosts where WinHTTP was given up on and the bundled TLS backend took over
-    // (Windows only, empty otherwise). Makes the fallback visible from outside
-    // instead of only in the log.
-    const std::vector<std::string> fallback = http_socket_fallback_hosts();
-    if (!fallback.empty()) j["http_socket_fallback"] = fallback;
-    // The UI blocks on this: without a config there is nothing to chat with.
-    j["config_loaded"] = config->loaded;
-    if (!config->loaded) j["config_error"] = config->error;
-    // Where the mutable state lives; the settings page shows it next to
-    // "销毁" so it is obvious what that button is about to delete.
-    // The budget of one turn: the ceilings this machine imposes. A caller
-    // (the task queue) reads them and hands its own tasks a budget that fits
-    // inside them.
-    {
-      TurnBudget machine_budget;
-      machine_budget.max_iterations = config->settings.max_iterations;
-      machine_budget.max_wall_ms = config->settings.max_wall_ms;
-      machine_budget.max_tool_calls = config->settings.max_tool_calls;
-      machine_budget.max_total_tokens = config->settings.max_total_tokens;
-      j["limits"] = turn_budget_json(machine_budget);
-    }
-    j["tea_home"] = config->tea_home;
-    // Can this process write into the tea home? The UI shows it, because the
-    // workspace index and the global log are lost - silently - when it cannot.
-    j["tea_home_writable"] = tea_home_writable;
-    if (!tea_home_error.empty()) j["tea_home_error"] = tea_home_error;
-    send_json(res, j);
+  svr.Get("/api/health", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_meta_health(req, res);
   });
 
   // ---- fleet channel -----------------------------------------------------
@@ -146,82 +101,12 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
   // Two documents that let a caller know what this machine can do, without
   // reading the source and without guessing from an error message.
 
-  svr.Get("/api/errors", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json list = nlohmann::json::array();
-    const std::vector<ErrorInfo>& all = error_catalog();
-    for (std::size_t i = 0; i < all.size(); ++i) {
-      nlohmann::json item = nlohmann::json::object();
-      item["code"] = all[i].code;
-      item["http"] = all[i].http;
-      item["retryable"] = all[i].retryable;
-      item["retry_after"] = all[i].retry_after;
-      item["meaning"] = std::string(all[i].meaning != nullptr ? all[i].meaning : "");
-      item["hint"] = std::string(all[i].hint != nullptr ? all[i].hint : "");
-      list.push_back(item);
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["errors"] = list;
-    send_json(res, j);
+  svr.Get("/api/errors", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_meta_errors(req, res);
   });
 
-  svr.Get("/api/capabilities", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["version"] = std::string(tea::version_string());
-    j["git_hash"] = tea::version_git_hash();
-    // What this machine can do. A caller (the task queue) reads it once and
-    // picks its way: a feature that is false is one it must not use.
-    nlohmann::json features = nlohmann::json::object();
-    features["async_turns"] = true;    // POST /api/chat {"async":true} -> a handle
-    features["turn_handles"] = true;   // GET /api/turns/{id}, .../events, .../stop
-    features["limits"] = true;         // a turn may be given a budget
-    features["policy"] = true;         // a turn may be given a tool whitelist
-    features["approvals"] = false;     // the agent cannot stop a turn and ask
-    features["idempotency"] = false;   // no Idempotency-Key on the turn level
-    features["exec_fence"] = false;    // the command tool is not fenced
-    features["mcp"] = true;            // MCP servers can add tools
-    features["request_id"] = true;     // every answer carries X-Request-Id
-    features["error_catalog"] = true;  // GET /api/errors
-    features["turn_recovery"] = true;  // GET /api/recovery, and the disk fallback
-    j["features"] = features;
-    // The ceilings this machine imposes, so a caller can plan inside them.
-    nlohmann::json limits = nlohmann::json::object();
-    limits["max_active_turns"] = static_cast<long long>(max_active_turns());
-    limits["max_subscribers"] = static_cast<long long>(max_subscribers_per_turn());
-    // The global stream ceiling: every attached SSE pins one HTTP worker
-    // thread, so this is what keeps the pool from being exhausted (`503
-    // too_many_streams` + Retry-After past it).
-    limits["max_sse"] = static_cast<long long>(max_sse_connections());
-    limits["max_tool_output"] = static_cast<long long>(config->settings.max_tool_output);
-    j["limits"] = limits;
-    // The routes a caller may rely on, and since when. The list is short on
-    // purpose: it is the contract between the layers, not the whole API.
-    nlohmann::json routes = nlohmann::json::array();
-    const char* const kRoutes[][3] = {
-        {"GET", "/api/health", "0.16.0"},
-        {"GET", "/api/capabilities", "0.19.2"},
-        {"GET", "/api/errors", "0.19.2"},
-        {"POST", "/api/chat", "0.16.0"},
-        {"GET", "/api/turns", "0.19.0"},
-        {"GET", "/api/turns/{turn_id}", "0.19.0"},
-        {"GET", "/api/turns/{turn_id}/events", "0.19.0"},
-        {"POST", "/api/turns/{turn_id}/stop", "0.19.0"},
-        {"GET", "/api/turns/{turn_id}/trajectory", "0.18.5"},
-        {"GET", "/api/recovery", "1.5.7"},
-        {"POST", "/api/chat/stop", "0.16.0"},
-        {"GET", "/api/workspaces", "0.16.0"},
-        {"GET", "/api/providers/{name}/usage", "0.18.5"},
-    };
-    for (std::size_t i = 0; i < sizeof(kRoutes) / sizeof(kRoutes[0]); ++i) {
-      nlohmann::json one = nlohmann::json::object();
-      one["method"] = std::string(kRoutes[i][0]);
-      one["path"] = std::string(kRoutes[i][1]);
-      one["since"] = std::string(kRoutes[i][2]);
-      routes.push_back(one);
-    }
-    j["routes"] = routes;
-    send_json(res, j);
+  svr.Get("/api/capabilities", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_meta_capabilities(req, res);
   });
 
   svr.Get("/api/status", [this](const httplib::Request& req, httplib::Response& res) {
@@ -475,6 +360,138 @@ void ApiServer::Impl::handle_meta_exec(const httplib::Request& req, httplib::Res
     j["shell"] = run.shell_used;
     if (!run.ok) j["error"] = run.error;
     send_json(res, j);
+}
+
+
+void ApiServer::Impl::handle_meta_root_2(const httplib::Request& req, httplib::Response& res) {
+  if (!serve_asset("index.html", res)) {
+    send_error(res, 500, "no_assets", "the embedded web UI is missing");
+  }
+}
+
+void ApiServer::Impl::handle_meta_health(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["version"] = std::string(tea::version_string());
+  // Which commit this build came from, when the build info file is next to the
+  // binary. Empty means "no build info here" - a single-file copy.
+  j["git_hash"] = tea::version_git_hash();
+  j["uptime_s"] = static_cast<double>(now_ms() - started_ms) / 1000.0;
+  j["provider"] = config->active_provider;
+  j["model"] = config->active_model;
+  // Which provider and model the task queue should use for its work
+  // (`task_model:` in provider.yaml). The queue asks the agent for this.
+  if (!config->task_model.empty()) {
+    j["task_model"] = config->task_model;
+    j["task_provider"] = config->task_provider;
+    j["task_model_name"] = config->task_model_name;
+  }
+  j["http_engine"] = http_engine();
+  // Hosts where WinHTTP was given up on and the bundled TLS backend took over
+  // (Windows only, empty otherwise). Makes the fallback visible from outside
+  // instead of only in the log.
+  const std::vector<std::string> fallback = http_socket_fallback_hosts();
+  if (!fallback.empty()) j["http_socket_fallback"] = fallback;
+  // The UI blocks on this: without a config there is nothing to chat with.
+  j["config_loaded"] = config->loaded;
+  if (!config->loaded) j["config_error"] = config->error;
+  // Where the mutable state lives; the settings page shows it next to
+  // "销毁" so it is obvious what that button is about to delete.
+  // The budget of one turn: the ceilings this machine imposes. A caller
+  // (the task queue) reads them and hands its own tasks a budget that fits
+  // inside them.
+  {
+    TurnBudget machine_budget;
+    machine_budget.max_iterations = config->settings.max_iterations;
+    machine_budget.max_wall_ms = config->settings.max_wall_ms;
+    machine_budget.max_tool_calls = config->settings.max_tool_calls;
+    machine_budget.max_total_tokens = config->settings.max_total_tokens;
+    j["limits"] = turn_budget_json(machine_budget);
+  }
+  j["tea_home"] = config->tea_home;
+  // Can this process write into the tea home? The UI shows it, because the
+  // workspace index and the global log are lost - silently - when it cannot.
+  j["tea_home_writable"] = tea_home_writable;
+  if (!tea_home_error.empty()) j["tea_home_error"] = tea_home_error;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_meta_errors(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json list = nlohmann::json::array();
+  const std::vector<ErrorInfo>& all = error_catalog();
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    nlohmann::json item = nlohmann::json::object();
+    item["code"] = all[i].code;
+    item["http"] = all[i].http;
+    item["retryable"] = all[i].retryable;
+    item["retry_after"] = all[i].retry_after;
+    item["meaning"] = std::string(all[i].meaning != nullptr ? all[i].meaning : "");
+    item["hint"] = std::string(all[i].hint != nullptr ? all[i].hint : "");
+    list.push_back(item);
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["errors"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["version"] = std::string(tea::version_string());
+  j["git_hash"] = tea::version_git_hash();
+  // What this machine can do. A caller (the task queue) reads it once and
+  // picks its way: a feature that is false is one it must not use.
+  nlohmann::json features = nlohmann::json::object();
+  features["async_turns"] = true;    // POST /api/chat {"async":true} -> a handle
+  features["turn_handles"] = true;   // GET /api/turns/{id}, .../events, .../stop
+  features["limits"] = true;         // a turn may be given a budget
+  features["policy"] = true;         // a turn may be given a tool whitelist
+  features["approvals"] = false;     // the agent cannot stop a turn and ask
+  features["idempotency"] = false;   // no Idempotency-Key on the turn level
+  features["exec_fence"] = false;    // the command tool is not fenced
+  features["mcp"] = true;            // MCP servers can add tools
+  features["request_id"] = true;     // every answer carries X-Request-Id
+  features["error_catalog"] = true;  // GET /api/errors
+  features["turn_recovery"] = true;  // GET /api/recovery, and the disk fallback
+  j["features"] = features;
+  // The ceilings this machine imposes, so a caller can plan inside them.
+  nlohmann::json limits = nlohmann::json::object();
+  limits["max_active_turns"] = static_cast<long long>(max_active_turns());
+  limits["max_subscribers"] = static_cast<long long>(max_subscribers_per_turn());
+  // The global stream ceiling: every attached SSE pins one HTTP worker
+  // thread, so this is what keeps the pool from being exhausted (`503
+  // too_many_streams` + Retry-After past it).
+  limits["max_sse"] = static_cast<long long>(max_sse_connections());
+  limits["max_tool_output"] = static_cast<long long>(config->settings.max_tool_output);
+  j["limits"] = limits;
+  // The routes a caller may rely on, and since when. The list is short on
+  // purpose: it is the contract between the layers, not the whole API.
+  nlohmann::json routes = nlohmann::json::array();
+  const char* const kRoutes[][3] = {
+      {"GET", "/api/health", "0.16.0"},
+      {"GET", "/api/capabilities", "0.19.2"},
+      {"GET", "/api/errors", "0.19.2"},
+      {"POST", "/api/chat", "0.16.0"},
+      {"GET", "/api/turns", "0.19.0"},
+      {"GET", "/api/turns/{turn_id}", "0.19.0"},
+      {"GET", "/api/turns/{turn_id}/events", "0.19.0"},
+      {"POST", "/api/turns/{turn_id}/stop", "0.19.0"},
+      {"GET", "/api/turns/{turn_id}/trajectory", "0.18.5"},
+      {"GET", "/api/recovery", "1.5.7"},
+      {"POST", "/api/chat/stop", "0.16.0"},
+      {"GET", "/api/workspaces", "0.16.0"},
+      {"GET", "/api/providers/{name}/usage", "0.18.5"},
+  };
+  for (std::size_t i = 0; i < sizeof(kRoutes) / sizeof(kRoutes[0]); ++i) {
+    nlohmann::json one = nlohmann::json::object();
+    one["method"] = std::string(kRoutes[i][0]);
+    one["path"] = std::string(kRoutes[i][1]);
+    one["since"] = std::string(kRoutes[i][2]);
+    routes.push_back(one);
+  }
+  j["routes"] = routes;
+  send_json(res, j);
 }
 
 }  // namespace tea

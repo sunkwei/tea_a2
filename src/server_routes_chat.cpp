@@ -23,60 +23,8 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   //
   // The handle is the same id the trajectory uses, so the audit trail of the
   // turn is at GET /api/turns/{id}/trajectory.
-  svr.Get(R"(/api/turns)", [this](const httplib::Request&, httplib::Response& res) {
-    std::vector<std::shared_ptr<ChatTurn>> graveyard;
-    std::vector<std::shared_ptr<ChatTurn>> live;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      prune_handles_locked(&graveyard);
-      // Newest first: the caller that just submitted wants its own turn at
-      // the top, not the one from an hour ago.
-      for (auto it = turn_handles.rbegin(); it != turn_handles.rend(); ++it) {
-        auto found = turns_by_id.find(*it);
-        if (found == turns_by_id.end() || !found->second) continue;
-        live.push_back(found->second);
-      }
-    }
-    graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
-    nlohmann::json list = nlohmann::json::array();
-    for (std::size_t i = 0; i < live.size(); ++i) {
-      // No file lookup here: the list is a summary, and reading the
-      // trajectory of every turn would turn one request into a hundred reads.
-      list.push_back(live[i]->handle_json(false));
-    }
-    // The turns that did not end normally, as the records describe them: the
-    // process that ran them is gone, and a caller that asks about them has
-    // to get an answer. The ones that ended normally are not repeated here -
-    // this list is about what is going on and what was lost.
-    scan_recovery(false);
-    std::vector<RecoveredTurn> recovered;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::map<std::string, RecoveredTurn>::const_iterator it = recovered_turns.begin();
-           it != recovered_turns.end(); ++it) {
-        if (!it->second.abnormal()) continue;
-        recovered.push_back(it->second);
-      }
-    }
-    // Newest first.
-    std::sort(recovered.begin(), recovered.end(),
-              [](const RecoveredTurn& a, const RecoveredTurn& b) {
-                return a.started_at > b.started_at;
-              });
-    for (std::size_t i = 0; i < recovered.size(); ++i) {
-      bool known = false;
-      for (std::size_t k = 0; k < live.size(); ++k) {
-        if (live[k]->turn_id != recovered[i].turn_id) continue;
-        known = true;
-        break;
-      }
-      if (known) continue;
-      list.push_back(recovered[i].to_json());
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["turns"] = list;
-    send_json(res, j);
+  svr.Get(R"(/api/turns)", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_chat_root_4(req, res);
   });
 
   // ---- what was cut off ---------------------------------------------------
@@ -114,28 +62,8 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
   // another machine, another profile, no localStorage - has no idea what it was
   // looking at, so this is how it finds work in progress instead of landing on
   // the first workspace in the index and showing an empty chat.
-  svr.Get("/api/chat/turns", [this](const httplib::Request&, httplib::Response& res) {
-    std::vector<std::shared_ptr<ChatTurn>> live;
-    std::vector<std::shared_ptr<ChatTurn>> graveyard;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      prune_turns_locked(&graveyard);
-      for (auto it = turns.begin(); it != turns.end(); ++it) {
-        if (it->second) live.push_back(it->second);
-      }
-    }
-    graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
-    nlohmann::json list = nlohmann::json::array();
-    for (std::size_t i = 0; i < live.size(); ++i) {
-      nlohmann::json t = live[i]->status_json();
-      std::shared_ptr<InsertQueue> queue = session_queue(live[i]->session_id);
-      t["pending"] = static_cast<long long>(queue ? queue->size() : 0);
-      list.push_back(t);
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["turns"] = list;
-    send_json(res, j);
+  svr.Get("/api/chat/turns", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_chat_turns(req, res);
   });
 
   // Re-attach: replay everything after `since` (0 or omitted = the whole buffer),
@@ -164,30 +92,7 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
 
   svr.Post("/api/chat/queue/cancel", [this](const httplib::Request& req,
                                             httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string session_id = request_session_id(req, body);
-    const std::string id = json_string(body, "id");
-    if (session_id.empty()) {
-      send_error(res, 400, "bad_request", "'session_id' is required");
-      return;
-    }
-    std::shared_ptr<InsertQueue> queue = session_queue(session_id);
-    int cancelled = 0;
-    int pending = 0;
-    if (queue) {
-      if (id.empty()) {
-        cancelled = static_cast<int>(queue->drain().size());
-      } else {
-        cancelled = queue->remove(id) ? 1 : 0;
-      }
-      pending = static_cast<int>(queue->size());
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["cancelled"] = cancelled;
-    j["pending"] = pending;
-    send_json(res, j);
+                                              handle_chat_cancel(req, res);
   });
 
   svr.Get("/api/chat/queue", [this](const httplib::Request& req, httplib::Response& res) {
@@ -1079,6 +984,114 @@ void ApiServer::Impl::handle_chat_queue_2(const httplib::Request& req, httplib::
     j["pending"] = static_cast<int>(items.size());
     j["items"] = arr;
     send_json(res, j);
+}
+
+
+void ApiServer::Impl::handle_chat_root_4(const httplib::Request& req, httplib::Response& res) {
+  std::vector<std::shared_ptr<ChatTurn>> graveyard;
+  std::vector<std::shared_ptr<ChatTurn>> live;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    prune_handles_locked(&graveyard);
+    // Newest first: the caller that just submitted wants its own turn at
+    // the top, not the one from an hour ago.
+    for (auto it = turn_handles.rbegin(); it != turn_handles.rend(); ++it) {
+      auto found = turns_by_id.find(*it);
+      if (found == turns_by_id.end() || !found->second) continue;
+      live.push_back(found->second);
+    }
+  }
+  graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < live.size(); ++i) {
+    // No file lookup here: the list is a summary, and reading the
+    // trajectory of every turn would turn one request into a hundred reads.
+    list.push_back(live[i]->handle_json(false));
+  }
+  // The turns that did not end normally, as the records describe them: the
+  // process that ran them is gone, and a caller that asks about them has
+  // to get an answer. The ones that ended normally are not repeated here -
+  // this list is about what is going on and what was lost.
+  scan_recovery(false);
+  std::vector<RecoveredTurn> recovered;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    for (std::map<std::string, RecoveredTurn>::const_iterator it = recovered_turns.begin();
+         it != recovered_turns.end(); ++it) {
+      if (!it->second.abnormal()) continue;
+      recovered.push_back(it->second);
+    }
+  }
+  // Newest first.
+  std::sort(recovered.begin(), recovered.end(),
+            [](const RecoveredTurn& a, const RecoveredTurn& b) {
+              return a.started_at > b.started_at;
+            });
+  for (std::size_t i = 0; i < recovered.size(); ++i) {
+    bool known = false;
+    for (std::size_t k = 0; k < live.size(); ++k) {
+      if (live[k]->turn_id != recovered[i].turn_id) continue;
+      known = true;
+      break;
+    }
+    if (known) continue;
+    list.push_back(recovered[i].to_json());
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["turns"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_turns(const httplib::Request& req, httplib::Response& res) {
+  std::vector<std::shared_ptr<ChatTurn>> live;
+  std::vector<std::shared_ptr<ChatTurn>> graveyard;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    prune_turns_locked(&graveyard);
+    for (auto it = turns.begin(); it != turns.end(); ++it) {
+      if (it->second) live.push_back(it->second);
+    }
+  }
+  graveyard.clear();  // ~ChatTurn joins the worker: never under `mu`
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < live.size(); ++i) {
+    nlohmann::json t = live[i]->status_json();
+    std::shared_ptr<InsertQueue> queue = session_queue(live[i]->session_id);
+    t["pending"] = static_cast<long long>(queue ? queue->size() : 0);
+    list.push_back(t);
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["turns"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_cancel(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json body;
+  if (!parse_json_body(req, &body, res)) return;
+  const std::string session_id = request_session_id(req, body);
+  const std::string id = json_string(body, "id");
+  if (session_id.empty()) {
+    send_error(res, 400, "bad_request", "'session_id' is required");
+    return;
+  }
+  std::shared_ptr<InsertQueue> queue = session_queue(session_id);
+  int cancelled = 0;
+  int pending = 0;
+  if (queue) {
+    if (id.empty()) {
+      cancelled = static_cast<int>(queue->drain().size());
+    } else {
+      cancelled = queue->remove(id) ? 1 : 0;
+    }
+    pending = static_cast<int>(queue->size());
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["cancelled"] = cancelled;
+  j["pending"] = pending;
+  send_json(res, j);
 }
 
 }  // namespace tea

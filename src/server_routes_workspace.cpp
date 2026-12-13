@@ -6,29 +6,8 @@
 namespace tea {
 void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // ---- workspaces --------------------------------------------------------
-  svr.Get("/api/workspaces", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json list = nlohmann::json::array();
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      registry->refresh_flags();
-      // The order is the **registration** order (the order the user built the
-      // list in) - on purpose. The "most recently used" order is the
-      // dropdown's business: it is a list to pick from, and the project you
-      // just worked in belongs at the top of it.
-      //
-      // The API keeps the registration order because it is also what a cold
-      // browser lands on: a fresh profile must not be dragged into somebody
-      // else's running turn just because that turn is the most recent one.
-      // Every entry carries `last_used_at`, so a client can sort it itself.
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        list.push_back(registry->entries()[i].to_json());
-      }
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["index_path"] = registry->index_path();
-    j["tea_home"] = config->tea_home;
-    j["workspaces"] = list;
-    send_json(res, j);
+  svr.Get("/api/workspaces", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_workspace_workspaces_2(req, res);
   });
 
   svr.Post("/api/workspaces", [this](const httplib::Request& req, httplib::Response& res) {
@@ -92,8 +71,8 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
   // global log) and every indexed workspace's `.tea_agent_run`. Irreversible, so
   // GET only previews the list and POST requires an explicit confirmation in the
   // body - a stray POST with no payload must not be able to do this.
-  svr.Get("/api/destroy", [this](const httplib::Request&, httplib::Response& res) {
-    send_json(res, destroy_targets());
+  svr.Get("/api/destroy", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_workspace_destroy_2(req, res);
   });
 
   svr.Post("/api/destroy", [this](const httplib::Request& req, httplib::Response& res) {
@@ -805,6 +784,36 @@ void ApiServer::Impl::handle_workspace_root_11(const httplib::Request& req, http
   ws.load_system_prompt(&custom_prompt);
   j["has_system_prompt"] = custom_prompt;
   send_json(res, j);
+}
+
+
+void ApiServer::Impl::handle_workspace_workspaces_2(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json list = nlohmann::json::array();
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    registry->refresh_flags();
+    // The order is the **registration** order (the order the user built the
+    // list in) - on purpose. The "most recently used" order is the
+    // dropdown's business: it is a list to pick from, and the project you
+    // just worked in belongs at the top of it.
+    //
+    // The API keeps the registration order because it is also what a cold
+    // browser lands on: a fresh profile must not be dragged into somebody
+    // else's running turn just because that turn is the most recent one.
+    // Every entry carries `last_used_at`, so a client can sort it itself.
+    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
+      list.push_back(registry->entries()[i].to_json());
+    }
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["index_path"] = registry->index_path();
+  j["tea_home"] = config->tea_home;
+  j["workspaces"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_workspace_destroy_2(const httplib::Request& req, httplib::Response& res) {
+  send_json(res, destroy_targets());
 }
 
 }  // namespace tea

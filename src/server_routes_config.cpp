@@ -9,17 +9,8 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // ---- first-run configuration -------------------------------------------
   // A missing provider.yaml is not fatal any more: the server comes up in setup
   // mode, the UI uploads the file, and the config is reloaded in place.
-  svr.Get("/api/config/status", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["loaded"] = config->loaded;
-    j["path"] = config->path;
-    j["tea_home"] = config->tea_home;
-    if (!config->loaded) {
-      j["needs_setup"] = config->file_missing;
-      j["error"] = config->error;
-    }
-    j["providers"] = config->provider_order;
-    send_json(res, j);
+  svr.Get("/api/config/status", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_status(req, res);
   });
 
   svr.Post("/api/config", [this](const httplib::Request& req, httplib::Response& res) {
@@ -36,51 +27,8 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // A broken file never takes a working configuration down with it: the file
   // is validated into a scratch config first, and only a file that parses
   // is applied.
-  svr.Post("/api/config/reload", [this](const httplib::Request&, httplib::Response& res) {
-    // Same rule as the upload: reloading in place would pull the provider out
-    // from under a running turn.
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (auto it = turns.begin(); it != turns.end(); ++it) {
-        if (it->second && !it->second->finished()) {
-          send_error(res, 409, "turn_running",
-                     "a chat turn is still running; stop it before reloading the config");
-          return;
-        }
-      }
-    }
-    if (!path_exists(config->path)) {
-      send_error(res, 404, "config_missing", "there is no provider.yaml at " + config->path);
-      return;
-    }
-    AppConfig probe;
-    if (!probe.load(config->path, config->tea_home)) {
-      send_error(res, 400, "invalid_config", probe.error);
-      return;
-    }
-    if (probe.providers.empty()) {
-      send_error(res, 400, "invalid_config",
-                 "the file parsed, but declares no usable provider (needs a `providers:` "
-                 "mapping with at least one api_url)");
-      return;
-    }
-    if (!config->load(config->path, config->tea_home)) {
-      send_error(res, 500, "reload_failed", config->error);
-      return;
-    }
-    // The file holds an API key and a hand-written one usually has the
-    // process umask (world-readable). Same tightening as the upload path.
-    restrict_file_permissions(config->path);
-    // The `mcp:` section may have changed with the file.
-    if (mcp) mcp->configure(config->mcp);
-    LOG_INFO("config: reloaded from disk (", config->providers.size(), " provider(s), active=",
-             config->active_provider, "/", config->active_model, ")");
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = config->path;
-    j["providers"] = config->provider_order;
-    j["active"] = { {"provider", config->active_provider}, {"model", config->active_model} };
-    send_json(res, j);
+  svr.Post("/api/config/reload", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_reload(req, res);
   });
 
   // ---- the primitives -----------------------------------------------------
@@ -112,177 +60,11 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // the config.
   svr.Post("/api/config/quickstart", [this](const httplib::Request& req,
                                             httplib::Response& res) {
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string provider = to_lower(trim(json_string(body, "provider", "deepseek")));
-    if (provider != "deepseek" && provider != "minimax" && provider != "mimo") {
-      send_error(res, 400, "unsupported_provider",
-                 "quick setup supports: deepseek, minimax, mimo (got '" + provider + "')");
-      return;
-    }
-    std::string api_key = trim(json_string(body, "api_key"));
-    if (api_key.empty()) api_key = trim(json_string(body, "key"));
-    if (api_key.empty()) {
-      send_error(res, 400, "missing_key", "api_key is required");
-      return;
-    }
-    if (api_key.size() > 4096) {
-      send_error(res, 400, "bad_key", "api_key is implausibly long");
-      return;
-    }
-    for (std::size_t i = 0; i < api_key.size(); ++i) {
-      const unsigned char c = static_cast<unsigned char>(api_key[i]);
-      if (c < 0x20 || c == 0x7f) {
-        send_error(res, 400, "bad_key",
-                   "api_key contains a control character (was it pasted with a newline?)");
-        return;
-      }
-    }
-    std::string api_url = trim(json_string(body, "api_url"));
-    std::string yaml_text;
-    if (provider == "minimax") {
-      // api.minimax.cn is the endpoint the project documents; the global
-      // api.minimax.io works the same way and can be passed as api_url.
-      if (api_url.empty()) api_url = "https://api.minimax.cn/v1";
-      yaml_text = minimax_config_yaml(api_key, api_url);
-    } else if (provider == "mimo") {
-      // MiMo runs two gateways and the key says which one it is: the
-      // pay-as-you-go API (sk-...) and the Token Plan subscription
-      // (tp-... / ttp-...). They cannot be mixed - a Token Plan key on the
-      // pay-as-you-go gateway answers 401, and the other way round too. The
-      // key shape is the only hint we get, so it picks the endpoint; an
-      // explicit api_url always wins.
-      const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
-      if (api_url.empty()) {
-        api_url = token_plan ? "https://token-plan-cn.xiaomimimo.com/v1"
-                             : "https://api.xiaomimimo.com/v1";
-      }
-      const std::string console_url =
-          token_plan ? "https://platform.xiaomimimo.com/#/console/plan-manage"
-                     : "https://platform.xiaomimimo.com/#/console/usage";
-      yaml_text = mimo_config_yaml(api_key, api_url, console_url);
-    } else {
-      if (api_url.empty()) api_url = "https://api.deepseek.com";
-      yaml_text = deepseek_config_yaml(api_key, api_url);
-    }
-    if (!apply_config_yaml(yaml_text, "generated by the first-run quick setup", res)) return;
-
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["path"] = config->path;
-    j["provider"] = config->active_provider;
-    j["model"] = config->active_model;
-    j["models"] = config->active_provider_info() ? config->active_provider_info()->models
-                                                : std::vector<std::string>();
-    // The same default workspace as the upload path: a key is enough to get
-    // from "nothing works" to "a workspace to talk in".
-    const nlohmann::json ws = ensure_default_workspace();
-    if (!ws.empty()) j["workspace"] = ws;
-    send_json(res, j);
+                                              handle_config_quickstart(req, res);
   });
 
-  svr.Get("/api/providers", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["config_path"] = config->path;
-    if (!config->extra_path.empty() && path_exists(config->extra_path)) {
-      j["extra_config_path"] = config->extra_path;
-    }
-    nlohmann::json active = nlohmann::json::object();
-    active["provider"] = config->active_provider;
-    active["model"] = config->active_model;
-    // The UI divides prompt_tokens by the window to show "上下文 12%", so the
-    // window has to be reachable without the client guessing it.
-    const ModelInfo* active_info = config->active_model_info();
-    active["max_context_tokens"] = active_info ? active_info->max_context_tokens : 0;
-    j["active"] = active;
-
-    nlohmann::json list = nlohmann::json::array();
-    for (std::size_t i = 0; i < config->provider_order.size(); ++i) {
-      const ProviderInfo* p = config->provider(config->provider_order[i]);
-      if (!p) continue;
-      nlohmann::json pj = nlohmann::json::object();
-      pj["name"] = p->name;
-      pj["api_url"] = p->api_url;
-      pj["default_model"] = p->default_model;
-      pj["models"] = p->models;
-      // `models` stays a plain array of names (existing clients read it that
-      // way); per-model capabilities live in a parallel map keyed by model name.
-      nlohmann::json model_info = nlohmann::json::object();
-      for (std::size_t m = 0; m < p->models.size(); ++m) {
-        const ModelInfo* info = p->find_model(p->models[m]);
-        if (info) {
-          model_info[p->models[m]] = model_info_to_json(*info);
-        } else {
-          // A model the provider lists but the config does not describe:
-          // the defaults, so the settings page has something to show.
-          ModelInfo empty;
-          empty.name = p->models[m];
-          model_info[p->models[m]] = model_info_to_json(empty);
-        }
-      }
-      pj["model_info"] = model_info;
-      pj["has_key"] = p->has_key();  // never expose the key itself
-      pj["supports_search"] = p->supports_search;
-      pj["supports_fetch"] = p->supports_fetch;
-      // A provider with a quota endpoint: the UI shows a badge for it, so it
-      // needs to know *before* asking.
-      pj["supports_usage"] = p->supports_usage;
-      if (!p->usage_type.empty()) pj["usage_type"] = p->usage_type;
-      // The page a human opens when the key alone cannot answer the question.
-      if (!p->usage_console_url.empty()) pj["usage_console_url"] = p->usage_console_url;
-      if (!p->description.empty()) pj["description"] = p->description;
-      list.push_back(pj);
-    }
-    j["providers"] = list;
-
-    // The independent search provider (the `search:` section of provider.yaml).
-    // It is what makes the web tools available on a chat provider that has no
-    // web access of its own, so the UI needs to know about it.
-    nlohmann::json search_provider = nlohmann::json::object();
-    search_provider["configured"] = config->search.configured;
-    search_provider["provider"] = config->search.provider;
-    search_provider["supports_search"] = config->search.supports_search;
-    search_provider["supports_fetch"] = config->search.supports_fetch;
-    search_provider["always"] = config->search.always;
-    if (!config->search.error.empty()) search_provider["error"] = config->search.error;
-    j["search_provider"] = search_provider;
-
-    // The reasoning levels the settings page offers. The client draws its
-    // dropdown from this list, so the values live in one place.
-    nlohmann::json efforts = nlohmann::json::array();
-    for (int i = 0; i < kReasoningEffortCount; ++i) {
-      efforts.push_back(kReasoningEfforts[i]);
-    }
-    j["reasoning_efforts"] = efforts;
-
-    nlohmann::json settings = nlohmann::json::object();
-    settings["max_tool_output"] = config->settings.max_tool_output;
-    settings["command_timeout_ms"] = config->settings.command_timeout_ms;
-    // The guard against a model going in circles (0 = off).
-    settings["max_identical_outputs"] = config->settings.max_identical_outputs;
-    settings["allow_outside_workspace"] = config->settings.allow_outside_workspace;
-    // The budget of one turn (the settings page shows it, and the queue reads
-    // it to know what a task may spend).
-    {
-      TurnBudget machine_budget;
-      machine_budget.max_iterations = config->settings.max_iterations;
-      machine_budget.max_wall_ms = config->settings.max_wall_ms;
-      machine_budget.max_tool_calls = config->settings.max_tool_calls;
-      machine_budget.max_total_tokens = config->settings.max_total_tokens;
-      settings["budget"] = turn_budget_json(machine_budget);
-    }
-    j["settings"] = settings;
-    // The speech-to-text service (the `asr:` section of provider.yaml). The
-    // UI needs to know before the user presses the mic button: without a
-    // service there is nothing to transcribe with.
-    nlohmann::json asr_info = nlohmann::json::object();
-    asr_info["configured"] = config->asr.configured && !config->asr.url.empty();
-    asr_info["model"] = config->asr.model;
-    if (!config->asr.error.empty()) asr_info["error"] = config->asr.error;
-    j["asr"] = asr_info;
-
-    j["warnings"] = config->warnings;
-    send_json(res, j);
+  svr.Get("/api/providers", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_providers(req, res);
   });
 
   // How much of a provider's subscription is left. The endpoint is provider
@@ -337,32 +119,8 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
             handle_config_root_4(req, res);
   });
 
-  svr.Get("/api/tools", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json list = nlohmann::json::array();
-    const std::vector<ToolDef>& defs = tools->defs();
-    for (std::size_t i = 0; i < defs.size(); ++i) {
-      nlohmann::json t = nlohmann::json::object();
-      t["name"] = defs[i].name;
-      t["description"] = defs[i].description;
-      t["parameters"] = defs[i].parameters;
-      list.push_back(t);
-    }
-    // The tools of the MCP servers are part of the agent's tool set, so they
-    // belong here too: the settings page shows what the model can call.
-    if (mcp) {
-      const std::vector<McpTool> mcp_tools = mcp->tools();
-      for (std::size_t i = 0; i < mcp_tools.size(); ++i) {
-        nlohmann::json t = nlohmann::json::object();
-        t["name"] = mcp_tools[i].full_name;
-        t["description"] = mcp_tool_description(mcp_tools[i]);
-        t["parameters"] = mcp_tools[i].schema;
-        t["mcp_server"] = mcp_tools[i].server;
-        list.push_back(t);
-      }
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["tools"] = list;
-    send_json(res, j);
+  svr.Get("/api/tools", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_tools(req, res);
   });
 
   // ---- MCP ----------------------------------------------------------------
@@ -374,81 +132,17 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   //   GET  /api/mcp/servers           - the state of every server and its tools
   //   POST /api/mcp/refresh           - stop and start every server again
   //   POST /api/mcp/servers/{n}/call  - call one tool of one server
-  svr.Get("/api/mcp/servers", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    // Where the configuration lives: the `mcp.yaml` next to provider.yaml.
-    // The UI shows it, because a server that is not there is usually a file
-    // that was never written (or was written in the wrong place).
-    j["path"] = config->mcp_path;
-    j["file_exists"] = config->mcp.file_exists;
-    if (!mcp) {
-      j["configured"] = false;
-      j["enabled"] = false;
-      j["servers"] = nlohmann::json::array();
-      send_json(res, j);
-      return;
-    }
-    nlohmann::json state = mcp->status_json();
-    j["configured"] = state.value("configured", false);
-    j["enabled"] = state.value("enabled", false);
-    j["servers"] = state.value("servers", nlohmann::json::array());
-    if (!config->mcp.error.empty()) j["error"] = config->mcp.error;
-    send_json(res, j);
+  svr.Get("/api/mcp/servers", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_servers(req, res);
   });
 
-  svr.Post("/api/mcp/refresh", [this](const httplib::Request&, httplib::Response& res) {
-    if (!mcp) {
-      send_error(res, 400, "mcp_not_configured",
-                 "this build has no MCP registry; write an mcp.yaml next to provider.yaml");
-      return;
-    }
-    // The file is the truth: read it again before restarting the servers,
-    // so "edit mcp.yaml and press refresh" is enough.
-    std::string mcp_error;
-    if (!config->reload_mcp(config->mcp_path, &mcp_error)) {
-      // A broken file does not take the running servers down.
-      send_error(res, 400, "invalid_mcp_config", mcp_error);
-      return;
-    }
-    mcp->configure(config->mcp);
-    nlohmann::json j = mcp->refresh();
-    j["ok"] = true;
-    j["path"] = config->mcp_path;
-    send_json(res, j);
+  svr.Post("/api/mcp/refresh", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_refresh(req, res);
   });
 
   svr.Post(R"(/api/mcp/servers/([^/]+)/call)", [this](const httplib::Request& req,
                                                       httplib::Response& res) {
-    if (!mcp) {
-      send_error(res, 400, "mcp_not_configured", "no MCP registry in this build");
-      return;
-    }
-    nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    const std::string tool = trim(json_string(body, "tool"));
-    if (tool.empty()) {
-      send_error(res, 400, "bad_request",
-                 "the request needs a 'tool:' (the full name, e.g. mcp__uiautomation__TakeScreenshot)");
-      return;
-    }
-    nlohmann::json arguments = nlohmann::json::object();
-    if (body.contains("arguments") && body["arguments"].is_object()) {
-      arguments = body["arguments"];
-    }
-    McpCallResult result;
-    std::string err;
-    if (!mcp->call(tool, arguments, &result, &err)) {
-      send_error(res, 502, "mcp_call_failed", err);
-      return;
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = true;
-    j["tool"] = tool;
-    j["is_error"] = result.is_error;
-    j["text"] = result.text;
-    j["images"] = static_cast<int>(result.images.size());
-    j["result"] = result.raw;
-    send_json(res, j);
+                                                        handle_config_root_5(req, res);
   });
 
   // ---- speech to text ----------------------------------------------------
@@ -464,13 +158,8 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // The body of the POST is the raw WAV file (Content-Type: audio/wav). The
   // browser encodes 16 kHz mono PCM itself, which is exactly what SenseVoice
   // wants, so nothing has to be converted on the way in.
-  svr.Get("/api/asr/status", [this](const httplib::Request&, httplib::Response& res) {
-    nlohmann::json j = nlohmann::json::object();
-    j["configured"] = config->asr.configured && !config->asr.url.empty();
-    j["url"] = config->asr.url;
-    j["model"] = config->asr.model;
-    if (!config->asr.error.empty()) j["error"] = config->asr.error;
-    send_json(res, j);
+  svr.Get("/api/asr/status", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_config_status_2(req, res);
   });
 
   svr.Post("/api/asr/transcribe", [this](const httplib::Request& req, httplib::Response& res) {
@@ -1076,6 +765,354 @@ void ApiServer::Impl::handle_config_transcribe(const httplib::Request& req, http
     j["text"] = r.text;
     j["elapsed_ms"] = r.elapsed_ms;
     send_json(res, j);
+}
+
+
+void ApiServer::Impl::handle_config_status(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["loaded"] = config->loaded;
+  j["path"] = config->path;
+  j["tea_home"] = config->tea_home;
+  if (!config->loaded) {
+    j["needs_setup"] = config->file_missing;
+    j["error"] = config->error;
+  }
+  j["providers"] = config->provider_order;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_reload(const httplib::Request& req, httplib::Response& res) {
+  // Same rule as the upload: reloading in place would pull the provider out
+  // from under a running turn.
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    for (auto it = turns.begin(); it != turns.end(); ++it) {
+      if (it->second && !it->second->finished()) {
+        send_error(res, 409, "turn_running",
+                   "a chat turn is still running; stop it before reloading the config");
+        return;
+      }
+    }
+  }
+  if (!path_exists(config->path)) {
+    send_error(res, 404, "config_missing", "there is no provider.yaml at " + config->path);
+    return;
+  }
+  AppConfig probe;
+  if (!probe.load(config->path, config->tea_home)) {
+    send_error(res, 400, "invalid_config", probe.error);
+    return;
+  }
+  if (probe.providers.empty()) {
+    send_error(res, 400, "invalid_config",
+               "the file parsed, but declares no usable provider (needs a `providers:` "
+               "mapping with at least one api_url)");
+    return;
+  }
+  if (!config->load(config->path, config->tea_home)) {
+    send_error(res, 500, "reload_failed", config->error);
+    return;
+  }
+  // The file holds an API key and a hand-written one usually has the
+  // process umask (world-readable). Same tightening as the upload path.
+  restrict_file_permissions(config->path);
+  // The `mcp:` section may have changed with the file.
+  if (mcp) mcp->configure(config->mcp);
+  LOG_INFO("config: reloaded from disk (", config->providers.size(), " provider(s), active=",
+           config->active_provider, "/", config->active_model, ")");
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["path"] = config->path;
+  j["providers"] = config->provider_order;
+  j["active"] = { {"provider", config->active_provider}, {"model", config->active_model} };
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_quickstart(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json body;
+  if (!parse_json_body(req, &body, res)) return;
+  const std::string provider = to_lower(trim(json_string(body, "provider", "deepseek")));
+  if (provider != "deepseek" && provider != "minimax" && provider != "mimo") {
+    send_error(res, 400, "unsupported_provider",
+               "quick setup supports: deepseek, minimax, mimo (got '" + provider + "')");
+    return;
+  }
+  std::string api_key = trim(json_string(body, "api_key"));
+  if (api_key.empty()) api_key = trim(json_string(body, "key"));
+  if (api_key.empty()) {
+    send_error(res, 400, "missing_key", "api_key is required");
+    return;
+  }
+  if (api_key.size() > 4096) {
+    send_error(res, 400, "bad_key", "api_key is implausibly long");
+    return;
+  }
+  for (std::size_t i = 0; i < api_key.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(api_key[i]);
+    if (c < 0x20 || c == 0x7f) {
+      send_error(res, 400, "bad_key",
+                 "api_key contains a control character (was it pasted with a newline?)");
+      return;
+    }
+  }
+  std::string api_url = trim(json_string(body, "api_url"));
+  std::string yaml_text;
+  if (provider == "minimax") {
+    // api.minimax.cn is the endpoint the project documents; the global
+    // api.minimax.io works the same way and can be passed as api_url.
+    if (api_url.empty()) api_url = "https://api.minimax.cn/v1";
+    yaml_text = minimax_config_yaml(api_key, api_url);
+  } else if (provider == "mimo") {
+    // MiMo runs two gateways and the key says which one it is: the
+    // pay-as-you-go API (sk-...) and the Token Plan subscription
+    // (tp-... / ttp-...). They cannot be mixed - a Token Plan key on the
+    // pay-as-you-go gateway answers 401, and the other way round too. The
+    // key shape is the only hint we get, so it picks the endpoint; an
+    // explicit api_url always wins.
+    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
+    if (api_url.empty()) {
+      api_url = token_plan ? "https://token-plan-cn.xiaomimimo.com/v1"
+                           : "https://api.xiaomimimo.com/v1";
+    }
+    const std::string console_url =
+        token_plan ? "https://platform.xiaomimimo.com/#/console/plan-manage"
+                   : "https://platform.xiaomimimo.com/#/console/usage";
+    yaml_text = mimo_config_yaml(api_key, api_url, console_url);
+  } else {
+    if (api_url.empty()) api_url = "https://api.deepseek.com";
+    yaml_text = deepseek_config_yaml(api_key, api_url);
+  }
+  if (!apply_config_yaml(yaml_text, "generated by the first-run quick setup", res)) return;
+
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["path"] = config->path;
+  j["provider"] = config->active_provider;
+  j["model"] = config->active_model;
+  j["models"] = config->active_provider_info() ? config->active_provider_info()->models
+                                              : std::vector<std::string>();
+  // The same default workspace as the upload path: a key is enough to get
+  // from "nothing works" to "a workspace to talk in".
+  const nlohmann::json ws = ensure_default_workspace();
+  if (!ws.empty()) j["workspace"] = ws;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_providers(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["config_path"] = config->path;
+  if (!config->extra_path.empty() && path_exists(config->extra_path)) {
+    j["extra_config_path"] = config->extra_path;
+  }
+  nlohmann::json active = nlohmann::json::object();
+  active["provider"] = config->active_provider;
+  active["model"] = config->active_model;
+  // The UI divides prompt_tokens by the window to show "上下文 12%", so the
+  // window has to be reachable without the client guessing it.
+  const ModelInfo* active_info = config->active_model_info();
+  active["max_context_tokens"] = active_info ? active_info->max_context_tokens : 0;
+  j["active"] = active;
+
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < config->provider_order.size(); ++i) {
+    const ProviderInfo* p = config->provider(config->provider_order[i]);
+    if (!p) continue;
+    nlohmann::json pj = nlohmann::json::object();
+    pj["name"] = p->name;
+    pj["api_url"] = p->api_url;
+    pj["default_model"] = p->default_model;
+    pj["models"] = p->models;
+    // `models` stays a plain array of names (existing clients read it that
+    // way); per-model capabilities live in a parallel map keyed by model name.
+    nlohmann::json model_info = nlohmann::json::object();
+    for (std::size_t m = 0; m < p->models.size(); ++m) {
+      const ModelInfo* info = p->find_model(p->models[m]);
+      if (info) {
+        model_info[p->models[m]] = model_info_to_json(*info);
+      } else {
+        // A model the provider lists but the config does not describe:
+        // the defaults, so the settings page has something to show.
+        ModelInfo empty;
+        empty.name = p->models[m];
+        model_info[p->models[m]] = model_info_to_json(empty);
+      }
+    }
+    pj["model_info"] = model_info;
+    pj["has_key"] = p->has_key();  // never expose the key itself
+    pj["supports_search"] = p->supports_search;
+    pj["supports_fetch"] = p->supports_fetch;
+    // A provider with a quota endpoint: the UI shows a badge for it, so it
+    // needs to know *before* asking.
+    pj["supports_usage"] = p->supports_usage;
+    if (!p->usage_type.empty()) pj["usage_type"] = p->usage_type;
+    // The page a human opens when the key alone cannot answer the question.
+    if (!p->usage_console_url.empty()) pj["usage_console_url"] = p->usage_console_url;
+    if (!p->description.empty()) pj["description"] = p->description;
+    list.push_back(pj);
+  }
+  j["providers"] = list;
+
+  // The independent search provider (the `search:` section of provider.yaml).
+  // It is what makes the web tools available on a chat provider that has no
+  // web access of its own, so the UI needs to know about it.
+  nlohmann::json search_provider = nlohmann::json::object();
+  search_provider["configured"] = config->search.configured;
+  search_provider["provider"] = config->search.provider;
+  search_provider["supports_search"] = config->search.supports_search;
+  search_provider["supports_fetch"] = config->search.supports_fetch;
+  search_provider["always"] = config->search.always;
+  if (!config->search.error.empty()) search_provider["error"] = config->search.error;
+  j["search_provider"] = search_provider;
+
+  // The reasoning levels the settings page offers. The client draws its
+  // dropdown from this list, so the values live in one place.
+  nlohmann::json efforts = nlohmann::json::array();
+  for (int i = 0; i < kReasoningEffortCount; ++i) {
+    efforts.push_back(kReasoningEfforts[i]);
+  }
+  j["reasoning_efforts"] = efforts;
+
+  nlohmann::json settings = nlohmann::json::object();
+  settings["max_tool_output"] = config->settings.max_tool_output;
+  settings["command_timeout_ms"] = config->settings.command_timeout_ms;
+  // The guard against a model going in circles (0 = off).
+  settings["max_identical_outputs"] = config->settings.max_identical_outputs;
+  settings["allow_outside_workspace"] = config->settings.allow_outside_workspace;
+  // The budget of one turn (the settings page shows it, and the queue reads
+  // it to know what a task may spend).
+  {
+    TurnBudget machine_budget;
+    machine_budget.max_iterations = config->settings.max_iterations;
+    machine_budget.max_wall_ms = config->settings.max_wall_ms;
+    machine_budget.max_tool_calls = config->settings.max_tool_calls;
+    machine_budget.max_total_tokens = config->settings.max_total_tokens;
+    settings["budget"] = turn_budget_json(machine_budget);
+  }
+  j["settings"] = settings;
+  // The speech-to-text service (the `asr:` section of provider.yaml). The
+  // UI needs to know before the user presses the mic button: without a
+  // service there is nothing to transcribe with.
+  nlohmann::json asr_info = nlohmann::json::object();
+  asr_info["configured"] = config->asr.configured && !config->asr.url.empty();
+  asr_info["model"] = config->asr.model;
+  if (!config->asr.error.empty()) asr_info["error"] = config->asr.error;
+  j["asr"] = asr_info;
+
+  j["warnings"] = config->warnings;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_tools(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json list = nlohmann::json::array();
+  const std::vector<ToolDef>& defs = tools->defs();
+  for (std::size_t i = 0; i < defs.size(); ++i) {
+    nlohmann::json t = nlohmann::json::object();
+    t["name"] = defs[i].name;
+    t["description"] = defs[i].description;
+    t["parameters"] = defs[i].parameters;
+    list.push_back(t);
+  }
+  // The tools of the MCP servers are part of the agent's tool set, so they
+  // belong here too: the settings page shows what the model can call.
+  if (mcp) {
+    const std::vector<McpTool> mcp_tools = mcp->tools();
+    for (std::size_t i = 0; i < mcp_tools.size(); ++i) {
+      nlohmann::json t = nlohmann::json::object();
+      t["name"] = mcp_tools[i].full_name;
+      t["description"] = mcp_tool_description(mcp_tools[i]);
+      t["parameters"] = mcp_tools[i].schema;
+      t["mcp_server"] = mcp_tools[i].server;
+      list.push_back(t);
+    }
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["tools"] = list;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_servers(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  // Where the configuration lives: the `mcp.yaml` next to provider.yaml.
+  // The UI shows it, because a server that is not there is usually a file
+  // that was never written (or was written in the wrong place).
+  j["path"] = config->mcp_path;
+  j["file_exists"] = config->mcp.file_exists;
+  if (!mcp) {
+    j["configured"] = false;
+    j["enabled"] = false;
+    j["servers"] = nlohmann::json::array();
+    send_json(res, j);
+    return;
+  }
+  nlohmann::json state = mcp->status_json();
+  j["configured"] = state.value("configured", false);
+  j["enabled"] = state.value("enabled", false);
+  j["servers"] = state.value("servers", nlohmann::json::array());
+  if (!config->mcp.error.empty()) j["error"] = config->mcp.error;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_refresh(const httplib::Request& req, httplib::Response& res) {
+  if (!mcp) {
+    send_error(res, 400, "mcp_not_configured",
+               "this build has no MCP registry; write an mcp.yaml next to provider.yaml");
+    return;
+  }
+  // The file is the truth: read it again before restarting the servers,
+  // so "edit mcp.yaml and press refresh" is enough.
+  std::string mcp_error;
+  if (!config->reload_mcp(config->mcp_path, &mcp_error)) {
+    // A broken file does not take the running servers down.
+    send_error(res, 400, "invalid_mcp_config", mcp_error);
+    return;
+  }
+  mcp->configure(config->mcp);
+  nlohmann::json j = mcp->refresh();
+  j["ok"] = true;
+  j["path"] = config->mcp_path;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_root_5(const httplib::Request& req, httplib::Response& res) {
+  if (!mcp) {
+    send_error(res, 400, "mcp_not_configured", "no MCP registry in this build");
+    return;
+  }
+  nlohmann::json body;
+  if (!parse_json_body(req, &body, res)) return;
+  const std::string tool = trim(json_string(body, "tool"));
+  if (tool.empty()) {
+    send_error(res, 400, "bad_request",
+               "the request needs a 'tool:' (the full name, e.g. mcp__uiautomation__TakeScreenshot)");
+    return;
+  }
+  nlohmann::json arguments = nlohmann::json::object();
+  if (body.contains("arguments") && body["arguments"].is_object()) {
+    arguments = body["arguments"];
+  }
+  McpCallResult result;
+  std::string err;
+  if (!mcp->call(tool, arguments, &result, &err)) {
+    send_error(res, 502, "mcp_call_failed", err);
+    return;
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["tool"] = tool;
+  j["is_error"] = result.is_error;
+  j["text"] = result.text;
+  j["images"] = static_cast<int>(result.images.size());
+  j["result"] = result.raw;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_config_status_2(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  j["configured"] = config->asr.configured && !config->asr.url.empty();
+  j["url"] = config->asr.url;
+  j["model"] = config->asr.model;
+  if (!config->asr.error.empty()) j["error"] = config->asr.error;
+  send_json(res, j);
 }
 
 }  // namespace tea
