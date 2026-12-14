@@ -981,11 +981,14 @@ button{font-family:inherit}
 .artifact .a-dl:focus-visible,.artifact .a-view:focus-visible{
   outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 
-/* ---------- 选择控件（AI 在最终回答里给出选项时的那排按钮） ---------- */
+/* ---------- 选择控件（AI 在最终回答里给出选项时的那排按钮） ----------
+   单选是 radio、多选是 checkbox：形状跟着语义走，一眼看出能不能多选。
+   点一下只是「选中」（内容写进输入框），按回车/点发送才发出这一轮。 */
 .msg-choices{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 2px}
 .msg-choices .choices-label{font-size:12px;color:var(--dsw-alias-label-caption);flex:none}
 .msg-choices .choices-row{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 .msg-choices .choice-btn{
+  display:inline-flex;align-items:center;gap:8px;
   max-width:100%;text-align:left;cursor:pointer;font-size:13px;line-height:20px;
   padding:5px 12px;border-radius:var(--dsw-radius-md);
   border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);
@@ -996,6 +999,25 @@ button{font-family:inherit}
 }
 .msg-choices .choice-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .msg-choices .choice-btn:disabled{opacity:.55;cursor:default}
+.msg-choices .choice-mark{
+  flex:none;width:12px;height:12px;border-radius:50%;position:relative;
+  border:1.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);
+}
+.msg-choices.multi .choice-mark{border-radius:3px}
+.msg-choices .choice-btn.checked .choice-mark{border-color:var(--dsw-alias-brand-primary)}
+/* 多选选中：方块填亮色，勾画深色 —— 深底深勾是看不见的。 */
+.msg-choices.multi .choice-btn.checked .choice-mark{background:var(--dsw-alias-brand-primary)}
+/* radio 选中：圈里一个实心点。 */
+.msg-choices:not(.multi) .choice-btn.checked .choice-mark::after{
+  content:'';position:absolute;left:50%;top:50%;width:5px;height:5px;
+  margin:-2.5px 0 0 -2.5px;border-radius:50%;background:var(--dsw-alias-brand-primary);
+}
+/* checkbox 选中：填色 + 一个勾。 */
+.msg-choices.multi .choice-btn.checked .choice-mark::after{
+  content:'';position:absolute;left:2px;top:3.5px;width:5px;height:8px;
+  border:solid var(--dsw-alias-bg-layer-1);border-width:0 1.6px 1.6px 0;
+  transform:rotate(45deg);
+}
 
 
 .note-add{display:flex;gap:10px;align-items:flex-start;margin-bottom:16px}

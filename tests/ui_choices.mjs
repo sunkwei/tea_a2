@@ -5,10 +5,17 @@
 // The contract pinned here:
 //   * the final answer of a turn that ends with a choice list gets a row of
 //     buttons - one per option, in the same order, with the same wording;
-//   * clicking a button sends that option as the user's message (the same
-//     thing as typing it and pressing Enter);
-//   * the click does NOT eat what the user had typed into the composer (a
+//   * a single choice is a radio, a "可以多选" answer is a checkbox - the
+//     shape says whether more than one can be picked;
+//   * picking an option does NOT send anything: it only puts the picked
+//     text into the composer. The request goes out when the user presses
+//     Enter (or clicks 发送) - the control takes the value, the user
+//     submits it;
+//   * the pick does NOT eat what the user had typed into the composer (a
 //     half-written draft must survive picking an option);
+//   * a radio picks exactly one: picking another one moves the check and
+//     replaces the text in the composer;
+//   * there is no "确定" button any more - the composer is the submit.
 //   * the buttons are gone once the question has been answered (the answer
 //     is a user message now, so there is nothing left to choose);
 //   * a plain list in the answer ("这次改了三个文件：- a - b - c") does NOT
@@ -72,6 +79,10 @@ const ANSWERS = [
   '好，按方案 A 走：先加缓存。',
   '这次改动有三个文件：\n- src/a.cpp\n- src/b.cpp\n- src/c.cpp',
   '1. 甲：走缓存\n2. 乙：走队列\n你选哪个？',
+  '下面几项可以多选，请选择：\n1. 加缓存\n2. 加队列\n3. 加监控',
+  '好，都加上。',
+  '最多选一个，请选择：\n1. 甲\n2. 乙',
+  '好，就甲。',
 ];
 
 let agent, chrome, ws, mockServer;
@@ -157,8 +168,12 @@ providers:
     return {
       label: box.querySelector('.choices-label') ? box.querySelector('.choices-label').textContent : '',
       buttons: Array.prototype.map.call(row.querySelectorAll('.choice-btn'), function (b) {
+        var mark = b.querySelector('.choice-mark');
         return { text: b.textContent, title: b.title, aria: b.getAttribute('aria-label'),
-                 disabled: b.disabled };
+                 disabled: b.disabled, role: b.getAttribute('role'),
+                 checked: b.classList.contains('checked'),
+                 ariaChecked: b.getAttribute('aria-checked'),
+                 markRadius: mark ? getComputedStyle(mark).borderRadius : '' };
       }),
       insideAssistant: !!(box.closest && box.closest('.msg.assistant'))
     };
@@ -199,24 +214,79 @@ providers:
   check('each button says what it will reply',
     c && c.buttons[0].title && c.buttons[0].title.indexOf('方案 A：先加缓存') >= 0,
     JSON.stringify(c && c.buttons[0] && c.buttons[0].title));
+  check('a single choice is a radio, not a checkbox',
+    c && c.buttons.map((b) => b.role).join(',') === 'radio,radio',
+    JSON.stringify(c && c.buttons.map((b) => b.role)));
+  // 圆的两种写法都算圆：border-radius:50%（百分比）或 >=6px 的圆角。
+  check('the radio mark is round',
+    c && (c.buttons[0].markRadius === '50%' ||
+          (/px/.test(c.buttons[0].markRadius) && parseFloat(c.buttons[0].markRadius) >= 6)),
+    JSON.stringify(c && c.buttons[0] && c.buttons[0].markRadius));
+  check('there is no confirm button - the composer is the submit',
+    c && c.buttons.length === 2 &&
+    (await evalJs(`!!document.querySelector('.msg-choices .choice-confirm')`)) === false,
+    JSON.stringify(c && c.buttons.length));
 
-  // ---- clicking a button replies with that option -------------------------
-  // A draft is in the composer: picking an option must not eat it.
-  await evalJs(`(function(){
-    var ta = document.getElementById('input');
-    ta.value = '我还想补充一句';
-    ta.dispatchEvent(new Event('input'));
-    return true;
-  })()`);
+  // ---- picking an option only fills the composer --------------------------
+  // The pick must not send: the request goes out on Enter (or 发送).
   const requestsBefore = chatRequests.length;
   await evalJs(`(function(){
     document.querySelectorAll('.msg-choices .choice-btn')[0].click();
     return true;
   })()`);
+  await sleep(500);
+  check('picking an option does not send anything yet',
+    chatRequests.length === requestsBefore,
+    'requests=' + chatRequests.length + ' before=' + requestsBefore);
+  const composerAfterPick = await evalJs(`document.getElementById('input').value`);
+  check('the picked option lands in the composer',
+    composerAfterPick === '方案 A：先加缓存', JSON.stringify(composerAfterPick));
+  c = await choices();
+  check('the picked radio is checked and the other one is not',
+    c && c.buttons[0].checked === true && c.buttons[1].checked === false,
+    JSON.stringify(c && c.buttons.map((b) => b.checked)));
+  check('the radio reports the check to assistive tech',
+    c && c.buttons[0].ariaChecked === 'true' && c.buttons[1].ariaChecked === 'false',
+    JSON.stringify(c && c.buttons.map((b) => b.ariaChecked)));
+
+  // A radio picks exactly one: picking the other one moves the check and
+  // replaces the text in the composer.
+  await evalJs(`(function(){
+    document.querySelectorAll('.msg-choices .choice-btn')[1].click();
+    return true;
+  })()`);
+  const composerAfterSwitch = await evalJs(`document.getElementById('input').value`);
+  check('picking another radio replaces the text in the composer',
+    composerAfterSwitch === '方案 B：先改队列', JSON.stringify(composerAfterSwitch));
+  c = await choices();
+  check('only one radio is checked at a time',
+    c && c.buttons[0].checked === false && c.buttons[1].checked === true,
+    JSON.stringify(c && c.buttons.map((b) => b.checked)));
+
+  // Back to the first option, plus a draft: the draft must survive.
+  await evalJs(`(function(){
+    document.querySelectorAll('.msg-choices .choice-btn')[0].click();
+    var ta = document.getElementById('input');
+    ta.value = ta.value + ' 我还想补充一句';
+    ta.dispatchEvent(new Event('input'));
+    return true;
+  })()`);
+  const composerWithDraft = await evalJs(`document.getElementById('input').value`);
+  check('the draft in the composer survived the pick',
+    composerWithDraft.indexOf('我还想补充一句') >= 0 &&
+    composerWithDraft.indexOf('方案 A：先加缓存') >= 0,
+    JSON.stringify(composerWithDraft));
+
+  // ---- now the user submits: Enter sends what is in the composer ---------
+  await evalJs(`(function(){
+    var ta = document.getElementById('input');
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    return true;
+  })()`);
   // The mock answers at once, so "the turn is running" is not observable from
   // the send button - the model request itself is the evidence.
   const asked = await waitFor(() => chatRequests.length > requestsBefore, 8000, 100);
-  check('the click starts a new model request', asked,
+  check('Enter starts a new model request', asked,
     'requests=' + chatRequests.length + ' before=' + requestsBefore);
   const sent = chatRequests[chatRequests.length - 1];
   // The workspace agent.md is injected as a trailing system message, so the
@@ -227,17 +297,18 @@ providers:
       if (sent.messages[i] && sent.messages[i].role === 'user') { sentUser = sent.messages[i]; break; }
     }
   }
-  check('the option text was sent as the user message',
-    sentUser && sentUser.content === '方案 A：先加缓存',
+  check('the picked option was sent as the user message',
+    sentUser && sentUser.content.indexOf('方案 A：先加缓存') >= 0 &&
+    sentUser.content.indexOf('我还想补充一句') >= 0,
     JSON.stringify(sentUser));
-  check('the draft in the composer survived the click',
-    (await evalJs(`document.getElementById('input').value`)) === '我还想补充一句',
+  check('the composer is empty after sending',
+    (await evalJs(`document.getElementById('input').value`)) === '',
     JSON.stringify(await evalJs(`document.getElementById('input').value`)));
 
   check('the turn finishes', (await waitTurnDone()) === true);
   await sleep(600);   // the transcript is reloaded from the server afterwards
   const users = await userTexts();
-  check('the transcript shows the clicked option as a user message',
+  check('the transcript shows the picked option as a user message',
     Array.isArray(users) && users.some((t) => t.indexOf('方案 A：先加缓存') >= 0),
     JSON.stringify(users));
   check('the buttons are gone once the question is answered',
@@ -262,6 +333,123 @@ providers:
     c.buttons[0].text === '1. 甲：走缓存' &&
     c.buttons[1].text === '2. 乙：走队列',
     JSON.stringify(c && c.buttons.map((b) => b.text)));
+
+  // ---- turn 5: "可以多选" -> checkboxes ----------------------------------
+  await sendComposer('哪些要一起做');
+  check('the fifth turn ran', (await waitTurnDone()) === true);
+  const multiAppeared = await waitFor(async () => (await choiceCount()) >= 3);
+  check('a "可以多选" answer becomes buttons too', multiAppeared,
+    'count=' + (await choiceCount()));
+  const multi = await evalJs(`(function(){
+    var box = document.querySelector('.msg-choices');
+    if (!box) return null;
+    var row = box.querySelector('.choices-row');
+    var btns = row.querySelectorAll('.choice-btn');
+    var first = btns[0];
+    return {
+      multi: box.classList.contains('multi'),
+      label: box.querySelector('.choices-label').textContent,
+      count: btns.length,
+      roles: Array.prototype.map.call(btns, function (b) { return b.getAttribute('role'); }),
+      round: (first && first.querySelector('.choice-mark'))
+        ? getComputedStyle(first.querySelector('.choice-mark')).borderRadius : '',
+      hasConfirm: !!box.querySelector('.choice-confirm')
+    };
+  })()`);
+  check('the control says it is a multi-select', multi && multi.multi === true &&
+    multi.label.indexOf('多选') >= 0, JSON.stringify(multi && multi.label));
+  check('the options are checkboxes, not plain buttons',
+    multi && multi.roles.join(',') === 'checkbox,checkbox,checkbox',
+    JSON.stringify(multi && multi.roles));
+  check('the checkbox mark is square, the radio mark is round',
+    multi && /px/.test(multi.round) && parseFloat(multi.round) < 4,
+    JSON.stringify(multi && multi.round));
+  check('there is no confirm button - the composer is the submit',
+    multi && multi.hasConfirm === false, JSON.stringify(multi));
+
+  // Checking two boxes must not send anything yet.
+  const requestsBeforeMulti = chatRequests.length;
+  await evalJs(`(function(){
+    var bs = document.querySelectorAll('.msg-choices .choice-btn');
+    bs[0].click(); bs[1].click();
+    return true;
+  })()`);
+  await sleep(500);
+  check('checking options does not send anything yet',
+    chatRequests.length === requestsBeforeMulti,
+    'requests=' + chatRequests.length);
+  const checkedState = await evalJs(`(function(){
+    var bs = document.querySelectorAll('.msg-choices .choice-btn');
+    return { checked: Array.prototype.filter.call(bs, function (b) {
+              return b.classList.contains('checked'); }).length,
+             composer: document.getElementById('input').value };
+  })()`);
+  check('two options are checked',
+    checkedState.checked === 2, JSON.stringify(checkedState));
+  check('the checked options are in the composer',
+    checkedState.composer === '加缓存、加队列', JSON.stringify(checkedState.composer));
+
+  // The user submits with the send button this time.
+  await evalJs(`document.getElementById('send').click(); true`);
+  const multiAsked = await waitFor(() => chatRequests.length > requestsBeforeMulti, 8000, 100);
+  check('the send button starts a new model request', multiAsked,
+    'requests=' + chatRequests.length);
+  const sentMulti = chatRequests[chatRequests.length - 1];
+  let sentUserMulti = null;
+  if (sentMulti && sentMulti.messages) {
+    for (let i = sentMulti.messages.length - 1; i >= 0; i--) {
+      if (sentMulti.messages[i] && sentMulti.messages[i].role === 'user') {
+        sentUserMulti = sentMulti.messages[i]; break;
+      }
+    }
+  }
+  check('the checked options are sent together',
+    sentUserMulti && sentUserMulti.content === '加缓存、加队列',
+    JSON.stringify(sentUserMulti));
+  check('the turn finishes', (await waitTurnDone()) === true);
+  await sleep(600);
+  check('the buttons are gone once the multi-choice is answered',
+    (await choiceCount()) === 0, 'count=' + (await choiceCount()));
+
+  // ---- turn 6: "最多选一个" is still a single choice --------------------
+  await sendComposer('最多能选几个');
+  check('the sixth turn ran', (await waitTurnDone()) === true);
+  const oneAppeared = await waitFor(async () => (await choiceCount()) >= 2);
+  check('a "最多选一个" answer becomes buttons', oneAppeared,
+    'count=' + (await choiceCount()));
+  const one = await evalJs(`(function(){
+    var box = document.querySelector('.msg-choices');
+    if (!box) return null;
+    var row = box.querySelector('.choices-row');
+    return {
+      multi: box.classList.contains('multi'),
+      roles: Array.prototype.map.call(row.querySelectorAll('.choice-btn'), function (b) {
+        return b.getAttribute('role'); }),
+      hasConfirm: !!box.querySelector('.choice-confirm')
+    };
+  })()`);
+  check('"最多选一个" stays a single choice (radio, no confirm button)',
+    one && one.multi === false && one.hasConfirm === false &&
+    one.roles.join(',') === 'radio,radio',
+    JSON.stringify(one));
+
+  // And the radio path works the same way: pick, then submit.
+  const requestsBeforeOne = chatRequests.length;
+  await evalJs(`(function(){
+    document.querySelectorAll('.msg-choices .choice-btn')[0].click();
+    return true;
+  })()`);
+  await sleep(400);
+  check('picking a radio does not send anything yet',
+    chatRequests.length === requestsBeforeOne,
+    'requests=' + chatRequests.length);
+  check('the picked option is in the composer',
+    (await evalJs(`document.getElementById('input').value`)) === '甲',
+    JSON.stringify(await evalJs(`document.getElementById('input').value`)));
+  await evalJs(`document.getElementById('send').click(); true`);
+  const oneAsked = await waitFor(() => chatRequests.length > requestsBeforeOne, 8000, 100);
+  check('the send button starts a new model request', oneAsked,
+    'requests=' + chatRequests.length);
 } catch (e) {
   console.error('harness error:', e.message);
   results.push({ name: 'harness', ok: false });

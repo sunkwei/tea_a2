@@ -22,6 +22,9 @@
 
   var state = {
     view: 'chat', health: null, providers: null, tools: null, indexPath: '',
+    /// 选项控件（radio/checkbox）选中的内容：
+    /// { key: 这批选项的标识, multi: bool, texts: [选中的项], staged: 写进输入框的那段 }
+    choice: null,
     // 没有 provider.yaml：服务端起来了，但还没有模型。对话/文件/记忆/日志因此
     // 不可用，**终端**和**设置**照常（终端不经过模型；设置里正好能配置它）。
     setupMode: false,
@@ -189,6 +192,8 @@
     return n;
   }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  /// 当前那个选项控件的「重画勾选状态」函数：输入框被改动时要跟着变。
+  var choicePaint = null;
   function btn(cls, text, fn) { var b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; }
   var ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ESC_MAP[c]; }); }
@@ -1587,6 +1592,8 @@
   var CHOICE_TAIL_MAX = 40;
   var CHOICE_ITEM_RE = /^(\s{0,3})((?:[-*+]|\d{1,2}[.)、]|[A-H][.)]|[（(]\d{1,2}[）)]|[①-⑩]))\s+(.+?)\s*$/;
   var CHOICE_CUE_RE = /(请选择|请选|选一下|选一个|选哪个|挑一下|挑一个|挑哪个|回复|回哪个|要哪个|想要哪个|哪个方案|哪一种|哪一项|which\s+one|choose|pick\s+one|select\s+one|option\s+[a-z0-9])/i;
+  // 「可以多选」和「选一个」是两件事：单选点一下就回那句；多选要勾几项再一起回。
+  var CHOICE_MULTI_RE = /(可多选|可以多选|能多选|多选|可选多个|选择多个|挑多个|最多选|最多能选|多个都行|all that apply|select multiple|multiple)/i;
 
   /// 这句话是不是在问「选哪个」：以冒号/问号收尾，且带「选择/挑/回复/哪个」这类口气。
   function isChoiceCue(line, maxLen) {
@@ -1671,34 +1678,112 @@
         label: marker + it.text.replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim()
       });
     }
-    return out;
+    // 单选还是多选？看问句那口气：出现「可多选/最多选两项…」就是多选。
+    // 只看列表上方那两行 + 问句 + 选项本身，远处正文里的「多选」不算。
+    var ctx = lines.slice(Math.max(0, cand.start - 2), cand.start).join('\n') + '\n' + cue + '\n';
+    for (var z = 0; z < cand.items.length; z++) ctx += cand.items[z].text + '\n';
+    // 「最多选**一个**」「只能选一个」说的还是单选：先把这类说法摘掉，
+    // 别让「最多选」这三个字把它判成多选（否则给 radio 弹出一排 checkbox）。
+    var ctx1 = ctx.replace(/最多(?:能)?选\s*[一1]\s*(?:个|项|条)?/g, '')
+                   .replace(/只(?:能|可以)?选\s*[一1]\s*(?:个|项|条)?/g, '');
+    // 明说「单选」时，以它为准。
+    var single = /单选|one\s+choice|only\s+one/i.test(ctx);
+    var multi = !single && CHOICE_MULTI_RE.test(ctx1);
+    return { options: out, multi: multi };
   }
 
-  /// 一排可点的选项按钮。点一下 = 替用户回了那一条。
-  function choiceControl(options) {
+  /// 一排可点的选项按钮。
+  ///   单选（默认）：radio —— 点一下是**选中**（不是发送）：选中的内容写进
+  ///     输入框，用户按回车/点「发送」才发出这一轮。
+  ///   多选（问句里说「可多选」）：checkbox —— 勾几项都行，同样只写进输入框。
+  /// 表单控件只管取值；「提交」是用户自己的动作。
+  function choiceControl(options, multi) {
     var box = el('div', 'msg-choices');
-    box.appendChild(el('span', 'choices-label', '选一个：'));
+    if (multi) box.classList.add('multi');
+    box.appendChild(el('span', 'choices-label',
+                        multi ? '可多选（选完按回车）：' : '选一个（选完按回车）：'));
     var row = el('div', 'choices-row');
+    // 这批选项的标识：换了问题（选项文字不同）就重来，别把上一题的勾带过来。
+    var key = options.map(function (o) { return o.text; }).join('\u0001');
+    var sel = state.choice;
+    var picked = (sel && sel.key === key && sel.multi === multi) ? sel.texts.slice() : [];
+    var items = [];
     options.forEach(function (opt) {
-      var b = btn('choice-btn', opt.label, function () {
-        if (box.dataset.used) return;
-        box.dataset.used = '1';            // 一下只发一条
-        Array.prototype.forEach.call(row.children, function (c) { c.disabled = true; });
-        pickChoice(opt.text);
-      });
-      b.title = '点一下就回这句：' + opt.text;
+      var b = el('button', 'choice-btn');
+      b.type = 'button';
+      b.appendChild(el('span', 'choice-mark'));
+      b.appendChild(document.createTextNode(opt.label));
+      b.setAttribute('role', multi ? 'checkbox' : 'radio');
+      var on = picked.indexOf(opt.text) >= 0;
+      if (on) b.classList.add('checked');
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.title = (multi ? '勾上这项：' : '选这项：') + opt.text;
       b.setAttribute('aria-label', '选择：' + opt.label);
+      b.onclick = function () {
+        if (multi) {
+          var at = picked.indexOf(opt.text);
+          if (at >= 0) picked.splice(at, 1); else picked.push(opt.text);
+        } else {
+          picked = [opt.text];      // radio：只有一个，另一个自动取消
+        }
+        stageChoice(key, picked, multi);
+        paint();
+      };
+      items.push({ btn: b, text: opt.text });
       row.appendChild(b);
     });
     box.appendChild(row);
+    /// 勾选状态变了：radio 取消另一个、checkbox 增减对勾。
+    function paint() {
+      items.forEach(function (it) {
+        var on = picked.indexOf(it.text) >= 0;
+        it.btn.classList.toggle('checked', on);
+        it.btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    }
+    /// 忘掉这个选择（输入框里那段被改了，或者已经发出去了）：对勾一起去掉。
+    function forget() {
+      picked = [];
+      paint();
+    }
+    choicePaint = forget;           // 输入框被改动时要把对勾去掉
     return box;
   }
 
-  /// 点一个选项 = 替用户回了那句话（跟手打一遍再回车一样；这轮还在跑就排队）。
-  function pickChoice(text) {
-    if (!text) return;
-    if (state.streaming) { queueMessage(null, text); return; }
-    sendMessage(text);
+  /// 把选中的内容写进输入框 —— **不发送**。用户按回车/点「发送」才发出去。
+  /// 换了一个选项时，上一次写进去的那段被换成新的（不是追加两段）；
+  /// 用户自己写的那部分原样留着。
+  function stageChoice(key, texts, multi) {
+    var ta = $('input');
+    var sel = state.choice;
+    if (!sel || sel.key !== key || sel.multi !== multi) {
+      sel = state.choice = { key: key, multi: multi, texts: [], staged: null };
+    }
+    var cur = ta.value;
+    if (sel.staged) {
+      // 上一段还在原位就把它摘掉（位置对不上 —— 用户动过它 —— 就别乱动，
+      // 剩下的当成用户自己写的）。
+      if (cur.substr(sel.staged.start, sel.staged.text.length) === sel.staged.text) {
+        cur = cur.slice(0, sel.staged.start) + cur.slice(sel.staged.start + sel.staged.text.length);
+      } else {
+        sel.staged = null;
+      }
+    }
+    sel.texts = texts;
+    var joined = multi ? texts.join('、') : (texts[0] || '');
+    var rest = cur.replace(/^\s+/, '').replace(/\s+$/, '');
+    var next = joined ? (joined + (rest ? ' ' + rest : '')) : rest;
+    ta.value = next;
+    sel.staged = joined ? { text: joined, start: 0 } : null;
+    autoGrow();
+    ta.focus();
+    try { ta.setSelectionRange(next.length, next.length); } catch (e) { /* 老浏览器没有 */ }
+  }
+
+  /// 选中的内容已经发出去了（或用户改了输入框把它删了）：忘掉这个选择。
+  function clearChoice() {
+    state.choice = null;
+    if (choicePaint) choicePaint();
   }
 
   function userNode(m) {
@@ -2679,8 +2764,8 @@
           if (strip) box.appendChild(strip);
           // AI 在这条最终回答里给了选项 → 同一批选项摆成按钮（点一下就回）。
           if (i === lastAssistant && !state.live && choicePending) {
-            var opts = parseChoiceOptions(assistantText(m));
-            if (opts) an.appendChild(choiceControl(opts));
+            var parsed = parseChoiceOptions(assistantText(m));
+            if (parsed) an.appendChild(choiceControl(parsed.options, parsed.multi));
           }
         }
       }
@@ -3848,7 +3933,7 @@
       method: 'POST',
       body: { session_id: state.session.id, message: text, insert: mode }
     }).then(function (res) {
-      if (fromBox) { ta.value = ''; autoGrow(); }
+      if (fromBox) { ta.value = ''; autoGrow(); clearChoice(); }
       var q = (res && res.queued) || {};
       // 这轮可能在响应回来之前就已经采纳了它（SSE 走另一条连接），别再补一条。
       if (!q.id || !state.queueDone[q.id]) {
@@ -4068,7 +4153,7 @@
       return;
     }
     if (!state.workspace) { toast('请先选择工作区'); return; }
-    if (fromBox) { ta.value = ''; autoGrow(); }
+    if (fromBox) { ta.value = ''; autoGrow(); clearChoice(); }
     // 子 agent 池属于**上一轮**：新一轮开始就把旧的那一摞收掉（连带它的
     // 抽屉），不然上一轮被打断时留下的「0/4」会一直挂在那儿，看着像卡住。
     if (state.subagents.length || state.subagentOpen >= 0) {
@@ -9063,7 +9148,18 @@
       subagentFitSoon();       // 窗口宽变了，回卷的份数也要跟着变
       if (state.view === 'shell') shellResize();
     });
-    $('input').addEventListener('input', autoGrow);
+    $('input').addEventListener('input', function () {
+      autoGrow();
+      // 用户把输入框里我们写进去的那段删了：选择作废，对勾去掉。
+      var sel = state.choice;
+      if (sel && sel.staged) {
+        var v = $('input').value;
+        if (v.substr(sel.staged.start, sel.staged.text.length) !== sel.staged.text) {
+          state.choice = null;
+          if (choicePaint) choicePaint();
+        }
+      }
+    });
     // 粘贴图片：只拦下含图片的剪贴板内容，普通文本照常粘贴。
     $('input').addEventListener('paste', function (e) {
       var files = filesFromDataTransfer(e.clipboardData).filter(function (f) {
