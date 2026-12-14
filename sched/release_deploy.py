@@ -51,6 +51,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import http.client
 from urllib.error import HTTPError, URLError
 from urllib.request import (HTTPRedirectHandler, Request, build_opener,
                             urlopen)
@@ -339,6 +340,13 @@ def download(url, dest, token=None, timeout=120):
         raise SystemExit("下载 %s 失败：HTTP %s %s" % (url, exc.code, exc.reason))
     except URLError as exc:
         raise SystemExit("下载 %s 失败：%s" % (url, exc.reason))
+    except (http.client.HTTPException, OSError) as exc:
+        # 连接在传输途中被掐断（RemoteDisconnected / ConnectionResetError /
+        # socket.timeout）：**urllib 不总把它包成 URLError**，可能直接冒出来。
+        # 不接住它，download_asset 的兜底路线（API 附件端点）就轮不到 ——
+        # 整个更新直接挂，而不是换一条路再试。实测：有些网络到
+        # github.com 的网页主机会被 reset，而 api.github.com 通。
+        raise SystemExit("下载 %s 失败：%s" % (url, exc))
     os.replace(tmp, dest)
     return dest, done
 

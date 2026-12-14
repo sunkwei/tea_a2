@@ -113,6 +113,86 @@ def test_falls_back_to_api_endpoint():
           calls[1].startswith("https://api.github.com/"), calls)
 
 
+def test_connection_reset_falls_back_to_api_endpoint():
+    """A connection that dies mid-flight must still reach the second route.
+
+    urllib does not always wrap a dropped connection in URLError: a
+    RemoteDisconnected / ConnectionResetError can surface as-is.  If
+    download() lets that escape, the whole update dies instead of trying
+    the API asset endpoint -- and some networks reset exactly the
+    browser download URL (measured on the minimax box: github.com
+    times out, api.github.com answers 206).
+    """
+    calls = []
+
+    def fake_download(url, dest, token=None, timeout=120):
+        calls.append(url)
+        if "api.github.com" not in url:
+            raise SystemExit("下载 %s 失败：Connection reset by peer" % url)
+        with open(dest, "wb") as fp:
+            fp.write(b"PK")
+        return dest, 2
+
+    old = RD.download
+    RD.download = fake_download
+    try:
+        tmp = tempfile.mkdtemp(prefix="a2_asset_")
+        try:
+            asset = {"browser_download_url": "https://github.com/x/y.zip",
+                     "url": "https://api.github.com/repos/x/y/assets/1"}
+            RD.download_asset(asset, os.path.join(tmp, "a.zip"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        RD.download = old
+    check("a reset connection falls back to the API asset endpoint",
+          len(calls) == 2 and
+          calls[0].startswith("https://github.com/") and
+          calls[1].startswith("https://api.github.com/"), calls)
+
+
+def test_connection_error_becomes_a_refusal():
+    """A dropped connection inside download() must read as a dead route.
+
+    download_asset only falls back on SystemExit; a raw
+    http.client.RemoteDisconnected would escape and kill the update.
+    """
+    import http.client
+
+    class Dead(BaseHTTPRequestHandler):
+        def do_GET(self):
+            # Hang up without answering: the client sees the connection die.
+            self.close_connection = True
+            self.wfile.close()
+
+        def log_message(self, *a):
+            pass
+
+    srv = _serve(Dead)
+    detail = ""
+    try:
+        tmp = tempfile.mkdtemp(prefix="a2_dead_")
+        try:
+            try:
+                RD.download("http://127.0.0.1:%d/x.zip" % srv.server_port,
+                            os.path.join(tmp, "out"), timeout=10)
+                ok = False
+                detail = "no exception raised"
+            except SystemExit:
+                ok = True
+            except http.client.HTTPException as exc:
+                ok = False
+                detail = "escaped as %r" % (exc,)
+            except OSError as exc:
+                ok = False
+                detail = "escaped as %r" % (exc,)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        srv.shutdown()
+    check("a dropped connection becomes a refusal", ok, detail)
+
+
 def test_no_route_refuses():
     """No usable address => say so instead of guessing."""
     try:
@@ -239,6 +319,8 @@ def test_same_host_redirect_keeps_token():
 def main():
     test_browser_route_first()
     test_falls_back_to_api_endpoint()
+    test_connection_reset_falls_back_to_api_endpoint()
+    test_connection_error_becomes_a_refusal()
     test_no_route_refuses()
     test_all_routes_fail_refuses()
     test_redirect_to_other_host_drops_token()
