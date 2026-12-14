@@ -1570,6 +1570,137 @@
     return box;
   }
 
+  /* ---------- 选择控件：AI 在最终回答里提出选项时，给一排可点的按钮 ----------
+     模型问「选哪个」时（"两个方案，请挑一个：1. … 2. …"），纯文本要用户
+     自己抄一遍。这里把**同一批选项**再摆成按钮：点一下就等于替用户回了那
+     一句，这一轮接着往下走。
+
+     认法很窄是有意的：认错了比没有更糟（正文里的清单被当成选项，用户一点
+     就是替他做了个决定）。要同时满足：
+       ① 选项是消息**末尾**的一段连续列表（2~8 条、每条一行、不长、顶格）；
+       ② 紧挨着列表的那句在问「选哪个」——以冒号/问号收尾，且带
+          请选择/挑一个/回复/要哪个/which/choose 这类口气。
+     认不出就不给按钮（用户照旧手打）。 */
+  var CHOICE_MAX_ITEMS = 8;
+  var CHOICE_MAX_ITEM_LEN = 120;
+  var CHOICE_CUE_MAX = 80;
+  var CHOICE_TAIL_MAX = 40;
+  var CHOICE_ITEM_RE = /^(\s{0,3})((?:[-*+]|\d{1,2}[.)、]|[A-H][.)]|[（(]\d{1,2}[）)]|[①-⑩]))\s+(.+?)\s*$/;
+  var CHOICE_CUE_RE = /(请选择|请选|选一下|选一个|选哪个|挑一下|挑一个|挑哪个|回复|回哪个|要哪个|想要哪个|哪个方案|哪一种|哪一项|which\s+one|choose|pick\s+one|select\s+one|option\s+[a-z0-9])/i;
+
+  /// 这句话是不是在问「选哪个」：以冒号/问号收尾，且带「选择/挑/回复/哪个」这类口气。
+  function isChoiceCue(line, maxLen) {
+    if (!line) return false;
+    var t = line.trim();
+    if (!t || t.length > (maxLen || CHOICE_CUE_MAX)) return false;
+    if (!/[：:？?]\s*$/.test(t)) return false;
+    return CHOICE_CUE_RE.test(t);
+  }
+
+  /// 一条助手消息的正文（落盘的消息只有 content；流式冻结下来的带 blocks）。
+  function assistantText(m) {
+    if (!m) return '';
+    if (m.content) return m.content;
+    if (m.blocks && m.blocks.length) {
+      var parts = [];
+      m.blocks.forEach(function (b) { if (b && b.type === 'md' && b.text) parts.push(b.text); });
+      return parts.join('\n');
+    }
+    return '';
+  }
+
+  /// 从一条回答里认出「模型给的选项」。认不出返回 null。
+  function parseChoiceOptions(text) {
+    if (!text) return null;
+    var lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+    // 围栏代码块里的行不算（那是代码，不是选项）。
+    var inFence = false, fenced = [];
+    lines.forEach(function (ln) {
+      if (/^\s*(```|~~~)/.test(ln)) { inFence = !inFence; fenced.push(true); return; }
+      fenced.push(inFence);
+    });
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (lines.length < 2) return null;
+
+    /// 从 endIdx 往上收一段连续的列表行。缩进不一致说明有子项，那不是一组选项。
+    function scanList(endIdx) {
+      var items = [], indent = null;
+      for (var i = endIdx; i >= 0; i--) {
+        if (fenced[i]) break;
+        var m = lines[i].match(CHOICE_ITEM_RE);
+        if (!m) break;
+        if (indent === null) indent = m[1];
+        else if (m[1] !== indent) break;
+        items.unshift({ marker: m[2], text: m[3] });
+      }
+      return { items: items, start: endIdx - items.length + 1 };
+    }
+    /// 列表上面最近的一句（空行不算）——问句通常在那儿。
+    function leadAbove(startIdx) {
+      for (var b = startIdx - 1; b >= 0; b--) {
+        if (lines[b].trim()) return lines[b].trim();
+      }
+      return '';
+    }
+
+    var end = lines.length - 1;
+    var cand = scanList(end);
+    var cue = leadAbove(cand.start);
+    // 另一种排法：列表在前、问句在后（"1. … 2. …\n你选哪个？"）。
+    if (cand.items.length < 2 && end >= 1) {
+      var alt = scanList(end - 1);
+      var tail = lines[end].trim();
+      if (alt.items.length >= 2 && isChoiceCue(tail, CHOICE_TAIL_MAX)) {
+        cand = alt;
+        cue = tail;
+      }
+    }
+    if (cand.items.length < 2 || cand.items.length > CHOICE_MAX_ITEMS) return null;
+    for (var k = 0; k < cand.items.length; k++) {
+      if (!cand.items[k].text || cand.items[k].text.length > CHOICE_MAX_ITEM_LEN) return null;
+    }
+    if (!isChoiceCue(cue)) return null;
+    var out = [];
+    for (var q = 0; q < cand.items.length; q++) {
+      var it = cand.items[q];
+      // 列表符号不进按钮（"- 用 Redis" 显示成 "用 Redis"），但编号/字母留着：
+      // 模型常说「回复 A 或 B」，字母是它自己给的对应关系。
+      var marker = (it.marker === '-' || it.marker === '*' || it.marker === '+') ? '' : it.marker + ' ';
+      out.push({
+        text: it.text,
+        label: marker + it.text.replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim()
+      });
+    }
+    return out;
+  }
+
+  /// 一排可点的选项按钮。点一下 = 替用户回了那一条。
+  function choiceControl(options) {
+    var box = el('div', 'msg-choices');
+    box.appendChild(el('span', 'choices-label', '选一个：'));
+    var row = el('div', 'choices-row');
+    options.forEach(function (opt) {
+      var b = btn('choice-btn', opt.label, function () {
+        if (box.dataset.used) return;
+        box.dataset.used = '1';            // 一下只发一条
+        Array.prototype.forEach.call(row.children, function (c) { c.disabled = true; });
+        pickChoice(opt.text);
+      });
+      b.title = '点一下就回这句：' + opt.text;
+      b.setAttribute('aria-label', '选择：' + opt.label);
+      row.appendChild(b);
+    });
+    box.appendChild(row);
+    return box;
+  }
+
+  /// 点一个选项 = 替用户回了那句话（跟手打一遍再回车一样；这轮还在跑就排队）。
+  function pickChoice(text) {
+    if (!text) return;
+    if (state.streaming) { queueMessage(null, text); return; }
+    sendMessage(text);
+  }
+
   function userNode(m) {
     var node = el('div', 'msg user');
     if (m.content) node.appendChild(el('div', null, m.content));
@@ -2498,6 +2629,14 @@
     for (var k = state.messages.length - 1; k >= 0; k--) {
       if (state.messages[k] && state.messages[k].role === 'assistant') { lastAssistant = k; break; }
     }
+    // 这一轮的最后一条回答还没被回答（它后面没有用户消息）→ 才给选择控件。
+    var choicePending = false;
+    if (lastAssistant >= 0) {
+      choicePending = true;
+      for (var cp = lastAssistant + 1; cp < state.messages.length; cp++) {
+        if (state.messages[cp] && state.messages[cp].role === 'user') { choicePending = false; break; }
+      }
+    }
     // 子任务自己的会话：内核给它建了真会话，并把派它出来的父会话记在
     // subagent_parent 里。没有这条，用户进得去却回不来——会话列表是一份
     // 平铺的列表，看不出谁是谁的子任务。
@@ -2538,6 +2677,11 @@
           var strip = artifactStrip(artifactsForTurn(currentTurnNumber()),
                                    { truncated: state.artifactsTruncated });
           if (strip) box.appendChild(strip);
+          // AI 在这条最终回答里给了选项 → 同一批选项摆成按钮（点一下就回）。
+          if (i === lastAssistant && !state.live && choicePending) {
+            var opts = parseChoiceOptions(assistantText(m));
+            if (opts) an.appendChild(choiceControl(opts));
+          }
         }
       }
     });
@@ -3686,11 +3830,14 @@
 
   /// Enter while a turn is running. Returns true when the key press was handled,
   /// so the caller never falls through to starting a second turn.
-  function queueMessage(forceMode) {
+  /// 排队一条消息。body 给了就排它（选择控件点一下走这条路），输入框里
+  /// 已经写了一半的字不动。
+  function queueMessage(forceMode, body) {
     var ta = $('input');
-    var text = ta.value.replace(/\s+$/, '');
+    var fromBox = (body == null);
+    var text = fromBox ? ta.value.replace(/\s+$/, '') : String(body);
     if (!state.streaming || !text) return false;
-    if (state.attachments.length) {
+    if (fromBox && state.attachments.length) {
       toast('排队消息暂不支持图片：等本轮结束后再发送');
       return true;
     }
@@ -3701,7 +3848,7 @@
       method: 'POST',
       body: { session_id: state.session.id, message: text, insert: mode }
     }).then(function (res) {
-      ta.value = ''; autoGrow();
+      if (fromBox) { ta.value = ''; autoGrow(); }
       var q = (res && res.queued) || {};
       // 这轮可能在响应回来之前就已经采纳了它（SSE 走另一条连接），别再补一条。
       if (!q.id || !state.queueDone[q.id]) {
@@ -3904,11 +4051,14 @@
     }, function () {});
   }
 
-  function sendMessage() {
+  /// 发一条消息。body 给了就发它（选择控件点一下走这条路），这时输入框里
+  /// 已经写了一半的字和待发图片都不动——点一个选项不该把用户写的东西吃掉。
+  function sendMessage(body) {
     if (state.streaming) return;
     var ta = $('input');
-    var text = ta.value.replace(/\s+$/, '');
-    var images = state.attachments.slice();
+    var fromBox = (body == null);
+    var text = fromBox ? ta.value.replace(/\s+$/, '') : String(body);
+    var images = fromBox ? state.attachments.slice() : [];
     if (!text && !images.length) return;
     if (state.setupMode) {
       // 服务端会回 409 config_missing，但那样用户只看到一句英文错误。
@@ -3918,7 +4068,7 @@
       return;
     }
     if (!state.workspace) { toast('请先选择工作区'); return; }
-    ta.value = ''; autoGrow();
+    if (fromBox) { ta.value = ''; autoGrow(); }
     // 子 agent 池属于**上一轮**：新一轮开始就把旧的那一摞收掉（连带它的
     // 抽屉），不然上一轮被打断时留下的「0/4」会一直挂在那儿，看着像卡住。
     if (state.subagents.length || state.subagentOpen >= 0) {
@@ -3964,9 +4114,13 @@
           return state.session;
         }, function (e) {
           forkFailed = true;
-          ta.value = text; autoGrow();
-          state.attachments = images;
-          renderAttachments();
+          if (fromBox) {
+            ta.value = text; autoGrow();
+            state.attachments = images;
+            renderAttachments();
+          } else if (!ta.value) {
+            ta.value = text; autoGrow();   // 选择控件那一句没发出去：放回输入框
+          }
           toast('分叉失败：' + e.message);
           throw e;
         });
@@ -3983,9 +4137,11 @@
         });
     }
 
-    // 缩略图条立刻清空；乐观消息自己带 data URL，回读会话时换成服务端路径。
-    state.attachments = [];
-    renderAttachments();
+    if (fromBox) {
+      // 缩略图条立刻清空；乐观消息自己带 data URL，回读会话时换成服务端路径。
+      state.attachments = [];
+      renderAttachments();
+    }
 
     ready.then(function (s) {
       state.messages.push({
