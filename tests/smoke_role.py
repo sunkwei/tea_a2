@@ -485,6 +485,24 @@ providers:
         check("the copy of a built-in is the pristine template",
               "改过的" not in fresh and "需求分析" in fresh, fresh[:120])
 
+        # ---- a name that needs quoting can still be copied -------------------
+        # The copy's name is the source's name plus "（副本）".  A name that
+        # contains ": " is not a plain YAML scalar - written as it is, the
+        # copy's file does not load at all and the copy is refused.  The
+        # name has to be written as a quoted scalar.
+        status, body = call(agent_port, "PUT", base + "/roles/tricky",
+                            {"content": 'name: "阶段: 评审"\ndescription: 名字里有冒号\n'})
+        check("a role whose name needs quoting is written", status == 200, (status, body))
+        status, body = call(agent_port, "POST", base + "/roles/tricky/copy",
+                            {"as": "tricky-copy"})
+        check("the copy of such a role loads", status == 200, (status, body))
+        check("the copy keeps the name",
+              body.get("role", {}).get("name") == "阶段: 评审（副本）",
+              body.get("role", {}).get("name"))
+        tricky_text = body.get("content") or ""
+        check("the copy writes the name as a quoted scalar",
+              'name: "阶段: 评审（副本）"' in tricky_text, tricky_text[:120])
+
         # ---- an empty workspace has no roles -------------------------------
         status, info = call(agent_port, "GET", base + "/roles")
         check("the roles API answers", status == 200, status)

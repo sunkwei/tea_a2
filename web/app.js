@@ -6928,20 +6928,118 @@
         toast('角色 ' + id + ' 已保存');
       }, function (e) { toast('保存失败：' + e.message); });
   }
+  // 一个单行值写成 YAML 标量：能原样写就原样写，有歧义就加双引号。
+  // "阶段: 评审" 原样写会被 YAML 读成映射（不是字符串），角色文件就加载不了。
+  // 口径与 src/role.cpp 的 yaml_plain_safe 一致，两边写出来的形状一样。
+  function roleYamlScalar(value) {
+    var s = String(value == null ? '' : value);
+    if (!s) return '""';
+    var first = s.charAt(0);
+    if ('-?:,[]{}#&*!|>\'"%@`.'.indexOf(first) >= 0) return roleYamlQuoted(s);
+    if (first >= '0' && first <= '9') return roleYamlQuoted(s);
+    if (first === '+') return roleYamlQuoted(s);
+    if (s !== s.replace(/^[ \t]+|[ \t]+$/g, '')) return roleYamlQuoted(s);
+    if (/[\u0000-\u001f\u007f]/.test(s)) return roleYamlQuoted(s);
+    if (s.indexOf(':') >= 0) return roleYamlQuoted(s);
+    if (s.indexOf('#') >= 0) return roleYamlQuoted(s);
+    if (['true', 'false', 'yes', 'no', 'on', 'off', 'null', 'y', 'n', '~']
+        .indexOf(s.toLowerCase()) >= 0) return roleYamlQuoted(s);
+    return s;
+  }
+  function roleYamlQuoted(s) {
+    var out = '"';
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      var ch = s.charAt(i);
+      if (ch === '"') out += '\\"';
+      else if (ch === '\\') out += '\\\\';
+      else if (code === 10) out += '\\n';
+      else if (code === 13) out += '\\r';
+      else if (code === 9) out += '\\t';
+      else if (code < 0x20 || code === 0x7f) {
+        out += '\\u00' + ('0' + code.toString(16)).slice(-2);
+      } else out += ch;
+    }
+    return out + '"';
+  }
+  // 多行值写成块标量："|2" 把缩进钉死（普通 "|" 按第一行猜缩进，第一行缩得
+  // 深一点，后面几行就废了），每行统一加两格 ⇒ 内容里的相对缩进原样保留。
+  function roleYamlBlock(key, text) {
+    var s = String(text == null ? '' : text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var out = key + ': |2\n';
+    var lines = s.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      out += (lines[i] === '' ? '' : '  ' + lines[i]) + '\n';
+    }
+    return out;
+  }
+  // 新建角色：名字、说明和这一阶段的人设一起填，写出来的就是一份能直接加载
+  // 的角色 YAML（.tea_agent_run/roles/<id>.yaml）。
   function newRole() {
     if (!state.workspace) { toast('请先选择工作区'); return; }
-    var name = (prompt('新角色的名字（文件名，会是 .tea_agent_run/roles/<名字>.yaml）') || '').trim();
-    if (!name) return;
-    if (!/^[A-Za-z0-9._-]+$/.test(name)) { toast('名字只能用字母、数字、点、下划线和短横线'); return; }
-    var content = 'name: ' + name + '\ndescription: \nsystem_prompt: |\n  \nchecklist: |\n  \n';
-    api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/roles/' +
-      encodeURIComponent(name), { method: 'PUT', body: { content: content } }).then(function () {
-        state.roles.selected = name;
-        state.roles.touched = false;
-        return loadRoles();
-      }).then(function () {
-        toast('已新建角色 ' + name);
-      }, function (e) { toast('新建失败：' + e.message); });
+    var body = el('div');
+    body.appendChild(el('div', 'desc',
+      '新角色是这个工作区里的一份 YAML（.tea_agent_run/roles/<id>.yaml）。' +
+      'id 是文件名，显示名是列表里看到的名字；system prompt 换掉这一轮的人格。'));
+    var idInput = el('input', 'ta');
+    idInput.type = 'text'; idInput.id = 'role-new-id';
+    idInput.placeholder = 'my-stage'; idInput.autocomplete = 'off'; idInput.spellcheck = false;
+    var nameInput = el('input', 'ta');
+    nameInput.type = 'text'; nameInput.id = 'role-new-name';
+    nameInput.placeholder = '我的阶段';
+    var descInput = el('input', 'ta');
+    descInput.type = 'text'; descInput.id = 'role-new-desc';
+    descInput.placeholder = '一句话说明这个阶段做什么';
+    var promptInput = document.createElement('textarea');
+    promptInput.className = 'ta'; promptInput.id = 'role-new-prompt'; promptInput.rows = 7;
+    promptInput.placeholder = '你是本项目的……先读代码，再改代码。';
+    body.appendChild(fieldInput('id（文件名）', idInput));
+    body.appendChild(fieldInput('显示名', nameInput));
+    body.appendChild(fieldInput('说明（可选）', descInput));
+    body.appendChild(fieldInput('system prompt（可选）', promptInput));
+    var err = el('div', 'form-error');
+    body.appendChild(err);
+    var create = function () {
+      var id = (idInput.value || '').trim();
+      if (!id) { err.textContent = '请写 id（它就是文件名）'; idInput.focus(); return; }
+      if (!/^[A-Za-z0-9._-]+$/.test(id) || id === '.' || id === '..' || id.length > 64) {
+        err.textContent = 'id 只能用字母、数字、点、下划线和短横线（最长 64 个字符）';
+        idInput.focus(); idInput.select();
+        return;
+      }
+      // 已经有的角色不能被悄悄盖掉：同名的文件会被覆盖，同名的内置角色会被顶掉。
+      for (var i = 0; i < state.roles.list.length; i++) {
+        var r = state.roles.list[i];
+        if (r.id !== id) continue;
+        err.textContent = r.builtin
+          ? ('「' + id + '」是内置角色：想改它先「复制」一份自己的。')
+          : ('已经有叫「' + id + '」的角色了：换个 id，或者在列表里选中它改。');
+        idInput.focus(); idInput.select();
+        return;
+      }
+      var nm = (nameInput.value || '').trim() || id;
+      var desc = (descInput.value || '').trim();
+      var prompt = promptInput.value || '';
+      var content = 'name: ' + roleYamlScalar(nm) + '\n';
+      if (desc) content += 'description: ' + roleYamlScalar(desc) + '\n';
+      if (prompt.trim()) content += roleYamlBlock('system_prompt', prompt);
+      api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/roles/' +
+        encodeURIComponent(id), { method: 'PUT', body: { content: content } }).then(function () {
+          closeDialog();
+          state.roles.selected = id;
+          state.roles.touched = false;
+          return loadRoles();
+        }).then(function () {
+          toast('已新建角色 ' + nm);
+        }, function (e) {
+          err.textContent = '新建失败：' + e.message;
+        });
+    };
+    openDialog('新建角色', body, [
+      { label: '取消', onClick: closeDialog },
+      { label: '创建', primary: true, onClick: create }
+    ]);
+    setTimeout(function () { idInput.focus(); }, 0);
   }
   /// Copy the selected role into a new one: the copy is a normal, writable
   /// role on disk. Copying a built-in takes the pristine template.

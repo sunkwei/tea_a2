@@ -77,9 +77,13 @@ providers:
 
   const agentPort = await freePort();
   const cdpPort = await freePort();
-  agent = spawn(BIN, ['--config', path.join(tmp, 'provider.yaml'), '--tea-home', path.join(tmp, 'home'),
+  const spawnArgs = ['--config', path.join(tmp, 'provider.yaml'), '--tea-home', path.join(tmp, 'home'),
     '--port', String(agentPort), '--no-console', '--log-file', path.join(tmp, 'agent.log'),
-    '--workspace', path.join(tmp, 'proj_a'), '--workspace', path.join(tmp, 'proj_b')], { stdio: 'ignore' });
+    '--workspace', path.join(tmp, 'proj_a'), '--workspace', path.join(tmp, 'proj_b')];
+  // TEA_TEST_WEB_DIR serves the UI from disk instead of the embedded copy -
+  // that is how the baseline run (old app.js, new binary) is done.
+  if (process.env.TEA_TEST_WEB_DIR) spawnArgs.push('--web-dir', process.env.TEA_TEST_WEB_DIR);
+  agent = spawn(BIN, spawnArgs, { stdio: 'ignore' });
 
   for (let i = 0; i < 100; i++) {
     try { if ((await getJson(agentPort, '/api/health')).status === 200) break; } catch {}
@@ -199,6 +203,66 @@ providers:
   check('the copy is writable',
     p && p.readOnly === false && p.value.indexOf('name: 需求分析（副本）') >= 0,
     JSON.stringify(p && [p.readOnly, p.value.slice(0, 60)]));
+
+  // ---- the new-role dialog ---------------------------------------------
+  // 「新建」 asks for the id, the display name, the description and the
+  // system prompt in one go: the role file that lands on disk is already a
+  // usable one (no YAML to write by hand afterwards).
+  await evalJs(`document.getElementById('role-new').click(); true`);
+  await sleep(500);
+  const dlg = await evalJs(`(function(){
+    var d = document.getElementById('dialog');
+    return {
+      open: !document.getElementById('overlay').classList.contains('hidden'),
+      title: d.querySelector('h3') ? d.querySelector('h3').textContent : '',
+      fields: Array.prototype.map.call(d.querySelectorAll('.field label'), function (x) {
+        return x.textContent; }),
+      ids: Array.prototype.map.call(d.querySelectorAll('.field input, .field textarea'), function (x) {
+        return x.id; })
+    };
+  })()`);
+  check('the new-role dialog opens', dlg && dlg.open === true, JSON.stringify(dlg && dlg.open));
+  check('the dialog asks for an id, a name and a system prompt',
+    dlg && dlg.fields.join('|').indexOf('id') >= 0 &&
+    dlg.fields.join('|').indexOf('显示名') >= 0 &&
+    dlg.fields.join('|').indexOf('system prompt') >= 0,
+    JSON.stringify(dlg && dlg.fields));
+  check('the dialog has the inputs it names',
+    dlg && dlg.ids.indexOf('role-new-id') >= 0 && dlg.ids.indexOf('role-new-name') >= 0 &&
+    dlg.ids.indexOf('role-new-prompt') >= 0,
+    JSON.stringify(dlg && dlg.ids));
+
+  await evalJs(`(function(){
+    document.getElementById('role-new-id').value = 'my-stage';
+    document.getElementById('role-new-name').value = '阶段: 评审';
+    document.getElementById('role-new-desc').value = '写测试';
+    document.getElementById('role-new-prompt').value =
+      '你是本项目的评审者：先读改动，再挑毛病。\\n  缩进的一行';
+    var bs = document.querySelectorAll('#dialog .actions .btn');
+    if (bs.length) bs[bs.length - 1].click();
+    return true;
+  })()`);
+  await sleep(1500);
+  p = await panel();
+  check('the new role is in the list',
+    p && p.items.join('|').indexOf('阶段: 评审') >= 0, JSON.stringify(p && p.items));
+  const stagePath = path.join(tmp, 'proj_a', '.tea_agent_run', 'roles', 'my-stage.yaml');
+  const stageExists = fs.existsSync(stagePath);
+  check('the new role is a file of the workspace', stageExists, stagePath);
+  const stageText = stageExists ? fs.readFileSync(stagePath, 'utf8') : '';
+  check('the name that needs quoting is written as a quoted scalar',
+    stageText.indexOf('name: "阶段: 评审"') >= 0, stageText.slice(0, 160));
+  check('the system prompt is a block scalar',
+    stageText.indexOf('system_prompt: |2') >= 0, stageText.slice(0, 200));
+  const staged = JSON.parse((await getJson(agentPort, `/api/workspaces/${widA}/roles/my-stage`)).body);
+  const stagedRole = staged.role || {};
+  check('the server reads the new role back',
+    stagedRole.id === 'my-stage' && stagedRole.name === '阶段: 评审',
+    JSON.stringify(stagedRole));
+  check('the system prompt survives the round trip',
+    (stagedRole.system_prompt || '').indexOf('先读改动，再挑毛病。') >= 0 &&
+    (stagedRole.system_prompt || '').indexOf('缩进的一行') >= 0,
+    JSON.stringify(stagedRole.system_prompt));
 
   // Pick the role the test wrote (the built-in 测试 would be ambiguous).
   await evalJs(`(function(){

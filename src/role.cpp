@@ -83,6 +83,102 @@ bool string_list(const YAML::Node& node, std::vector<std::string>* out, std::str
   return true;
 }
 
+/// True when a one-line value can be written as a plain YAML scalar (no
+/// quotes) and still be read back as exactly the same text.  Plain is what
+/// the built-in role files look like; anything ambiguous has to be quoted.
+bool yaml_plain_safe(const std::string& value) {
+  if (value.empty()) return false;
+  if (value.front() == ' ' || value.back() == ' ') return false;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value[i]);
+    if (c < 0x20 || c == 0x7f) return false;               // control characters
+  }
+  // A leading indicator character would not be a plain scalar at all, and a
+  // leading digit would be read as a number.
+  static const std::string kIndicators = "-?:,[]{}#&*!|>'\"%@`.";
+  if (kIndicators.find(value.front()) != std::string::npos) return false;
+  if (value.front() >= '0' && value.front() <= '9') return false;
+  if (value.front() == '+') return false;
+  // A colon or a hash inside the value would be read as a mapping or as a
+  // comment.
+  if (value.find(':') != std::string::npos) return false;
+  if (value.find('#') != std::string::npos) return false;
+  // Words YAML would read as another type (a bool, null) instead of a string.
+  const std::string low = to_lower(value);
+  static const char* const kWords[] = {"true", "false", "yes", "no", "on",
+                                       "off", "null", "y", "n", "~"};
+  for (std::size_t i = 0; i < sizeof(kWords) / sizeof(kWords[0]); ++i) {
+    if (low == kWords[i]) return false;
+  }
+  return true;
+}
+
+/// A one-line value as a YAML scalar: plain when that is unambiguous,
+/// double-quoted (with escapes) when it is not.  A display name with ": " in
+/// it - "阶段: 评审" - is read as a mapping when written plain, so the copy
+/// of such a role would not load at all.
+std::string yaml_scalar_text(const std::string& value) {
+  if (yaml_plain_safe(value)) return value;
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out = "\"";
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value[i]);
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20 || c == 0x7f) {
+          out += "\\u00";
+          out += kHex[(c >> 4) & 0xf];
+          out += kHex[c & 0xf];
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
+  }
+  return out + "\"";
+}
+
+/// True when the line is the top-level "name" key of a role file (the key
+/// may be quoted).  A role file that holds a list of roles has its names
+/// indented, so those are not top-level keys.
+bool top_level_name_key(const std::string& line) {
+  if (line.empty() || line[0] == ' ' || line[0] == '\t') return false;
+  const std::size_t colon = line.find(':');
+  if (colon == std::string::npos) return false;
+  // "name: x" - the colon has to be followed by a space (or be the last
+  // character); "name:x" is a plain scalar, not a key.
+  if (colon + 1 < line.size() && line[colon + 1] != ' ' && line[colon + 1] != '\t') {
+    return false;
+  }
+  std::string key = trim(line.substr(0, colon));
+  if (key.size() >= 2 &&
+      ((key.front() == '"' && key.back() == '"') ||
+       (key.front() == '\'' && key.back() == '\''))) {
+    key = key.substr(1, key.size() - 2);
+  }
+  return key == "name";
+}
+
+/// The end of the lines that belong to the value on the line above: a value
+/// that spans several lines (a block scalar, or a quoted string over several
+/// lines) keeps its continuation in the lines under it.  A key at the left
+/// margin ends the value; the blank lines inside the value belong to it too.
+std::size_t value_body_end(const std::vector<std::string>& lines, std::size_t after) {
+  std::size_t last = after;
+  for (std::size_t k = after; k < lines.size(); ++k) {
+    const std::string& l = lines[k];
+    if (!l.empty() && l[0] != ' ' && l[0] != '\t') break;   // a key: the value ended
+    last = k + 1;                                            // indented or blank: still the value
+  }
+  // The blank lines between the value and the next key are not part of it.
+  while (last > after && lines[last - 1].empty()) --last;
+  return last;
+}
+
 }  // namespace
 
 std::string role_id_from_file(const std::string& file_name) {
@@ -299,7 +395,11 @@ std::string copy_role_text(const std::string& text, const std::string& new_name)
   // tell apart in the list. Only a top-level `name:` is replaced - a role file
   // that holds a list of roles keeps its own names (the copy is then a copy
   // of the whole list).
-  const std::string line = "name: " + new_name;
+  //
+  // The new name is written as a YAML scalar, not pasted in: a name that
+  // contains ": " (say "阶段: 评审") would otherwise be read as a mapping
+  // and the copy would not load.
+  const std::string line = "name: " + yaml_scalar_text(new_name);
   std::vector<std::string> lines;
   {
     std::string cur;
@@ -315,19 +415,44 @@ std::string copy_role_text(const std::string& text, const std::string& new_name)
     if (!cur.empty()) lines.push_back(cur);
   }
   for (std::size_t i = 0; i < lines.size(); ++i) {
-    if (lines[i].compare(0, 5, "name:") != 0) continue;
-    if (!lines[i].empty() && lines[i][5] != ' ' && lines[i][5] != '\t') continue;
-    lines[i] = line;
+    if (!top_level_name_key(lines[i])) continue;
+    // The old value may have spanned several lines (a block scalar, or a
+    // quoted string over several lines): those lines belong to the old name
+    // and go away with it.
+    const std::size_t body_end = value_body_end(lines, i + 1);
     std::string out;
     for (std::size_t k = 0; k < lines.size(); ++k) {
+      if (k == i) {
+        out += line;
+        out += "\n";
+        continue;
+      }
+      if (k > i && k < body_end) continue;      // the old value's continuation
       out += lines[k];
       out += "\n";
     }
     return out;
   }
-  // No top-level name: put one in front.
-  std::string out = line + "\n";
+  // No top-level name: put one in front (after a leading document marker).
+  // A file that holds a list of roles names each entry itself, so it is left
+  // alone - the copy is a copy of the whole list.
   for (std::size_t i = 0; i < lines.size(); ++i) {
+    const std::string t = trim(lines[i]);
+    if (t.empty() || t[0] == '#') continue;
+    if (t == "---" || t == "...") continue;   // a document marker, not content
+    if (t[0] == '-') return text;             // a list: the names are the entries'
+    break;
+  }
+  std::size_t at = 0;
+  if (!lines.empty() && trim(lines[0]) == "---") at = 1;
+  std::string out;
+  for (std::size_t i = 0; i < at; ++i) {
+    out += lines[i];
+    out += "\n";
+  }
+  out += line;
+  out += "\n";
+  for (std::size_t i = at; i < lines.size(); ++i) {
     out += lines[i];
     out += "\n";
   }
