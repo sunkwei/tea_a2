@@ -41,6 +41,11 @@ std::atomic<bool> g_stop(false);
 /// How many stop signals arrived. The second one means "not waiting any
 /// longer": the first one starts the drain, the second cuts it short.
 std::atomic<int> g_stop_signals(0);
+/// 重建把二进制换掉了：新构建要来接管端口。标志只说"该换了"，
+/// 什么时候换由主循环决定 —— 正在跑的那一轮不能被掐断。
+std::atomic<bool> g_rebuild_pending(false);
+/// 这次退出是因为交接（不是被人叫停）：排空的时间因此按交接预算算。
+std::atomic<bool> g_self_replace(false);
 
 #ifdef _WIN32
 BOOL WINAPI console_handler(DWORD signal) {
@@ -186,6 +191,7 @@ void watch_own_binary(std::string exe_path, std::string start_stamp,
                        const std::vector<std::string>& args) {
   std::string previous = start_stamp;
   int settled = 0;
+  bool reported = false;
   for (;;) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     const std::string now = file_stamp(exe_path);
@@ -200,16 +206,16 @@ void watch_own_binary(std::string exe_path, std::string start_stamp,
       continue;                       // still being written
     }
     if (++settled < 2) continue;      // one more poll before we believe it
-    LOG_INFO("main: the binary changed on disk - the new build takes over");
-    if (!spawn_takeover(exe_path, args)) {
-      LOG_ERROR("main: could not start the new build; keeping this one");
-      start_stamp = now;              // do not try again on every poll
-      previous = now;
-      settled = 0;
-      continue;
+    // 只置标志：真正的交接由主循环在一个空档里做（见下面的 handover 段）。
+    // 之前是这里直接 spawn + 停止 —— 旧实例一停，正在跑的那一轮就被 drain
+    // 的截止时间硬切，用户那一轮的对话凭空没了。
+    if (!reported) {
+      reported = true;
+      LOG_INFO("main: the binary changed on disk - the new build takes over "
+               "as soon as no turn is running");
     }
-    g_stop.store(true);               // the drain runs, then this instance exits
-    return;
+    g_rebuild_pending.store(true);
+    return;                           // 交接由主循环做，这里看着就行
   }
 }
 #endif
@@ -352,6 +358,22 @@ void open_browser(const std::string& url) {
 /// short enough that a forgotten turn does not hold the service hostage.
 /// The unit has to agree with it (TimeoutStopSec), otherwise systemd kills
 /// the process in the middle of the wait.
+/// 重建交接的预算：旧实例最多拿多久等一个"没轮次在跑"的空档。
+/// 与排空预算分开 —— 排空是"服务要停了"（systemd 的 TimeoutStopSec 得
+/// 跟它对齐），交接是"新构建在旁边等着"：没有人催，旧的那一轮该跑完就跑完。
+int handover_wait_seconds_from_env() {
+  const char* raw = std::getenv("TEA_AGENT_HANDOVER_WAIT_SECONDS");
+  if (!raw || !*raw) return 3600;
+  char* end = nullptr;
+  const long parsed = std::strtol(raw, &end, 10);
+  if (end == raw || parsed < 0 || parsed > 86400) {
+    LOG_WARN("main: ignoring TEA_AGENT_HANDOVER_WAIT_SECONDS=", raw,
+             " (needs an integer 0..86400)");
+    return 3600;
+  }
+  return static_cast<int>(parsed);
+}
+
 int drain_seconds_from_env() {
   const char* raw = std::getenv("TEA_AGENT_DRAIN_SECONDS");
   if (!raw || !*raw) return 600;
@@ -692,7 +714,13 @@ int tea_agent_main(int argc, char** argv) {
   // let it go (the binary was rebuilt under it). Wait for it instead of
   // refusing to start - and wait longer than that instance's drain, or the
   // handover would give up while the old one is still finishing a turn.
-  if (args.has("takeover")) options.wait_for_port_seconds = drain_seconds_from_env() + 60;
+  if (args.has("takeover")) {
+    // 旧实例在交接时会先把手上的那一轮跑完（见 handover_wait_seconds_from_env），
+    // 所以这里要等得到它真的放手为止。
+    const int drain = drain_seconds_from_env();
+    const int handover = handover_wait_seconds_from_env();
+    options.wait_for_port_seconds = (handover > drain ? handover : drain) + 60;
+  }
 
   // ---- the MQTT control channel (opt-in) --------------------------------
   // All four values are needed. A partial set is reported and the channel
@@ -949,14 +977,18 @@ int tea_agent_main(int argc, char** argv) {
   // helpers above - self_exe_path / file_stamp / spawn_takeover - do not
   // exist there. --no-reload-on-rebuild is still accepted, it just has
   // nothing to turn off.)
+  std::string self_exe;
+  std::vector<std::string> self_args;
   if (!args.has("no-reload-on-rebuild")) {
-    const std::string exe_path = self_exe_path();
-    if (!exe_path.empty()) {
-      const std::string stamp = file_stamp(exe_path);
-      std::vector<std::string> own_args;
-      for (int i = 0; i < argc; ++i) own_args.push_back(argv[i] ? argv[i] : "");
-      std::thread watcher([exe_path, stamp, own_args]() {
-        watch_own_binary(exe_path, stamp, own_args);
+    self_exe = self_exe_path();
+    if (!self_exe.empty()) {
+      const std::string stamp = file_stamp(self_exe);
+      // argv[0] 就是这个可执行文件自己的路径：spawn_takeover 会自己带上它，
+      // 再抄一遍就多一份 —— 每交接一次命令行就长一截（连着交接十几次，
+      // 命令行里能塞下十几个一模一样的路径）。
+      for (int i = 1; i < argc; ++i) self_args.push_back(argv[i] ? argv[i] : "");
+      std::thread watcher([self_exe, stamp, self_args]() {
+        watch_own_binary(self_exe, stamp, self_args);
       });
       watcher.detach();
     }
@@ -964,12 +996,43 @@ int tea_agent_main(int argc, char** argv) {
 #endif
 
   install_signal_handlers();
+  int64_t rebuild_seen_ms = 0;
+  int64_t next_spawn_attempt_ms = 0;
+  bool handover_draining = false;
   while (!g_stop.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     if (!server.is_running()) {
       LOG_ERROR("server: the listener stopped unexpectedly");
       break;
     }
+#ifdef _WIN32
+    // 重建换掉了二进制：新构建要接管端口。等一个空档再换 —— 现在正跑着的
+    // 那一轮是用户的对话，为了换二进制把它掐断，用户的答案就丢了。
+    if (g_rebuild_pending.load() && !self_exe.empty()) {
+      if (!rebuild_seen_ms) rebuild_seen_ms = now_ms();
+      if (server.active_turns() == 0) {
+        if (now_ms() >= next_spawn_attempt_ms) {
+          next_spawn_attempt_ms = now_ms() + 5000;
+          LOG_INFO("main: no turn is running - the new build takes over the port");
+          if (spawn_takeover(self_exe, self_args)) {
+            g_self_replace.store(true);
+            g_stop.store(true);
+            break;
+          }
+          LOG_ERROR("main: could not start the new build; keeping this one");
+        }
+      } else if (!handover_draining &&
+                 now_ms() - rebuild_seen_ms >
+                     static_cast<int64_t>(handover_wait_seconds_from_env()) * 1000) {
+        // 等太久了：不再接新活，把手上这一轮做完，然后交接。
+        // （还是不掐断它 —— 这一轮跑完，端口自然就空出来了。）
+        handover_draining = true;
+        server.begin_drain();
+        LOG_INFO("main: the new build has waited long enough - no new turns are "
+                 "accepted; the running one finishes first");
+      }
+    }
+#endif
   }
 
   // ---- the shutdown drains first ----------------------------------------
@@ -983,7 +1046,9 @@ int tea_agent_main(int argc, char** argv) {
   // So the running turns are given a chance to finish first. New turns are
   // refused while the drain lasts (they would die with the process anyway),
   // and a second signal stops the wait.
-  const int drain_seconds = drain_seconds_from_env();
+  // 交接不是"服务要停了"：那一轮是用户的对话，按交接预算给它跑完。
+  const int drain_seconds = g_self_replace.load() ? handover_wait_seconds_from_env()
+                                                   : drain_seconds_from_env();
   if (drain_seconds > 0) {
     server.begin_drain();
     int active = server.active_turns();
