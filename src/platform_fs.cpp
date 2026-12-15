@@ -597,6 +597,51 @@ bool list_directory(const std::string& dir, std::vector<DirEntryInfo>* out, std:
 namespace {
 constexpr size_t kUnboundedReadCap = 256u * 1024u * 1024u;
 
+#ifdef _WIN32
+/// Write all of `data` to `h`, returning the number of bytes written.
+size_t write_all_handle(HANDLE h, const std::string& data) {
+  size_t written = 0;
+  while (written < data.size()) {
+    DWORD chunk = 0;
+    const DWORD request = static_cast<DWORD>(std::min<size_t>(data.size() - written, 1u << 20));
+    if (!WriteFile(h, data.data() + written, request, &chunk, nullptr) || chunk == 0) break;
+    written += chunk;
+  }
+  return written;
+}
+#else
+/// Write all of `data` to `fd`, returning the number of bytes written.
+size_t write_all_fd(int fd, const std::string& data) {
+  size_t written = 0;
+  while (written < data.size()) {
+    const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+    if (n > 0) {
+      written += static_cast<size_t>(n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    break;
+  }
+  return written;
+}
+
+/// Read up to `want` bytes of `fd` into `out`, returning how many arrived.
+size_t read_all_fd(int fd, size_t want, std::string* out) {
+  out->resize(want);
+  size_t got = 0;
+  while (got < want) {
+    const ssize_t n = ::read(fd, &(*out)[0] + got, want - got);
+    if (n > 0) {
+      got += static_cast<size_t>(n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    break;
+  }
+  return got;
+}
+#endif
+
 /// The shared body of read_file() and read_file_binary(): read at most
 /// `max_bytes` of the file. `trim_utf8` says what happens to a trailing byte
 /// that looks like the start of a multi-byte character - dropped for text
@@ -647,17 +692,7 @@ bool read_file_impl(const std::string& path, std::string* out, size_t max_bytes,
   }
   const uint64_t total = static_cast<uint64_t>(st.st_size);
   const size_t want = static_cast<size_t>(total < limit ? total : limit);
-  out->resize(want);
-  size_t got = 0;
-  while (got < want) {
-    const ssize_t n = ::read(fd, &(*out)[0] + got, want - got);
-    if (n > 0) {
-      got += static_cast<size_t>(n);
-      continue;
-    }
-    if (n < 0 && errno == EINTR) continue;
-    break;
-  }
+  const size_t got = read_all_fd(fd, want, out);
   ::close(fd);
   if (total > want && truncated) *truncated = true;
   out->resize(got);
@@ -712,17 +747,7 @@ bool read_file_tail(const std::string& path, size_t max_bytes, std::string* out)
     return false;
   }
   const size_t want = static_cast<size_t>(total - skip);
-  out->resize(want);
-  size_t got = 0;
-  while (got < want) {
-    const ssize_t n = ::read(fd, &(*out)[0] + got, want - got);
-    if (n > 0) {
-      got += static_cast<size_t>(n);
-      continue;
-    }
-    if (n < 0 && errno == EINTR) continue;
-    break;
-  }
+  const size_t got = read_all_fd(fd, want, out);
   ::close(fd);
   out->resize(got);
   trim_utf8_edges(out, true);   // the window may start mid-character
@@ -806,17 +831,8 @@ bool write_file(const std::string& path, const std::string& data, bool append, s
     if (err) *err = "cannot open for writing: " + path + " (" + last_os_error() + ")";
     return false;
   }
-  size_t written = 0;
-  bool ok = true;
-  while (written < data.size()) {
-    DWORD chunk = 0;
-    const DWORD request = static_cast<DWORD>(std::min<size_t>(data.size() - written, 1u << 20));
-    if (!WriteFile(h, data.data() + written, request, &chunk, nullptr) || chunk == 0) {
-      ok = false;
-      break;
-    }
-    written += chunk;
-  }
+  size_t written = write_all_handle(h, data);
+  bool ok = written == data.size();
   CloseHandle(h);
   if (!ok && err) *err = "write failed: " + path;
   return ok;
@@ -827,18 +843,8 @@ bool write_file(const std::string& path, const std::string& data, bool append, s
     if (err) *err = "cannot open for writing: " + path;
     return false;
   }
-  size_t written = 0;
-  bool ok = true;
-  while (written < data.size()) {
-    const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
-    if (n > 0) {
-      written += static_cast<size_t>(n);
-      continue;
-    }
-    if (n < 0 && errno == EINTR) continue;
-    ok = false;
-    break;
-  }
+  size_t written = write_all_fd(fd, data);
+  bool ok = written == data.size();
   ::close(fd);
   if (!ok && err) *err = "write failed: " + path;
   return ok;
@@ -861,17 +867,8 @@ bool write_file_at(const std::string& path, uint64_t offset, const std::string& 
     CloseHandle(h);
     return false;
   }
-  size_t written = 0;
-  bool ok = true;
-  while (written < data.size()) {
-    DWORD chunk = 0;
-    const DWORD request = static_cast<DWORD>(std::min<size_t>(data.size() - written, 1u << 20));
-    if (!WriteFile(h, data.data() + written, request, &chunk, nullptr) || chunk == 0) {
-      ok = false;
-      break;
-    }
-    written += chunk;
-  }
+  size_t written = write_all_handle(h, data);
+  bool ok = written == data.size();
   if (ok) {
     LARGE_INTEGER end;
     end.QuadPart = static_cast<LONGLONG>(offset + written);
@@ -886,18 +883,8 @@ bool write_file_at(const std::string& path, uint64_t offset, const std::string& 
     ::close(fd);
     return false;
   }
-  size_t written = 0;
-  bool ok = true;
-  while (written < data.size()) {
-    const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
-    if (n > 0) {
-      written += static_cast<size_t>(n);
-      continue;
-    }
-    if (n < 0 && errno == EINTR) continue;
-    ok = false;
-    break;
-  }
+  size_t written = write_all_fd(fd, data);
+  bool ok = written == data.size();
   if (ok && ::ftruncate(fd, static_cast<off_t>(offset + written)) != 0) ok = false;
   ::close(fd);
   return ok;

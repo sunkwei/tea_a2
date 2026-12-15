@@ -234,6 +234,38 @@ void todo_counts_of(const nlohmann::json& session, int* total, int* done) {
   if (done) *done = d;
 }
 
+/// Fill the topic fields a session file carries: id, title, timestamps, fork
+/// info, message count and the task counts. Export and import share it.
+void fill_topic_from_session(const std::string& id, const nlohmann::json& session,
+                             BundleTopic* topic) {
+  topic->id = id;
+  auto title_it = session.find("title");
+  if (title_it != session.end() && title_it->is_string()) {
+    topic->title = title_it->get<std::string>();
+  }
+  auto created_it = session.find("created_at");
+  if (created_it != session.end() && created_it->is_string()) {
+    topic->created_at = created_it->get<std::string>();
+  }
+  auto updated_it = session.find("updated_at");
+  if (updated_it != session.end() && updated_it->is_string()) {
+    topic->updated_at = updated_it->get<std::string>();
+  }
+  auto from_it = session.find("forked_from");
+  if (from_it != session.end() && from_it->is_string()) {
+    topic->forked_from = from_it->get<std::string>();
+  }
+  auto turn_it = session.find("fork_turn");
+  if (turn_it != session.end() && turn_it->is_number()) {
+    topic->fork_turn = turn_it->get<int>();
+  }
+  auto msgs = session.find("messages");
+  if (msgs != session.end() && msgs->is_array()) {
+    topic->messages = static_cast<int>(msgs->size());
+  }
+  todo_counts_of(session, &topic->todo_total, &topic->todo_done);
+}
+
 /// The index entry of a restored topic.
 SessionInfo topic_info(const BundleTopic& topic) {
   SessionInfo info;
@@ -389,33 +421,8 @@ BundleExport export_workspace_bundle(const Workspace& ws, const BundleLimits& li
       continue;
     }
     BundleTopic topic;
-    topic.id = id;
+    fill_topic_from_session(id, session, &topic);
     topic.file = std::string(kSessionsDir) + files[i].name;
-    auto title_it = session.find("title");
-    if (title_it != session.end() && title_it->is_string()) {
-      topic.title = title_it->get<std::string>();
-    }
-    auto created_it = session.find("created_at");
-    if (created_it != session.end() && created_it->is_string()) {
-      topic.created_at = created_it->get<std::string>();
-    }
-    auto updated_it = session.find("updated_at");
-    if (updated_it != session.end() && updated_it->is_string()) {
-      topic.updated_at = updated_it->get<std::string>();
-    }
-    auto from_it = session.find("forked_from");
-    if (from_it != session.end() && from_it->is_string()) {
-      topic.forked_from = from_it->get<std::string>();
-    }
-    auto turn_it = session.find("fork_turn");
-    if (turn_it != session.end() && turn_it->is_number()) {
-      topic.fork_turn = turn_it->get<int>();
-    }
-    auto msgs = session.find("messages");
-    if (msgs != session.end() && msgs->is_array()) {
-      topic.messages = static_cast<int>(msgs->size());
-    }
-    todo_counts_of(session, &topic.todo_total, &topic.todo_done);
 
     // The pictures the messages refer to.
     const std::vector<std::string> wanted = session_image_paths(session);
@@ -684,32 +691,8 @@ bool import_workspace_bundle(Workspace& ws, const std::string& zip_bytes,
       }
 
       BundleTopic topic;
-      topic.id = id;
-      auto title_it = session.find("title");
-      if (title_it != session.end() && title_it->is_string()) {
-        topic.title = title_it->get<std::string>();
-      }
-      auto created_it = session.find("created_at");
-      if (created_it != session.end() && created_it->is_string()) {
-        topic.created_at = created_it->get<std::string>();
-      }
-      auto updated_it = session.find("updated_at");
-      if (updated_it != session.end() && updated_it->is_string()) {
-        topic.updated_at = updated_it->get<std::string>();
-      }
-      auto from_it = session.find("forked_from");
-      if (from_it != session.end() && from_it->is_string()) {
-        topic.forked_from = from_it->get<std::string>();
-      }
-      auto turn_it = session.find("fork_turn");
-      if (turn_it != session.end() && turn_it->is_number()) {
-        topic.fork_turn = turn_it->get<int>();
-      }
+      fill_topic_from_session(id, session, &topic);
       auto msgs = session.find("messages");
-      if (msgs != session.end() && msgs->is_array()) {
-        topic.messages = static_cast<int>(msgs->size());
-      }
-      todo_counts_of(session, &topic.todo_total, &topic.todo_done);
 
       // The pictures of this topic point at where they live on *this*
       // device now. When nothing changes, the file is written byte for byte

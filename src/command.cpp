@@ -246,6 +246,17 @@ CommandResult run_command(const CommandOptions& opts) {
   bool process_done = false;
   int grace_loops = 0;
   char buffer[16384];
+  // Drain what is left after the child was killed: at most 200 reads.
+  auto drain_pipe = [&]() {
+    for (int i = 0; i < 200; ++i) {
+      DWORD left = 0;
+      if (!PeekNamedPipe(pipe_read, nullptr, 0, nullptr, &left, nullptr) || left == 0) break;
+      DWORD got = 0;
+      const DWORD want = left < sizeof(buffer) ? left : static_cast<DWORD>(sizeof(buffer));
+      if (!ReadFile(pipe_read, buffer, want, &got, nullptr) || got == 0) break;
+      if (raw.size() < opts.max_output_bytes) raw.append(buffer, got);
+    }
+  };
 
   for (;;) {
     if (!process_done) {
@@ -283,14 +294,7 @@ CommandResult run_command(const CommandOptions& opts) {
       }
       WaitForSingleObject(pi.hProcess, 5000);
       process_done = true;
-      for (int i = 0; i < 200; ++i) {
-        DWORD left = 0;
-        if (!PeekNamedPipe(pipe_read, nullptr, 0, nullptr, &left, nullptr) || left == 0) break;
-        DWORD got = 0;
-        const DWORD want = left < sizeof(buffer) ? left : static_cast<DWORD>(sizeof(buffer));
-        if (!ReadFile(pipe_read, buffer, want, &got, nullptr) || got == 0) break;
-        if (raw.size() < opts.max_output_bytes) raw.append(buffer, got);
-      }
+      drain_pipe();
       break;
     }
     if (now_ms() - started > opts.timeout_ms) {
@@ -303,14 +307,7 @@ CommandResult run_command(const CommandOptions& opts) {
       WaitForSingleObject(pi.hProcess, 5000);
       process_done = true;
       // Drain whatever is left, then stop.
-      for (int i = 0; i < 200; ++i) {
-        DWORD left = 0;
-        if (!PeekNamedPipe(pipe_read, nullptr, 0, nullptr, &left, nullptr) || left == 0) break;
-        DWORD got = 0;
-        const DWORD want = left < sizeof(buffer) ? left : static_cast<DWORD>(sizeof(buffer));
-        if (!ReadFile(pipe_read, buffer, want, &got, nullptr) || got == 0) break;
-        if (raw.size() < opts.max_output_bytes) raw.append(buffer, got);
-      }
+      drain_pipe();
       break;
     }
     Sleep(10);

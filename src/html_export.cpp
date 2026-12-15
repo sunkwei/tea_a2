@@ -14,6 +14,22 @@
 namespace tea {
 namespace {
 
+/// Escape "</" in the JSON block so a message cannot close the script element
+/// early (HTML parsers only look for the literal sequence).
+std::string escape_script_json(const std::string& payload) {
+  std::string safe;
+  safe.reserve(payload.size());
+  for (std::size_t i = 0; i < payload.size(); ++i) {
+    if (payload[i] == '<' && i + 1 < payload.size() && payload[i + 1] == '/') {
+      safe += "<\\/";
+      ++i;
+    } else {
+      safe += payload[i];
+    }
+  }
+  return safe;
+}
+
 // ---------------------------------------------------------------------------
 // escaping
 // ---------------------------------------------------------------------------
@@ -1341,15 +1357,7 @@ std::string export_conversation_html(const Workspace& workspace, const Session& 
   // "</script>" cannot end the block early.
   const std::string payload =
       dump_json(export_session_json(workspace, shown, version, images, images_omitted), 2);
-  std::string safe_payload;
-  for (std::size_t i = 0; i < payload.size(); ++i) {
-    if (payload[i] == '<' && i + 1 < payload.size() && payload[i + 1] == '/') {
-      safe_payload += "<\\/";
-      ++i;
-    } else {
-      safe_payload += payload[i];
-    }
-  }
+  const std::string safe_payload = escape_script_json(payload);
   out << "<script type=\"application/json\" id=\"tea-session-data\">\n" << safe_payload
       << "\n</script>\n</body>\n</html>\n";
   if (message_count) *message_count = shown.messages.size();
@@ -1675,15 +1683,7 @@ std::string export_session_html(const Workspace& workspace, const Session& sessi
   std::string payload = dump_json(export_session_json(workspace, session, version, image_data,
                                                       images_omitted),
                                   2);
-  std::string safe_payload;
-  for (std::size_t i = 0; i < payload.size(); ++i) {
-    if (payload[i] == '<' && i + 1 < payload.size() && payload[i + 1] == '/') {
-      safe_payload += "<\\/";
-      ++i;
-    } else {
-      safe_payload += payload[i];
-    }
-  }
+  const std::string safe_payload = escape_script_json(payload);
   out << "<script type=\"application/json\" id=\"tea-session-data\">\n" << safe_payload
       << "\n</script>\n</body>\n</html>\n";
   return out.str();

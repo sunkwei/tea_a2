@@ -322,6 +322,50 @@ bool resolve_web_provider(const ToolContext& ctx, bool want_search, ProviderInfo
   return true;
 }
 
+/// The provider that serves a web tool call (the turn's own, or the search
+/// provider), with a key configured and budget left - or an error in `result`.
+bool web_tool_ready(const ToolContext& ctx, bool want_search, ProviderInfo* wp,
+                    bool* via_search, ToolResult* result) {
+  std::string err;
+  if (!resolve_web_provider(ctx, want_search, wp, via_search, &err)) {
+    result->output = "error: " + err;
+    return false;
+  }
+  if (!wp->has_key()) {
+    result->output = "error: provider '" + wp->name + "' has no api_key configured";
+    return false;
+  }
+  const std::string budget_error = web_tool_charge(ctx);
+  if (!budget_error.empty()) {
+    result->output = budget_error;
+    return false;
+  }
+  return true;
+}
+
+/// Record what the web provider answered; when the call failed, say why in
+/// `result` and return false.
+bool web_tool_response(const WebToolResponse& resp, const ProviderInfo& wp,
+                       const std::string& url, ToolResult* result) {
+  result->meta["timeout_ms"] = resp.timeout_ms;
+  result->meta["provider"] = wp.name;
+  result->meta["url"] = url;
+  result->meta["status"] = resp.status;
+  result->meta["elapsed_ms"] = resp.elapsed_ms;
+  if (resp.ok) return true;
+  if (resp.error == "cancelled by user") {
+    // The turn was stopped while the request was in flight. That is an
+    // interrupt, not a failure: say so, so the row is not painted red and
+    // the next turn knows the search never happened.
+    result->cancelled = true;
+    result->output =
+        "cancelled by user: the turn was interrupted while the request was in flight";
+    return false;
+  }
+  result->output = "error: " + resp.error;
+  return false;
+}
+
 }  // namespace
 
 /// Can a web tool be offered to the model at all? The turn's own provider can
@@ -344,20 +388,7 @@ ToolResult tool_search(const nlohmann::json& args, const ToolContext& ctx) {
   // search provider from the `search:` section of provider.yaml.
   ProviderInfo wp;
   bool via_search = false;
-  std::string err;
-  if (!resolve_web_provider(ctx, true, &wp, &via_search, &err)) {
-    result.output = "error: " + err;
-    return result;
-  }
-  if (!wp.has_key()) {
-    result.output = "error: provider '" + wp.name + "' has no api_key configured";
-    return result;
-  }
-  const std::string budget_error = web_tool_charge(ctx);
-  if (!budget_error.empty()) {
-    result.output = budget_error;
-    return result;
-  }
+  if (!web_tool_ready(ctx, true, &wp, &via_search, &result)) return result;
   const std::string query = trim(arg_str(args, "query"));
   if (query.empty()) {
     result.output = "error: 'query' is required (1-128 characters, not all whitespace)";
@@ -410,24 +441,7 @@ ToolResult tool_search(const nlohmann::json& args, const ToolContext& ctx) {
   const WebToolResponse resp = web_tool_post(url, wp.api_key, payload, st, ctx.cancel);
   // Which provider actually served the call: the turn's own one, or the
   // independent search provider from the `search:` section.
-  result.meta["timeout_ms"] = resp.timeout_ms;
-  result.meta["provider"] = wp.name;
-  result.meta["url"] = url;
-  result.meta["status"] = resp.status;
-  result.meta["elapsed_ms"] = resp.elapsed_ms;
-  if (!resp.ok) {
-    if (resp.error == "cancelled by user") {
-      // The turn was stopped while the request was in flight. That is an
-      // interrupt, not a failure: say so, so the row is not painted red and
-      // the next turn knows the search never happened.
-      result.cancelled = true;
-      result.output =
-          "cancelled by user: the turn was interrupted while the request was in flight";
-      return result;
-    }
-    result.output = "error: " + resp.error;
-    return result;
-  }
+  if (!web_tool_response(resp, wp, url, &result)) return result;
   nlohmann::json::const_iterator results_it = resp.body.find("results");
   if (results_it == resp.body.end() || !results_it->is_array()) {
     result.output = "error: unexpected response shape (missing 'results' array): " +
@@ -483,20 +497,7 @@ ToolResult tool_fetch(const nlohmann::json& args, const ToolContext& ctx) {
   // search provider from the `search:` section of provider.yaml.
   ProviderInfo wp;
   bool via_search = false;
-  std::string err;
-  if (!resolve_web_provider(ctx, false, &wp, &via_search, &err)) {
-    result.output = "error: " + err;
-    return result;
-  }
-  if (!wp.has_key()) {
-    result.output = "error: provider '" + wp.name + "' has no api_key configured";
-    return result;
-  }
-  const std::string budget_error = web_tool_charge(ctx);
-  if (!budget_error.empty()) {
-    result.output = budget_error;
-    return result;
-  }
+  if (!web_tool_ready(ctx, false, &wp, &via_search, &result)) return result;
   const std::string url = trim(arg_str(args, "url"));
   if (url.empty()) {
     result.output = "error: 'url' is required";
@@ -534,25 +535,8 @@ ToolResult tool_fetch(const nlohmann::json& args, const ToolContext& ctx) {
   const Settings st = ctx.workspace ? ctx.workspace->settings()
                                     : (ctx.config ? ctx.config->settings : Settings());
   const WebToolResponse resp = web_tool_post(endpoint, wp.api_key, payload, st, ctx.cancel);
-  result.meta["timeout_ms"] = resp.timeout_ms;
-  result.meta["provider"] = wp.name;
-  result.meta["url"] = url;
   result.meta["endpoint"] = endpoint;
-  result.meta["status"] = resp.status;
-  result.meta["elapsed_ms"] = resp.elapsed_ms;
-  if (!resp.ok) {
-    if (resp.error == "cancelled by user") {
-      // The turn was stopped while the request was in flight. That is an
-      // interrupt, not a failure: say so, so the row is not painted red and
-      // the next turn knows the search never happened.
-      result.cancelled = true;
-      result.output =
-          "cancelled by user: the turn was interrupted while the request was in flight";
-      return result;
-    }
-    result.output = "error: " + resp.error;
-    return result;
-  }
+  if (!web_tool_response(resp, wp, url, &result)) return result;
   const std::string raw_content = json_field_str(resp.body, "content");
   // The provider bills a fetch only when it returned page content.
   result.meta["billable"] = !raw_content.empty();

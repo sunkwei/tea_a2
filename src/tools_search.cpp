@@ -28,19 +28,42 @@ namespace tea {
 
 namespace {
 
+/// The query of a search tool call, checked once for both search tools: the
+/// workspace has to be active and the query has to say something.
+bool search_query_or_error(const nlohmann::json& args, const ToolContext& ctx,
+                           std::string* query_text, ToolResult* result) {
+  if (!ctx.workspace) {
+    result->output = "error: no workspace is active";
+    return false;
+  }
+  *query_text = trim(arg_str(args, "query"));
+  if (query_text->empty()) {
+    result->output = "error: 'query' is required";
+    return false;
+  }
+  return true;
+}
+
+/// Mark a search result ok, record the hit count and cut the text to the
+/// workspace's tool-output budget.
+void finish_search_result(ToolResult* result, const ToolContext& ctx, std::size_t matches,
+                          bool found_truncated, const std::string& text) {
+  result->ok = true;
+  result->meta["matches"] = static_cast<long long>(matches);
+  result->meta["truncated"] = found_truncated;
+  std::size_t limit =
+      ctx.workspace ? static_cast<std::size_t>(ctx.workspace->settings().max_tool_output) : 131072u;
+  bool truncated = false;
+  result->output = limit_output(text, limit, &truncated);
+  result->truncated = truncated;
+}
+
 }  // namespace
 
 ToolResult tool_workspace_search(const nlohmann::json& args, const ToolContext& ctx) {
   ToolResult result;
-  if (!ctx.workspace) {
-    result.output = "error: no workspace is active";
-    return result;
-  }
-  const std::string query_text = trim(arg_str(args, "query"));
-  if (query_text.empty()) {
-    result.output = "error: 'query' is required";
-    return result;
-  }
+  std::string query_text;
+  if (!search_query_or_error(args, ctx, &query_text, &result)) return result;
 
   SearchQuery query;
   query.text = query_text;
@@ -100,28 +123,14 @@ ToolResult tool_workspace_search(const nlohmann::json& args, const ToolContext& 
       out << "\n  " << line_no << ": " << hit.samples[k];
     }
   }
-  result.ok = true;
-  result.meta["matches"] = static_cast<long long>(found.hits.size());
-  result.meta["truncated"] = found.truncated;
-  std::size_t limit =
-      ctx.workspace ? static_cast<std::size_t>(ctx.workspace->settings().max_tool_output) : 131072u;
-  bool truncated = false;
-  result.output = limit_output(out.str(), limit, &truncated);
-  result.truncated = truncated;
+  finish_search_result(&result, ctx, found.hits.size(), found.truncated, out.str());
   return result;
 }
 
 ToolResult tool_history_search(const nlohmann::json& args, const ToolContext& ctx) {
   ToolResult result;
-  if (!ctx.workspace) {
-    result.output = "error: no workspace is active";
-    return result;
-  }
-  const std::string query_text = trim(arg_str(args, "query"));
-  if (query_text.empty()) {
-    result.output = "error: 'query' is required";
-    return result;
-  }
+  std::string query_text;
+  if (!search_query_or_error(args, ctx, &query_text, &result)) return result;
 
   HistoryQuery query;
   query.text = query_text;
@@ -176,14 +185,7 @@ ToolResult tool_history_search(const nlohmann::json& args, const ToolContext& ct
       out << "] " << snip.text;
     }
   }
-  result.ok = true;
-  result.meta["matches"] = static_cast<long long>(found.hits.size());
-  result.meta["truncated"] = found.truncated;
-  std::size_t limit =
-      ctx.workspace ? static_cast<std::size_t>(ctx.workspace->settings().max_tool_output) : 131072u;
-  bool truncated = false;
-  result.output = limit_output(out.str(), limit, &truncated);
-  result.truncated = truncated;
+  finish_search_result(&result, ctx, found.hits.size(), found.truncated, out.str());
   return result;
 }
 
