@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import { wsConnect } from './mini_ws.mjs';
+import { freePort } from './harness.mjs';
 
 const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
 
@@ -25,11 +26,6 @@ const getJson = (port, path, host = '127.0.0.1') => new Promise((res, rej) => {
     r.on('data', (d) => (b += d));
     r.on('end', () => res({ status: r.statusCode, body: b }));
   }).on('error', rej);
-});
-
-const freePort = () => new Promise((res) => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
 });
 
 /// Open a new tab in a running browser. Chrome wants PUT for /json/new (GET

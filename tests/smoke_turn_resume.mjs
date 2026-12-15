@@ -29,21 +29,13 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { freePort, getJson } from './harness.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
 
 const CHUNKS = 40;          // ~12s of streaming: enough time to walk away and come back
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((res) => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-});
-const getJson = (port, p) => new Promise((res, rej) => {
-  http.get({ host: '127.0.0.1', port, path: p }, (r) => {
-    let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => res({ status: r.statusCode, body: b }));
-  }).on('error', rej);
-});
 const postJson = (port, p, body) => new Promise((res, rej) => {
   const payload = JSON.stringify(body || {});
   const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST',

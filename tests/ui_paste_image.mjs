@@ -16,6 +16,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
+import { freePort, getJson } from './harness.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -59,18 +60,6 @@ function makePng(width = 4, height = 4) {
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
-
-function freePort() {
-  return new Promise((res) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-  });
-}
-const getJson = (port, p) => new Promise((res, rej) => {
-  http.get({ host: '127.0.0.1', port, path: p }, (r) => {
-    let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => res({ status: r.statusCode, body: b }));
-  }).on('error', rej);
-});
 
 const PNG = makePng();
 const results = [];

@@ -24,6 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
+import { freePort } from './harness.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -31,10 +32,6 @@ const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
 const MOCK_MCP = path.join(REPO_ROOT, 'tests', 'mock_mcp_server.py');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((res) => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-});
 
 const results = [];
 const check = (name, ok, detail) => {

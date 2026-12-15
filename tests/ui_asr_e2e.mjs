@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { wsConnect } from './mini_ws.mjs';
 import { acquireBrowser } from './chrome_pool.mjs';
 import { skipAll } from './platform_gate.mjs';
+import { freePort, getJson } from './harness.mjs';
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const BIN = process.argv[2] || path.join(REPO_ROOT, 'build', 'bin', 'tea_agent');
@@ -32,16 +33,6 @@ const MODEL_DIR = process.argv[5] || path.join(os.homedir(), '.tea_agent', 'asr'
 const SPEECH = process.argv[6] || '';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((res) => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-});
-const getJson = (port, p) => new Promise((res, rej) => {
-  http.get({ host: '127.0.0.1', port, path: p }, (r) => {
-    let b = ''; r.on('data', (d) => (b += d));
-    r.on('end', () => res({ status: r.statusCode, body: b }));
-  }).on('error', rej);
-});
 
 const results = [];
 const check = (name, ok, detail) => {
