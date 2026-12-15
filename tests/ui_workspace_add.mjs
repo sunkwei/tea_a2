@@ -1,11 +1,18 @@
 // Browser test for adding a workspace (a different project directory).
 //
-// There is exactly one entry path now: "＋ 添加工作区…" opens a form and the user
-// types a complete path. No native directory dialog is involved (that needed a
-// process and a temp script on the server's desktop, per click), so this test
-// asserts the form is what appears, that a bad path is reported in the form
-// itself (the dialog stays open), and that the good paths still work - including
-// the "the directory does not exist, create it?" offer.
+// There is exactly one entry path now: "＋ 添加工作区…" opens a form. The
+// directory picker is drawn by the web UI itself (no native directory dialog:
+// that needed a process and a temp script on the server's desktop, per click,
+// and a browser on another machine cannot see that desktop at all). The panel
+// lists the **server's** directories, so a path it offers is one the backend can
+// open - on WSL2 that is /mnt/c/Users/me/..., not the browser's C:\Users\me.
+//
+// So this test asserts the form is what appears, that the panel really lists
+// the server's directories, that picking one only fills the path field (no
+// workspace is created before the user confirms), that a bad path is reported
+// in the form itself (the dialog stays open), and that the good paths still
+// work - including the "the directory does not exist, create it?" offer - and
+// that the dialog closes once the workspace has been added.
 //
 //   node tests/ui_workspace_add.mjs [path-to-tea_agent-binary]
 //
@@ -180,13 +187,15 @@ try {
              title: (d.querySelector('h3') || {}).textContent,
              fields: inputs.length,
              browseButtons: d.querySelectorAll('.field .btn').length,
+             browser: !!d.querySelector('.ws-browse'),
              focused: document.activeElement === inputs[0],
              placeholder: inputs.length ? inputs[0].placeholder : '' };
   })()`);
   check('the add form opens straight away',
     form && form.open === true && form.title === '添加工作区', JSON.stringify(form));
-  check('the form has a path field and no browse button',
+  check('the form has a path field and no native-dialog button',
     form && form.fields === 2 && form.browseButtons === 0, JSON.stringify(form));
+  check('the form draws its own directory browser', form && form.browser === true, JSON.stringify(form));
   check('the path field shows an example path', form && form.placeholder.length > 0, form && form.placeholder);
   check('the path field takes focus', form && form.focused === true);
 
@@ -205,6 +214,40 @@ try {
   check('a relative path is refused in the form',
     st && st.open === true && st.error.indexOf('绝对路径') >= 0, JSON.stringify(st));
   check('the refused relative path was not created', !fs.existsSync(path.join(tmp, 'proj_rel')));
+
+  // ---- 2b) the browser lists the SERVER's directories --------------------
+  // Type a path and the panel follows there: what it shows is what the server
+  // has on disk, not what the browser's machine has.
+  const before = JSON.parse((await getJson(agentPort, '/api/workspaces')).body).workspaces.length;
+  await fill(tmp, '');
+  await sleep(900);
+  const panel = await evalJs(`(function(){
+    var b = document.querySelector('#dialog .ws-browse');
+    if (!b) return null;
+    return { cur: (b.querySelector('.ws-browse-cur') || {}).textContent || '',
+             items: Array.from(b.querySelectorAll('.ws-browse-item')).map(function (x) { return x.textContent; }) };
+  })()`);
+  check('the browser shows the server-side directory it was sent to',
+    panel && panel.cur === tmp, JSON.stringify(panel));
+  check('the browser lists the server-side sub-directories',
+    panel && panel.items.indexOf('proj_a') >= 0 && panel.items.indexOf('proj_b') >= 0,
+    panel && panel.items.join(', '));
+
+  // Picking a directory only fills the path field: the workspace is created
+  // when the user presses 添加, and not before.
+  await evalJs(`(function(){
+    var b = document.querySelector('#dialog .ws-browse-use');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await sleep(200);
+  const picked = await evalJs(`(function(){
+    var i = document.querySelectorAll('#dialog .field .ta');
+    return i.length ? i[0].value : '';
+  })()`);
+  check('choosing a directory fills the path field', picked === tmp, picked);
+  check('choosing a directory creates no workspace',
+    JSON.parse((await getJson(agentPort, '/api/workspaces')).body).workspaces.length === before,
+    'workspaces: ' + JSON.parse((await getJson(agentPort, '/api/workspaces')).body).workspaces.length);
 
   // ---- 5) a missing directory offers to be created ---------------------
   const newDir = path.join(tmp, 'proj_new');
@@ -230,6 +273,11 @@ try {
   await evalJs(submit);
   await sleep(1500);
   check('an existing directory is added', (await chip()) === 'proj_b', await chip());
+  // The bug this dialog had: the workspace was created, but the dialog stayed
+  // on the screen as if nothing had happened.
+  check('the dialog closes once the workspace is added',
+    await evalJs(`document.getElementById('overlay').classList.contains('hidden')`),
+    await evalJs(`document.getElementById('dialog').textContent.replace(/\\s+/g, ' ').slice(0, 80)`));
   const listed = JSON.parse((await getJson(agentPort, '/api/workspaces')).body).workspaces.map((w) => w.path);
   check('both directories are registered',
     listed.indexOf(path.join(tmp, 'proj_new')) >= 0 && listed.indexOf(path.join(tmp, 'proj_b')) >= 0,

@@ -5779,6 +5779,12 @@
   }
   /// Register a workspace and, on success, switch to it: adding a project and
   /// then staying on the old one looks like nothing happened.
+  ///
+  /// The promise says whether it worked (true/false), so the caller can close
+  /// its dialog on success and keep it open - with the reason on screen - on
+  /// failure. Before, the caller had no way to tell the two apart, and the
+  /// add-workspace form simply stayed on the screen after the workspace was
+  /// already registered.
   function addWorkspace(path, name, create, onError) {
     return api('api/workspaces', { method: 'POST', body: { path: path, name: name, create: !!create } })
       .then(function (entry) {
@@ -5789,15 +5795,14 @@
         if (entry && entry.warning) toast(entry.warning, 9000);
         return loadWorkspaces().then(function () {
           if (entry && entry.id) return selectWorkspace(entry.id);
-        });
-      }, function (e) { onError(e); });
+        }).then(function () { return true; });
+      }, function (e) { onError(e); return false; });
   }
 
-  /// "＋ 添加工作区…" opens the path form. There is no directory browser: the
-  /// dialog would have to be drawn on the server's desktop (one extra process
-  /// and one temp script per click) and is invisible when the UI is opened from
-  /// another machine, so the form asks for a complete path and says what is
-  /// wrong when it is not one.
+  /// "＋ 添加工作区…" opens the form with a directory browser drawn by the
+  /// web UI itself. There is no native folder dialog: it would have to be
+  /// drawn on the server's desktop (one extra process and one temp script per
+  /// click) and is invisible when the UI is opened from another machine.
   function openAddWorkspace(isEmpty) { openAddWorkspaceForm(isEmpty); }
 
   function deriveWorkspaceName(path) {
@@ -5827,11 +5832,21 @@
     body.appendChild(el('div', 'desc', (isEmpty
       ? '输入项目目录的完整路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project。'
       : '输入项目目录的完整路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project；目录不存在时会问你是否创建。')
-      + '用 ~ 或 $HOME 开头也行（会展开成服务端那台机器的用户目录）。'));
+      + '用 ~ 或 $HOME 开头也行（会展开成服务端那台机器的用户目录）。'
+      + '上面的目录浏览器列的是**服务端这台机器**上的目录 —— 选出来的路径后端一定打得开。'));
     var pathInput = el('input', 'ta'), nameInput = el('input', 'ta');
     pathInput.type = 'text'; pathInput.placeholder = 'C:\\Users\\me\\project';
     pathInput.autocomplete = 'off'; pathInput.spellcheck = false;
     nameInput.type = 'text'; nameInput.placeholder = 'project';
+
+    // 目录浏览器（网页里画的，见 makeDirBrowser）在上面，下面是它挑中的结果：
+    // 真正登记工作区还要点「添加」—— 挑错了还能改。
+    body.appendChild(makeDirBrowser(pathInput, function (picked) {
+      pathInput.value = picked;
+      errorNode.textContent = '';
+      if (!nameInput.value.trim()) nameInput.value = deriveWorkspaceName(picked);
+      pathInput.focus();
+    }));
 
     body.appendChild(fieldInput('路径', pathInput));
     body.appendChild(fieldInput('名称（可选）', nameInput));
@@ -5861,18 +5876,100 @@
         // 手动 mkdir 再回来。
         if (msg.indexOf('does not exist') >= 0) { openCreateWorkspaceDialog(p, nm); return; }
         showError('添加失败：' + msg);
+      }).then(function (ok) {
+        // 加上了就把对话框关掉。工作区已经建好，框还杵在屏幕上，用户会以为
+        // 没生效，又点一次「添加」。
+        if (ok) closeDialog();
       });
     });
     setTimeout(function () { pathInput.focus(); }, 0);
+  }
+
+  /// The directory browser of the add-workspace dialog, drawn by the web UI.
+  ///
+  /// It lists the **server's** directories (GET /api/dirs), so every path it
+  /// offers is one the agent can open. A path the browser hands back belongs
+  /// to the browser's machine - and on WSL2 the two are not even the same
+  /// filesystem (the browser says C:\\Users\\me, the backend needs
+  /// /mnt/c/Users/me), which is why the list comes from the server and not
+  /// from the browser.
+  ///
+  /// The path field drives it: type a full path and the panel shows that
+  /// directory; click a sub-directory to walk into it; "用这个目录" copies the
+  /// directory being shown into the path field. Nothing is registered until
+  /// the user presses 添加.
+  function makeDirBrowser(pathInput, onChoose) {
+    var node = el('div', 'ws-browse');
+    var cur = { path: '', parent: '' };
+    var seq = 0;
+    var timer = null;
+
+    var head = el('div', 'ws-browse-head');
+    var curLabel = el('span', 'ws-browse-cur mono', '');
+    var upBtn = btn('btn', '上一级', function () { load(cur.parent); });
+    var homeBtn = btn('btn', '家目录', function () { load(''); });
+    head.appendChild(curLabel);
+    head.appendChild(upBtn);
+    head.appendChild(homeBtn);
+    var list = el('div', 'ws-browse-list');
+    var useBtn = btn('btn ws-browse-use', '用这个目录', function () {
+      // The panel may still be loading: there is nothing to choose yet.
+      if (cur.path) onChoose(cur.path);
+    });
+    node.appendChild(head);
+    node.appendChild(list);
+    node.appendChild(useBtn);
+
+    function load(p) {
+      var mine = ++seq;
+      var q = p ? ('?path=' + encodeURIComponent(p)) : '';
+      api('api/dirs' + q).then(function (d) {
+        if (mine !== seq) return;   // a slower earlier answer must not win
+        cur.path = d.path || '';
+        cur.parent = d.parent || '';
+        curLabel.textContent = cur.path;
+        upBtn.disabled = !cur.parent;
+        clear(list);
+        var dirs = d.dirs || [];
+        dirs.forEach(function (e) {
+          var row = btn('ws-browse-item', e.name, function () { load(e.path); });
+          row.title = e.path;
+          list.appendChild(row);
+        });
+        if (!dirs.length) list.appendChild(el('div', 'ws-browse-empty', '（没有子目录）'));
+        if (d.truncated) list.appendChild(el('div', 'ws-browse-empty', '（子目录太多，只列了一部分）'));
+      }, function (e) {
+        if (mine !== seq) return;
+        clear(list);
+        list.appendChild(el('div', 'ws-browse-empty', '读不到目录：' + e.message));
+      });
+    }
+
+    // Typing a path moves the browser there, so the panel and the field
+    // never disagree about which directory is on screen.
+    pathInput.addEventListener('input', function () {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () {
+        var v = pathInput.value.trim();
+        load(looksAbsolutePath(v) ? v : '');
+      }, 300);
+    });
+
+    load('');
+    return node;
   }
 
   function openCreateWorkspaceDialog(path, name) {
     var body = el('div');
     body.appendChild(el('div', 'desc', '这个目录还不存在，是否创建后作为工作区？'));
     body.appendChild(fieldRow('将创建', path));
+    var errorNode = el('div', 'form-error');
+    body.appendChild(errorNode);
     confirmDialog('目录不存在', body, '创建并添加', function () {
-      closeDialog();
-      addWorkspace(path, name, true, function (e) { toast('创建失败：' + e.message); });
+      // 成功才关对话框：建不出来的时候它留在屏幕上，用户能看见原因再试一次。
+      addWorkspace(path, name, true, function (e) {
+        errorNode.textContent = '创建失败：' + ((e && e.message) ? e.message : '未知错误');
+      }).then(function (ok) { if (ok) closeDialog(); });
     });
   }
   /// A read-only field row: a label and the value in monospace.

@@ -483,6 +483,8 @@ turn ended」）。
 这些条目原本每台机器各存一份在自己的 `.tea_agent_run/agent.md` 里 —— 那是每轮都注入上下文的地方，预算只有 6000 字节（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出就从**尾部**截断，最新的、最该被看见的反而先没了。现在只存一份在这里：在 git 里，跨机器共享；各机器的 `agent.md` 只留地图。
 
 - 分叉（fork）：`POST /api/sessions/{sid}/fork {message_index}` + `Workspace::fork_session`；UI 在右侧跳转索引点编号=选中分叉点。回归 `tests/ui_fork.mjs`；预置会话的 UI 测试必须同时写 `sessions/index.json`。
+- 「添加工作区」对话框：**目录浏览器是 web UI 自己画的**（`makeDirBrowser()` in `web/app.js`），不画在服务端桌面上、也不依赖浏览器所在机器 ⇒ 面板列的是**服务端**那台机器的目录，路径天然可被后端打开（WSL2 上服务端自然列 `/mnt/c/...`，**不需要任何 Windows→Linux 路径映射**）。服务端接口 `GET /api/dirs?path=`（`src/server_routes_dirs.cpp`，只列子目录、复用现有错误码）。选目录**只填路径框**，还要再点「添加」才登记；成功后**关掉对话框**（`addWorkspace()` 返回 true/false 才知道成没成）。回归 `tests/ui_workspace_add.mjs`。
+- ⚠️ **扫源码的两个测试**（`smoke_error_catalog.py` / `smoke_api_docs.py`）在代码瘦身把路由搬出 `src/server.cpp` 之后**扫不全**：只读 server.cpp ⇒ 错误码目录只看到 9 对（实际 69）、api.md 覆盖检查**一个路由都扫不到**（空跑通过）。现已改成扫 `src/server*.cpp` + `src/server_internal.h`；**以后在 `src/server_routes_*.cpp` 里加路由或错误码，这两个测试才算真的在管**。
 - 版本真相：版本串只在 `src/version.cpp` 的 `kVersionString`；commit hash 是构建期元数据。**引用版本号的文档**：`docs/{api,build,deploy,source,tea_a2_manual}.md`；README 不出现版本号。改版本的固定动作：`python .tea_agent_run\scripts\bump_version.py <旧> <新>`，**功能与版本分成两个 commit**。
 - 启动横幅：`--host 0.0.0.0` 时不打印 127.0.0.1（`env.cpp::local_ipv4_addresses()` + `server.h::reachable_urls()`）。
 - 并发：`workspace.cpp` 里 `state_mutex()`（进程级 recursive_mutex，故意 leak）+ 所有状态写入改 `write_file_atomic`（tmp+rename，tmp 放目标旁边才同盘原子）；轨迹 jsonl 原地刷最后一行，`load_trajectories` 也要拿 `trajectory_file_mutex`。回归 `tests/smoke_concurrency.py`。

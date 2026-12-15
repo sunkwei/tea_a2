@@ -22,6 +22,7 @@ Usage: python3 tests/smoke_api_docs.py [path-to-tea_agent-binary]
 """
 
 import http.client
+import glob
 import io
 import json
 import os
@@ -32,7 +33,11 @@ import tempfile
 import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(REPO_ROOT, "src", "server.cpp")
+# The routes used to be registered in src/server.cpp; the code-slimming
+# refactor moved them into src/server_routes_*.cpp. Reading only server.cpp
+# would find no route at all, and the coverage check below would pass without
+# looking at anything.
+SRC = sorted(glob.glob(os.path.join(REPO_ROOT, "src", "server*.cpp")))
 DOC = os.path.join(REPO_ROOT, "docs", "api.md")
 
 # The queue server's routes (Python side, sched/) - documented in docs/tasks.md.
@@ -50,12 +55,13 @@ def canon(path):
 
 
 def routes_in_code():
-    src = io.open(SRC, encoding="utf-8").read()
     out = {}
-    for rx in (r'svr\.(Get|Post|Put|Patch|Delete)\(\s*R"\((/api/[^"]*)\)"',
-               r'svr\.(Get|Post|Put|Patch|Delete)\(\s*"(/api/[^"]*)"'):
-        for m in re.finditer(rx, src, re.S):
-            out.setdefault(m.group(2), set()).add(m.group(1).upper())
+    for path in SRC:
+        src = io.open(path, encoding="utf-8").read()
+        for rx in (r'svr\.(Get|Post|Put|Patch|Delete)\(\s*R"\((/api/[^"]*)\)"',
+                   r'svr\.(Get|Post|Put|Patch|Delete)\(\s*"(/api/[^"]*)"'):
+            for m in re.finditer(rx, src, re.S):
+                out.setdefault(m.group(2), set()).add(m.group(1).upper())
     return out
 
 

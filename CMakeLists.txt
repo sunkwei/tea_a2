@@ -487,6 +487,7 @@ set(TEA_SOURCES
   src/server_routes_memory.cpp
   src/server_routes_chat.cpp
   src/server_routes_shell.cpp
+  src/server_routes_dirs.cpp
   src/errors.cpp
   src/idempotency.cpp
   src/sha256.cpp

@@ -1933,6 +1933,7 @@ struct ApiServer::Impl {
   void install_workspace_files_routes(httplib::Server& svr);
   void install_chat_routes(httplib::Server& svr);
   void install_shell_routes(httplib::Server& svr);
+  void install_dirs_routes(httplib::Server& svr);
   void handle_config_status(const httplib::Request& req, httplib::Response& res);
   void handle_config_reload(const httplib::Request& req, httplib::Response& res);
   void handle_config_quickstart(const httplib::Request& req, httplib::Response& res);
@@ -1995,6 +1996,7 @@ struct ApiServer::Impl {
   void handle_workspace_root(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_2(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_3(const httplib::Request& req, httplib::Response& res);
+  void handle_dirs_root(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_4(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_5(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_6(const httplib::Request& req, httplib::Response& res);

@@ -19,6 +19,7 @@
 | `GET` | `/api/workspaces` | 工作区索引（`index_path` + `workspaces[]`）。**按「最近用过的在前」排**（一轮跑在哪个工作区里，就把哪个挪到前面；`last_used_at` 是那个时间戳，毫秒精度，所以同一秒里用过两个也能分出来。没用过的按登记顺序）。每条带 `writable`（这个工作区进程**能不能写**）与 `write_error`（不能写的原因，带着操作系统自己的话）；`run_dir` 是运行数据的位置——项目目录写不进去时它落在 tea home 里 |
 | `POST` | `/api/workspaces` | 注册工作区 `{"path":"…","name":"…"}`（可加 `"create":true` 让服务端先把目录建出来）。路径里的 `~` / `$HOME` / `${HOME}`（Windows 上还有 `%USERPROFILE%`）会先展开成**服务端那台机器**的用户目录，索引里存的是展开后的绝对路径；相对路径仍然拒绝。回答里带 `warning` 就说明工作区写不进去、或者索引 `workspaces.json` 没写成功（重启后这条登记就没了） |
 | `GET` | `/api/workspaces/{id}/tree?path=` | 列目录 |
+| `GET` | `/api/dirs?path=` | **列这台机器上的目录**（网页里那个目录浏览器用）：`path` 缺省是服务端家目录，列的是**子目录**（文件不列 —— 文件不能当工作区），`~`/`$HOME` 会展开成服务端那台机器的用户目录。列出来的是**服务端**的路径，所以浏览器上看到的路径后端一定打得开：WSL2 上前端拿到的是 `/mnt/c/Users/me/...` 这种 Linux 路径，不是浏览器那台 Windows 的 `C:\Users\me\...`（后者在 WSL2 后端根本打不开） |
 | `GET` | `/api/workspaces/{id}/search?q=` | **在工作区里搜东西**：文件名 + 文件内容。默认按原样逐字节比较（**不做正则/模糊匹配**）。`scope=name\|content\|both`（默认 both）、`exact=1`（完全匹配：路径整串相等 / 整行相等）、`case=1`（区分大小写）、`path=`（只搜这个子目录）、`limit=`（最多几条，默认 100）、`regex=1`（查询串当 **ECMAScript 正则**，只匹配文件内容；默认关着） |
 | `GET` / `PUT` | `/api/workspaces/{id}/file` | 读 / 写文件。`GET` 的回答里除了 `path` / `size` / `truncated` / `content`，还有 `binary`：文件里头 8 KB 有 NUL 字节就是 true（预览页据此说「预览不了」而不是显示一屏乱码） |
 | `GET` | `/api/workspaces/{id}/raw?path=` | 读文件原始字节（图片 / PDF 等，**16 MB 上限**，用于在页面里显示） |

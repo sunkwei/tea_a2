@@ -1243,6 +1243,29 @@ button{font-family:inherit}
 .dialog .form-error{min-height:18px;margin:-4px 0 10px;font-size:12px;line-height:18px;
   color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;word-break:break-word}
 .dialog .actions{display:flex;justify-content:flex-end;gap:8px}
+/* 添加工作区：网页里画的目录浏览器（不是 native 对话框）。
+   列的是服务端那台机器上的目录，所以选出来的路径后端一定打得开。 */
+.ws-browse{
+  margin:0 0 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);
+  background:var(--dsw-alias-bg-layer-2);overflow:hidden;
+}
+.ws-browse-head{
+  display:flex;align-items:center;gap:8px;padding:6px 8px;
+  border-bottom:.5px solid var(--dsw-alias-border-l1);
+}
+.ws-browse-cur{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:12px/18px var(--ds-font-family-code);color:var(--dsw-alias-label-secondary);
+}
+.ws-browse-head .btn{height:24px;padding:0 8px;font-size:12px}
+.ws-browse-list{max-height:min(38vh,240px);overflow:auto}
+.ws-browse-item{
+  display:block;width:100%;text-align:left;padding:5px 10px;border:0;background:none;
+  color:var(--dsw-alias-label-primary);font:13px/20px var(--ds-font-family);cursor:pointer;
+}
+.ws-browse-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.ws-browse-empty{padding:6px 10px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-caption)}
+.ws-browse-use{margin:8px 10px}
 /* 危险操作（销毁）：红色边框 + 红色主按钮，和普通卡片区分开 */
 .danger-card{border-color:var(--dsw-alias-state-error-primary)}
 .btn.danger{

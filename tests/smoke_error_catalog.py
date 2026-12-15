@@ -19,6 +19,7 @@ Usage: python3 tests/smoke_error_catalog.py [path-to-tea_agent-binary]
 """
 
 import http.client
+import glob
 import io
 import json
 import os
@@ -44,7 +45,13 @@ except ImportError:  # Python 3.6
         daemon_threads = True
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SERVER_SRC = os.path.join(REPO_ROOT, "src", "server.cpp")
+# The route handlers used to live in one file; the code-slimming refactor
+# spread them over src/server_routes_*.cpp, and the inline helpers (the ones
+# that answer with a fixed code) over src/server_internal.h. Scanning only
+# src/server.cpp would see a fraction of the answers this server can give -
+# and the checks below would quietly be about that fraction.
+SERVER_SOURCES = (sorted(glob.glob(os.path.join(REPO_ROOT, "src", "server*.cpp"))) +
+                   [os.path.join(REPO_ROOT, "src", "server_internal.h")])
 CATALOG_SRC = os.path.join(REPO_ROOT, "src", "errors.cpp")
 
 
@@ -206,16 +213,18 @@ def request(port, method, path, body=None, headers=None, timeout=20):
 
 def source_pairs():
     """Every (status, code) the server can answer with, from the source."""
-    src = io.open(SERVER_SRC, encoding="utf-8").read()
-    # The variable the response is called by does not matter ("res", "res_",
-    # ...), only the status and the code do.
-    pairs = set((int(m.group(1)), m.group(2))
-                for m in re.finditer(r'send_error\(\s*\w+\s*,\s*(\d+),\s*"([a-z_]+)"', src))
-    # The turn launcher reports its failures the same way, through a small
-    # helper (see launch_turn in server.cpp): the pair is still a pair the API
-    # can answer with, so the catalog has to know it.
-    pairs |= set((int(m.group(1)), m.group(2))
-                 for m in re.finditer(r'\bfail\(\s*(\d+),\s*"([a-z_]+)"', src))
+    pairs = set()
+    for path in SERVER_SOURCES:
+        src = io.open(path, encoding="utf-8").read()
+        # The variable the response is called by does not matter ("res", "res_",
+        # ...), only the status and the code do.
+        pairs |= set((int(m.group(1)), m.group(2))
+                     for m in re.finditer(r'send_error\(\s*\w+\s*,\s*(\d+),\s*"([a-z_]+)"', src))
+        # The turn launcher reports its failures the same way, through a small
+        # helper (see launch_turn in server.cpp): the pair is still a pair the API
+        # can answer with, so the catalog has to know it.
+        pairs |= set((int(m.group(1)), m.group(2))
+                     for m in re.finditer(r'\bfail\(\s*(\d+),\s*"([a-z_]+)"', src))
     return pairs
 
 
