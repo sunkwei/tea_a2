@@ -249,7 +249,11 @@ tea_a2 自己在 `build_system_prompt` 里写过规矩：「头部放稳定内�
 现在：撞预算且没写页 ⇒ 记成 `missing` + 日志告警 + **当天允许再跑一次**（上限两次），
 页已经在了（白天会话写的也算）就不再折腾。
 
-测试：`tests/smoke_memory_journal_nightly.py`（42 项）。
+**轮次预算与声明**（2026-12-15）：`max_wall_ms=15min`、`max_iterations=100`（**100 轮**）、
+`max_tool_calls=200`；**提示词开跑前就明说「必须在 100 轮之内结束」**（`kNightlyMaxIterations`
+一处常量，提示词和预算共用，不会各说各的）。
+
+测试：`tests/smoke_memory_journal_nightly.py`（44 项）。
 
 ### P3（可选，不排期）
 
@@ -297,7 +301,7 @@ R1、R2、R3、R4 都已做完（见上），§8 的待办清单清空。
 | `tests/smoke_memory_layers.py`（30 项） | 四层一次查完、ref 读原文、coverage、零命中提示、游标翻页与失效、目录块的排序与省略提示 |
 | `tests/ui_memory_layers.mjs`（10 项） | 网页里列出/打开/保存/新建/删除主题页 |
 | `tests/smoke_memory_weights.py`（45 项） | 结论层的权重基线（尾块之后仍成立） |
-| `tests/smoke_memory_journal_nightly.py`（42 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘；**轮次结束时才记账**（`written`/`missing` + `stop_reason`）、没写页当天可再跑一次（上限两次） |
+| `tests/smoke_memory_journal_nightly.py`（44 项） | 日记的 nightly 触发器：到点发一轮、一天一轮、没用过的日子不发、状态落盘；**轮次结束时才记账**（`written`/`missing` + `stop_reason`）、没写页当天可再跑一次（上限两次）；提示词声明 100 轮上限、预算 `max_iterations=100` |
 | `tests/smoke_memory_recent.py`（21 项） | 跨会话近期原文块：只引其它会话、原话而非摘要、时间窗、nightly 会话跳过、自会话不重复、预算与「砍了几轮」、没答完的轮次、图片占位行、`memory_recent_turns: 0` 关掉 |
 | `tests/smoke_memory_images.py`（34 项） | 记忆里的图片：指纹进会话、检索给占位行、凭指纹取回原图、找不到就拒绝、四种格式的尺寸从各自文件头读出、目录块报告断链 |
 | `tests/e2e.ps1`（158 项） | 整体回归 |

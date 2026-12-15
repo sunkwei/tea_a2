@@ -332,6 +332,16 @@ providers:
         check("the round asked the agent to write the day",
               wait_for(lambda: any("Nightly journal round" in user_text(r.get("messages") or [])
                                    for r in records)), len(records))
+        # Before the model is called, the round's prompt must declare its
+        # hard limit: 100 rounds.
+        prompt_text = ""
+        for r in records:
+            for m in (r.get("messages") or []):
+                if m.get("role") == "user" and isinstance(m.get("content"), str) \
+                        and "Nightly journal round" in m.get("content"):
+                    prompt_text = m.get("content")
+        check("the prompt declares the 100-round limit",
+              "within 100 rounds" in prompt_text, prompt_text[-300:])
         if os.path.isfile(page):
             with open(page, encoding="utf-8") as f:
                 check("the page has what the agent wrote",
@@ -371,6 +381,28 @@ providers:
         check("the record counts the attempts", rec.get("attempts") == 1, str(rec)[:200])
         check("the record names the round", rec.get("turn_id") == round_turn_id,
               str(rec)[:200])
+        # The turn's budget on disk says 100 iterations - the declaration and
+        # the ceiling are the same number.
+        traj_file = os.path.join(run_dir, "trajectories", (round_session or "") + ".jsonl")
+
+        def round_budget():
+            try:
+                with open(traj_file, encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        t = json.loads(line)
+                        if t.get("turn_id") == round_turn_id:
+                            return t.get("budget") or {}
+            except (IOError, ValueError):
+                pass
+            return {}
+
+        got_budget = wait_for(lambda: round_budget(), 20)
+        rb = round_budget()
+        check("the round's budget is 100 iterations",
+              got_budget and rb.get("max_iterations") == 100, str(rb)[:200])
         status, payload = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
         check("the journal reports the outcome",
               (payload.get("nightly") or {}).get("outcome") == "written",

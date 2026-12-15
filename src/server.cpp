@@ -993,6 +993,11 @@ bool journal_day_page_exists(const std::string& journal_dir, const std::string& 
 // it is reported, not retried for ever.
 constexpr int kNightlyMaxAttempts = 2;
 
+// The nightly round's ceiling in model rounds (iterations): 100. The prompt
+// states the same number before the model starts, and the turn's budget uses
+// it - one constant so the declaration and the ceiling cannot drift apart.
+constexpr int kNightlyMaxIterations = 100;
+
 int ApiServer::Impl::journal_nightly_attempts(const std::string& workspace_id,
                                               const std::string& day,
                                               const NightlyJournalState& state) {
@@ -1274,7 +1279,9 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
       "nothing) and stop - do not go back and re-verify what the page already says.\n"
       "- There is no shell and no git in this round, and the repository history is not "
       "searchable here, so a commit id cannot be looked up. Do not try to find one.\n"
-      "The round has a bounded budget: spend it on what happened, not on checking.";
+      "Hard limit: this round MUST finish within " + std::to_string(kNightlyMaxIterations) +
+      " rounds (model calls). Write the page and stop before the limit is reached - do not keep "
+      "exploring once the page is there. Spend the rounds on what happened, not on checking.";
   // The round is not a stage of the operator's work: it runs under the
   // machine's provider, with the tools it needs and no shell.
   spec.skip_role = true;
@@ -1292,8 +1299,8 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   // ceiling the 2026-12-01 round was still calling tools after 116 steps, and
   // the check that runs every minute had to keep out of its way.
   spec.budget.max_wall_ms = 15 * 60 * 1000;
-  spec.budget.max_iterations = 40;
-  spec.budget.max_tool_calls = 80;
+  spec.budget.max_iterations = kNightlyMaxIterations;
+  spec.budget.max_tool_calls = kNightlyMaxIterations * 2;
 
   // The round's account: written when the round ENDS. The day's page may be
   // written by the round, by the sessions of the day, or by nobody - and the

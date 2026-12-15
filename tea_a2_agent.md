@@ -4209,7 +4209,8 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
      每一读又变成下一轮的材料（自指）；
   4. `Workspace::active_on()` 把夜间会话自己算成「那天用过」→ 轮次成为自己再跑一次的理由。
 - 修法：每轮开跑前**清空该会话的 transcript**（页面才是记录，思考不是）；给轮次
-  `max_wall_ms=15min / max_iterations=40 / max_tool_calls=80`；`memory_find_layers` 与
+  `max_wall_ms=15min / max_iterations=100 / max_tool_calls=200`（2026-12-15 从 40/80 提到 100/200，
+  并且提示词开跑前明说「必须在 100 轮之内结束」，常量 `kNightlyMaxIterations` 提示词与预算共用）；`memory_find_layers` 与
   `active_on` 都跳过 `journal_nightly.json` 里记的那个 session；上一轮还在跑时不抢（否则
   `launch_turn` 会把正在跑的那轮换掉）；`journal_nightly.json` 写不进去时用**进程内 map** 兜住
   一天一轮（否则只读盘会让它每分钟发一轮）。
