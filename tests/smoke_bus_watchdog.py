@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
+from harness import free_port
 
 try:
     from http.server import ThreadingHTTPServer
@@ -41,17 +42,6 @@ except ImportError:  # Python 3.6
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUS = os.path.join(REPO_ROOT, "sched", "bus_server.py")
 WATCHDOG = os.path.join(REPO_ROOT, "sched", "watchdog.py")
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
 
 
 class FakeQueue(object):

@@ -39,6 +39,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # does not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
+from harness import find_binary, find_build, free_port, wait_for_log
 MAGIC_COOKIE = 0x2112A442
 
 ATTR_REQUESTED_TRANSPORT = 0x0019
@@ -64,51 +65,12 @@ def check(name, ok, detail=""):
                        "" if ok else "  [%s]" % detail[:300]))
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def find_binary(build, name):
-    for folder in (os.path.join(build, "bin"), os.path.join(build, "tunnel", "bin")):
-        for candidate in (name, name + ".exe"):
-            path = os.path.join(folder, candidate)
-            if os.path.exists(path):
-                return path
-    return ""
-
-
-def find_build(argument):
-    env = os.environ.get("TEA_TUNNEL_BUILD", "")
-    if env:
-        return env
-    if argument:
-        if os.path.isdir(argument):
-            return argument
-        parent = os.path.dirname(os.path.abspath(argument))
-        if os.path.basename(parent) == "bin":
-            return os.path.dirname(parent)
-    return os.path.join(ROOT, "build")
-
-
 def read_log(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return handle.read()
     except OSError:
         return ""
-
-
-def wait_for_log(path, pattern, seconds=15.0):
-    deadline = time.time() + seconds
-    rx = re.compile(pattern)
-    while time.time() < deadline:
-        text = read_log(path)
-        if rx.search(text):
-            return text
-        time.sleep(0.1)
-    return read_log(path)
 
 
 # ---- the smallest TURN client there is ------------------------------------

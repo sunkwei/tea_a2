@@ -29,6 +29,7 @@ import time
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 from mqtt_cli import MqttClient, MqttError  # noqa: E402  (the CLI's own client)
+from harness import find_binary, free_port
 
 results = []
 
@@ -36,48 +37,6 @@ results = []
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def find_binary(build, name):
-    for candidate in (os.path.join(build, "bin", name + ".exe"), os.path.join(build, "bin", name),
-                      os.path.join(build, name + ".exe"), os.path.join(build, name)):
-        if os.path.isfile(candidate):
-            return candidate
-    return ""
-
-
-def free_port(low=0, high=0):
-    """A free TCP port.
-
-    With a range given, the port comes from it: the broker refuses to start
-    when its relay pool is outside 49152-65535, so the pool this test hands
-    it has to come from there. Ports are checked by binding them - a port
-    that is free now can be taken by the next process that asks for one.
-    """
-    for _ in range(200):
-        if high:
-            port = random.randint(low, high)
-        else:
-            s = socket.socket()
-            try:
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
-            finally:
-                s.close()
-            return port
-        s = socket.socket()
-        try:
-            # The broker binds INADDR_ANY with SO_REUSEADDR, so the check has
-            # to do the same: a port that is free on 127.0.0.1 can still be
-            # taken on another address.
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(("0.0.0.0", port))
-            return port
-        except OSError:
-            continue
-        finally:
-            s.close()
-    raise RuntimeError("no free port in %d-%d" % (low, high))
 
 
 class BrokerLog(object):

@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from harness import call, free_port, wait_health
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(REPO_ROOT, "sched", "task_server.py")
@@ -117,45 +118,6 @@ class MockAgent(BaseHTTPRequestHandler):
             return self._json({"ok": True, "content": "好", "reasoning": "",
                                "finish_reason": "stop"})
         return self._json({"error": "unknown path " + self.path}, 404)
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def call(port, method, path, body=None, timeout=30):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    data = json.dumps(body).encode() if body is not None else None
-    head = {"Content-Type": "application/json"} if data else {}
-    conn.request(method, path, body=data, headers=head)
-    resp = conn.getresponse()
-    raw = resp.read().decode("utf-8", "replace")
-    conn.close()
-    try:
-        return resp.status, json.loads(raw)
-    except ValueError:
-        return resp.status, {"raw": raw}
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def main():

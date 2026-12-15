@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import free_port, wait_health
 
 try:
     # Python 3.7+
@@ -43,28 +44,6 @@ except ImportError:  # Python 3.6
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(REPO_ROOT, "sched", "task_server.py")
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
-
-
-def free_port():
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
-
-
-def wait_health(port, timeout=30):
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            conn.getresponse().read()
-            conn.close()
-            return True
-        except Exception:
-            time.sleep(0.3)
-    return False
 
 
 def call(port, method, path, body=None, headers=None):

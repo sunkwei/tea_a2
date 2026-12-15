@@ -45,31 +45,6 @@ settings: {}
 """
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def call(port, method, path, body=None, timeout=30):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method=method,
-                                 headers={"Content-Type": "application/json"} if data else {})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read() or b"null")
-        except ValueError:
-            return e.code, {}
-
-
 def deny_writes(directory):
     """The account may not write into `directory` - what a sandbox does.
 
@@ -111,6 +86,7 @@ def wait_up(port):
 # that does not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform_gate  # noqa: E402
+from harness import call, free_port
 
 def main():
     binary = (sys.argv[1] if len(sys.argv) > 1

@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import call, free_port, wait_for, wait_health
 
 try:
     # Python 3.7+
@@ -285,44 +286,6 @@ class MockProvider(BaseHTTPRequestHandler):
             record["finished"] = time.time()
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
-
-
-def call(port, method, path, body=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
-    headers = {"Content-Type": "application/json"} if body is not None else {}
-    conn.request(method, path, body=json.dumps(body) if body is not None else None,
-                 headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read()
-    try:
-        return resp.status, json.loads(raw or b"null")
-    except ValueError:
-        return resp.status, {"raw": raw.decode("utf-8", "replace")}
-
-
 def mcp_call(port, tool, arguments):
     """Call a tool of an MCP server, the way the API offers it."""
     status, body = call(port, "POST", "/api/mcp/servers/a2ext/call",
@@ -367,16 +330,6 @@ def overlaps(first, second):
     a_end = first["finished"] or time.time()
     b_end = second["finished"] or time.time()
     return a < b_end and b < a_end
-
-
-def wait_for(predicate, timeout=60.0, step=0.3):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(step)
-    return None
 
 
 def subtask_records():

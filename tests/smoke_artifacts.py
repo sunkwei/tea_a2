@@ -40,6 +40,7 @@ import threading
 import time
 import zlib
 from http.server import BaseHTTPRequestHandler
+from harness import call, free_port, wait_health
 
 try:
     # Python 3.7+
@@ -141,44 +142,6 @@ class MockProvider(BaseHTTPRequestHandler):
             return
         calls, MockProvider.calls = MockProvider.calls, []
         self._tool_calls(calls)
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
-
-
-def call(port, method, path, body=None, timeout=120):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    headers = {"Content-Type": "application/json"} if body is not None else {}
-    conn.request(method, path, body=json.dumps(body) if body is not None else None,
-                 headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read()
-    try:
-        return resp.status, json.loads(raw or b"null")
-    except ValueError:
-        return resp.status, {"raw": raw.decode("utf-8", "replace")}
 
 
 def fetch(port, path):

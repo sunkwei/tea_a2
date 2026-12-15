@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from harness import free_port, wait_health
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent")
@@ -29,36 +30,6 @@ results = []
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def free_port():
-    for _ in range(50):
-        s = socket.socket()
-        try:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        finally:
-            s.close()
-        if port > 1024:
-            return port
-    raise RuntimeError("no free port")
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            c.request("GET", "/api/health")
-            r = c.getresponse()
-            body = r.read().decode("utf-8", "replace")
-            c.close()
-            if r.status == 200 and json.loads(body).get("ok"):
-                return True
-        except Exception:
-            pass
-        time.sleep(0.15)
-    return False
 
 
 def stop(proc):

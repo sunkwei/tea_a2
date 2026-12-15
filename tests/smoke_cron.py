@@ -50,6 +50,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 
 import cron  # noqa: E402
 import schedules  # noqa: E402
+from harness import free_port, wait_for, wait_health
 
 
 class MockAgent(BaseHTTPRequestHandler):
@@ -114,17 +115,6 @@ class MockAgent(BaseHTTPRequestHandler):
         return self._json({"error": "unknown path " + self.path}, 404)
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
 def call(port, method, path, body=None, timeout=30, headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     data = json.dumps(body).encode() if body is not None else None
@@ -139,20 +129,6 @@ def call(port, method, path, body=None, timeout=30, headers=None):
         return resp.status, json.loads(raw)
     except ValueError:
         return resp.status, {"raw": raw}
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def fast_forward(data_dir, schedule_id, minutes=10):
@@ -171,17 +147,6 @@ def fast_forward(data_dir, schedule_id, minutes=10):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(record, f, ensure_ascii=False, indent=2)
     return record
-
-
-def wait_for(predicate, timeout=20.0, step=0.3):
-    """The first value the predicate likes (None when the time is up)."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(step)
-    return None
 
 
 def main():

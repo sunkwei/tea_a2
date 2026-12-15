@@ -29,6 +29,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 
 import task_order  # noqa: E402
+from harness import free_port
 
 TEMPLATE = os.path.join(REPO_ROOT, "sched", "task-order.template")
 SERVER = os.path.join(REPO_ROOT, "sched", "task_server.py")
@@ -54,15 +55,6 @@ idempotency_key: abc
 meta:
   owner: sunwei
 """
-
-
-def free_port():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-    finally:
-        sock.close()
 
 
 def main():

@@ -49,6 +49,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 
 import fleet  # noqa: E402
 import fleet_server  # noqa: E402
+from harness import free_port
 
 CHECKS = []
 
@@ -56,14 +57,6 @@ CHECKS = []
 def check(name, ok, detail=""):
     CHECKS.append((name, bool(ok), detail))
     print("%-4s %s%s" % ("ok" if ok else "FAIL", name, ("  -- " + detail) if detail and not ok else ""))
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 # ---------------------------------------------------------------------------

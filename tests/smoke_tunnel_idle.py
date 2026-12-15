@@ -31,6 +31,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
+from harness import find_binary, find_build, free_port
 
 results = []
 
@@ -56,38 +57,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as server:
 def check(name, ok, detail=""):
     results.append((name, bool(ok)))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def find_binary(build, name):
-    for candidate in (os.path.join(build, "bin", name + ".exe"), os.path.join(build, "bin", name),
-                      os.path.join(build, name + ".exe"), os.path.join(build, name)):
-        if os.path.isfile(candidate):
-            return candidate
-    return ""
-
-
-def find_build(argument):
-    """Where the tunnel binaries are.
-
-    The suite hands every test the agent binary; the build directory is what
-    holds a2_broker and a2_tunnel next to it. The path is absolute: the test
-    runs its children in a temp directory.
-    """
-    if os.path.isdir(argument):
-        return os.path.abspath(argument)
-    parent = os.path.dirname(os.path.abspath(argument))
-    if os.path.basename(parent) == "bin":
-        return os.path.dirname(parent)
-    return os.path.join(REPO_ROOT, "build")
-
-
-def free_port():
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
 
 
 def wait_for_log(path, pattern, seconds=20.0):

@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import free_port
 
 try:
     # Python 3.7+
@@ -53,12 +54,6 @@ def check(name, ok, detail=""):
     CHECKS.append((name, bool(ok), detail))
     print("%s %s%s" % ("ok  " if ok else "FAIL", name,
                        "" if ok else "  [%s]" % str(detail)[:300]))
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class MockProvider(BaseHTTPRequestHandler):

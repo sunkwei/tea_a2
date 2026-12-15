@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import free_port, wait_health
 
 try:
     # Python 3.7+
@@ -251,31 +252,6 @@ class MockProvider(BaseHTTPRequestHandler):
                 "toolkit_fetch", {"url": "https://example.com/doc"}, "call_fetch"
             ) + finish("tool_calls")
         return finish("stop", content="smoke test turn finished")
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def wait_health(port, timeout=10.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def drive_turn(port, workspace_id, provider, message="smoke", stop_after=None):

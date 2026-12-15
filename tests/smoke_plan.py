@@ -47,6 +47,7 @@ SERVER = os.path.join(REPO_ROOT, "sched", "task_server.py")
 sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 
 import plans  # noqa: E402
+from harness import free_port, wait_health
 
 SUMMARY = "汇总：三个步骤都做完了，最终交付物在这里。"
 
@@ -130,17 +131,6 @@ class MockAgent(BaseHTTPRequestHandler):
         return self._json({"error": "unknown path " + self.path}, 404)
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
 def call(port, method, path, body=None, timeout=30, headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     data = json.dumps(body).encode() if body is not None else None
@@ -155,20 +145,6 @@ def call(port, method, path, body=None, timeout=30, headers=None):
         return resp.status, json.loads(raw)
     except ValueError:
         return resp.status, {"raw": raw}
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def wait_task(port, task_id, timeout=60.0):

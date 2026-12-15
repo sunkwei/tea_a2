@@ -33,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from harness import free_port
 
 try:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,14 +54,6 @@ CHECKS = []
 def check(name, ok, detail=""):
     CHECKS.append((name, bool(ok), detail))
     print("%-4s %s%s" % ("ok" if ok else "FAIL", name, ("  -- " + detail) if detail and not ok else ""))
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def http_json(url, body=None, token=None, method=None, timeout=20, headers=None):

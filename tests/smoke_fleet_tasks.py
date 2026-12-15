@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import call, free_port, wait_health, wait_until
 
 try:
     # Python 3.7+
@@ -127,57 +128,6 @@ class MockFleet(BaseHTTPRequestHandler):
                 "answered": 1,
             }})
         return self._json({"code": 40401, "message": "no such route", "data": {}}, 404)
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def call(port, method, path, body=None, timeout=30):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {"Content-Type": "application/json"} if data else {}
-    conn.request(method, path, body=data, headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read().decode("utf-8", "replace")
-    conn.close()
-    try:
-        return resp.status, json.loads(raw)
-    except ValueError:
-        return resp.status, {"raw": raw}
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
-
-
-def wait_until(predicate, timeout=40.0, interval=0.4):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            if predicate():
-                return True
-        except Exception:  # noqa: BLE001 - a polling helper must not explode
-            pass
-        time.sleep(interval)
-    return False
 
 
 def task_of(port, task_id):

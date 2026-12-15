@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import call, free_port
 
 try:
     # Python 3.7+
@@ -233,32 +234,6 @@ class Mock(BaseHTTPRequestHandler):
             return
 
         self._sse([{"content": "ok"}])
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def call(port, method, path, body=None, timeout=30):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        conn.request(method, path, body=json.dumps(body) if body is not None else None,
-                     headers={"Content-Type": "application/json"} if body is not None else {})
-        resp = conn.getresponse()
-        raw = resp.read()
-        try:
-            return resp.status, json.loads(raw or b"null")
-        except ValueError:
-            return resp.status, {"raw": raw.decode("utf-8", "replace")}
-    finally:
-        conn.close()
 
 
 def turn(port, wid, session, provider, message):

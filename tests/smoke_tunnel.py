@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
+from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
 
 FAKE_A2 = """
 import http.server, socketserver, sys
@@ -62,68 +63,6 @@ def check(name, ok, detail=""):
     CHECKS.append((name, bool(ok), detail))
     print("%s %s%s" % ("ok  " if ok else "FAIL", name,
                        "" if ok else "  [%s]" % detail[:300]))
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def wait_for_port(port, seconds=10.0):
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                return True
-        except OSError:
-            time.sleep(0.1)
-    return False
-
-
-def wait_for_log(path, pattern, seconds=15.0):
-    deadline = time.time() + seconds
-    rx = re.compile(pattern)
-    while time.time() < deadline:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-            if rx.search(text):
-                return text
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return ""
-
-
-def find_binary(build, name):
-    """The binary, with or without the .exe the Windows build gives it."""
-    for folder in (os.path.join(build, "bin"), os.path.join(build, "tunnel", "bin")):
-        for candidate in (name, name + ".exe"):
-            path = os.path.join(folder, candidate)
-            if os.path.exists(path):
-                return path
-    return ""
-
-
-def find_build(argument):
-    """Where the tunnel binaries are.
-
-    The test suite hands every test the agent binary (build/bin/tea_agent),
-    so that path is turned back into the build directory. A directory is
-    taken as it is, and TEA_TUNNEL_BUILD wins over both.
-    """
-    env = os.environ.get("TEA_TUNNEL_BUILD", "")
-    if env:
-        return env
-    if argument:
-        if os.path.isdir(argument):
-            return argument
-        # .../build/bin/tea_agent -> .../build
-        parent = os.path.dirname(os.path.abspath(argument))
-        if os.path.basename(parent) == "bin":
-            return os.path.dirname(parent)
-    return os.path.join(ROOT, "build")
 
 
 def main():

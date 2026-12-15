@@ -25,20 +25,10 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from harness import free_port
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(REPO_ROOT, "sched", "bus_server.py")
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
 
 
 def call(port, method, path, body=None, token=None, timeout=20):

@@ -52,14 +52,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 import channel  # noqa: E402
 import telegram_bot  # noqa: E402
 from a2_ext_py import Queue  # noqa: E402
-
-
-def free_port():
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockaddr()[1] if False else sock.getsockname()[1]
-    sock.close()
-    return port
+from harness import free_port, wait_health
 
 
 class MockAgent(BaseHTTPRequestHandler):
@@ -76,20 +69,6 @@ class MockAgent(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
-
-
-def wait_health(port, timeout=30):
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            conn.getresponse().read()
-            conn.close()
-            return True
-        except Exception:  # noqa: BLE001
-            time.sleep(0.2)
-    return False
 
 
 def main():

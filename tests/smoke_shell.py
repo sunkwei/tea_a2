@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
+from harness import free_port
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,17 +54,6 @@ if IS_WINDOWS:
 else:
     PRINT_CMD = "echo tea-shell-marker\r"
     EXIT_CMD = "exit\r"
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
 
 
 class Client:

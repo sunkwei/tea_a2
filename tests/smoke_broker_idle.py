@@ -32,49 +32,13 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # does not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
+from harness import find_binary, find_build, free_port
 results = []
 
 
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def find_build(argument):
-    """Where the tunnel binaries are (same rule as smoke_broker_addr.py).
-
-    The runner hands over the *binary*, not a build directory, so the
-    directory has to be read back off the path - otherwise the search looks
-    for build/bin/tea_agent/bin/a2_broker and finds nothing, and the test
-    skips even though the broker is right there.
-    """
-    env = os.environ.get("TEA_TUNNEL_BUILD", "")
-    if env:
-        return env
-    if argument:
-        if os.path.isdir(argument):
-            return argument
-        parent = os.path.dirname(os.path.abspath(argument))
-        if os.path.basename(parent) == "bin":
-            return os.path.dirname(parent)
-    return os.path.join(REPO_ROOT, "build")
-
-
-def find_binary(build, name):
-    for candidate in (os.path.join(build, "bin", name + ".exe"), os.path.join(build, "bin", name),
-                      os.path.join(build, name + ".exe"), os.path.join(build, name)):
-        if os.path.isfile(candidate):
-            return candidate
-    return ""
-
-
-def free_port():
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
 
 
 class Line(object):

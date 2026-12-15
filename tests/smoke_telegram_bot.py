@@ -50,17 +50,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 
 import channel  # noqa: E402
 import telegram_bot  # noqa: E402
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
+from harness import free_port
 
 
 class MockTelegram(BaseHTTPRequestHandler):

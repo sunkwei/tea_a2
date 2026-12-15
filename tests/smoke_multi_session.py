@@ -39,6 +39,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from harness import call, free_port, wait_health, wait_until
 
 try:
     # Python 3.7+
@@ -105,32 +106,6 @@ class MockProvider(BaseHTTPRequestHandler):
             pass
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def call(port, method, path, body=None, timeout=30):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        conn.request(method, path, body=json.dumps(body) if body is not None else None,
-                     headers={"Content-Type": "application/json"} if body is not None else {})
-        resp = conn.getresponse()
-        raw = resp.read()
-        try:
-            return resp.status, json.loads(raw or b"null")
-        except ValueError:
-            return resp.status, {"raw": raw.decode("utf-8", "replace")}
-    finally:
-        conn.close()
-
-
 def stream(port, path, body, out, timeout=120):
     """Read one SSE response into `out`; never raises, records failures instead."""
     try:
@@ -164,33 +139,12 @@ def stream(port, path, body, out, timeout=120):
         out.append({"type": "__exception__", "error": repr(exc)})
 
 
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            if call(port, "GET", "/api/health", timeout=2)[0] == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
-
-
 def text_of(events):
     return "".join(e.get("text", "") for e in events if e.get("type") == "content_delta")
 
 
 def types_of(events):
     return [e.get("type") for e in events]
-
-
-def wait_until(fn, timeout=20.0, step=0.1):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if fn():
-            return True
-        time.sleep(step)
-    return False
 
 
 def start_session(port, wid, title):

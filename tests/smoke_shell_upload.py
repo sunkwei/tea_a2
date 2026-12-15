@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from harness import call, free_port
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,17 +49,6 @@ DEFAULT_LIMIT = 100 * MB
 CHUNK = bytes(range(256)) * 4096
 
 
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
 def wait_up(port, proc, seconds=30.0):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -76,25 +66,6 @@ def wait_up(port, proc, seconds=30.0):
             pass
         time.sleep(0.2)
     return False
-
-
-def call(port, method, path, body=None, timeout=30):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        headers = {}
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        conn.request(method, path, body=data, headers=headers)
-        resp = conn.getresponse()
-        raw = resp.read()
-        try:
-            return resp.status, json.loads(raw or b"null")
-        except ValueError:
-            return resp.status, {"raw": raw.decode("utf-8", "replace")}
-    finally:
-        conn.close()
 
 
 def upload_stream(port, path, total, timeout=300):

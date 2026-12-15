@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from harness import wait_health
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The routes used to be registered in src/server.cpp; the code-slimming
@@ -85,20 +86,6 @@ def paths_in_doc():
         if len(p) > 5:
             found.add(p)
     return found
-
-
-def wait_health(port, timeout=30.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def get(port, path, headers=None):

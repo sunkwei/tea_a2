@@ -32,36 +32,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from harness import free_port, wait_health
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # A marker from the embedded web UI: it proves the assets are compiled into
 # the binary, which is what makes the single-file deployment work.
 WEB_MARKER = b"<!DOCTYPE html>"
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-
-
-def wait_health(port, timeout=15.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/api/health")
-            if conn.getresponse().status == 200:
-                return True
-        except OSError:
-            pass
-        time.sleep(0.15)
-    return False
 
 
 def main():

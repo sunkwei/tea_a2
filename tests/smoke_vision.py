@@ -25,6 +25,7 @@ import threading
 import time
 import zlib
 from http.server import BaseHTTPRequestHandler
+from harness import free_port
 
 try:
     # Python 3.7+
@@ -98,17 +99,6 @@ class MockProvider(BaseHTTPRequestHandler):
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.end_headers()
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
 
 
 def main():

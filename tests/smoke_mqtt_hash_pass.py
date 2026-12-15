@@ -49,6 +49,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "sched"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import deny_writes, skip  # noqa: E402
 from mqtt_cli import MqttClient, MqttError  # noqa: E402  (the CLI's own client)
+from harness import find_binary, find_build, free_port
 
 results = []
 
@@ -61,49 +62,6 @@ MD5_EMPTY = "d41d8cd98f00b204e9800998ecf8427e"
 def check(name, ok, detail=""):
     results.append((name, bool(ok)))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def find_binary(build, name):
-    for candidate in (os.path.join(build, "bin", name + ".exe"), os.path.join(build, "bin", name),
-                      os.path.join(build, name + ".exe"), os.path.join(build, name)):
-        if os.path.isfile(candidate):
-            return candidate
-    return ""
-
-
-def find_build(argument):
-    """Where the broker binary is. The suite hands every test the agent
-    binary; the broker sits next to it in the same build directory."""
-    if os.path.isdir(argument):
-        return os.path.abspath(argument)
-    parent = os.path.dirname(os.path.abspath(argument))
-    if os.path.basename(parent) == "bin":
-        return os.path.dirname(parent)
-    return os.path.join(REPO_ROOT, "build")
-
-
-def free_port(low=0, high=0):
-    for _ in range(200):
-        if high:
-            port = random.randint(low, high)
-        else:
-            s = socket.socket()
-            try:
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
-            finally:
-                s.close()
-            return port
-        s = socket.socket()
-        try:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(("0.0.0.0", port))
-            return port
-        except OSError:
-            continue
-        finally:
-            s.close()
-    raise RuntimeError("no free port")
 
 
 def md5(text):

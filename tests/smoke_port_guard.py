@@ -40,6 +40,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import IS_WINDOWS, skip  # noqa: E402
+from harness import free_port
 
 CONFIG = """version: 1
 providers:
@@ -50,17 +51,6 @@ providers:
       m: {max_context_tokens: 32768, max_output_tokens: 256}
 settings: {}
 """
-
-
-def free_port():
-    while True:
-        port = random.randint(20000, 60000)
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
 
 
 def pid_alive(pid):

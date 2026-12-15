@@ -28,6 +28,7 @@ import time
 # not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import IS_WINDOWS, skip  # noqa: E402
+from harness import free_port
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent.exe")
@@ -38,19 +39,6 @@ results = []
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def free_port():
-    for _ in range(50):
-        s = socket.socket()
-        try:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        finally:
-            s.close()
-        if port > 1024:
-            return port
-    raise RuntimeError("no free port")
 
 
 def health(port, timeout=2.0):

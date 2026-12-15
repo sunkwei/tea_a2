@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from harness import free_port
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent")
@@ -31,23 +32,6 @@ results = []
 def check(name, ok, detail=""):
     results.append((name, ok))
     print(("PASS " if ok else "FAIL ") + name + (("  " + str(detail)) if (detail and not ok) else ""))
-
-
-def free_port(host="0.0.0.0"):
-    """A free port, found the way the agent will take it.
-
-    The address matters: on Linux a wildcard bind (0.0.0.0) and a bind on a
-    single address (127.0.0.1) exclude each other, and the exclusion
-    outlives the socket that caused it.  So the port is looked for on the
-    very address the agent is going to listen on - a port found on the
-    loopback cannot be taken by a wildcard bind, and the other way round.
-    """
-    s = socket.socket()
-    try:
-        s.bind((host, 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
 
 
 def local_ipv4():
@@ -121,7 +105,7 @@ def run(tmp, host, probe_host=None):
     ws = os.path.join(tmp, "ws_" + tag)
     os.makedirs(home, exist_ok=True)
     os.makedirs(ws, exist_ok=True)
-    port = free_port(host)
+    port = free_port(host=host)
     proc = subprocess.Popen(
         [EXE, "--host", host, "--port", str(port), "--tea-home", home, "--workspace", ws,
          "--log-level", "error", "--console-level", "error"],
