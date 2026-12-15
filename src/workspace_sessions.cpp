@@ -477,6 +477,15 @@ bool Workspace::gc_history(const HistoryGcLimits& limits, HistoryGcReport* repor
   const std::string traj_dir = path_join(run_dir_, "trajectories");
   const int64_t now_s = now_ms() / 1000;
   const bool do_it = !limits.dry_run;
+  // Both passes remove a session the same way: delete it unless this is a dry
+  // run; a failure is a note and the file is kept.
+  auto gc_remove_session = [&](const std::string& id) {
+    if (!do_it) return true;
+    std::string del_err;
+    if (delete_session(id, &del_err)) return true;
+    report->notes.push_back("cannot delete session " + id + ": " + del_err);
+    return false;
+  };
 
   // ---- what is there ----------------------------------------------------
   // One entry per session: the plain file wins over a stale compressed copy.
@@ -550,13 +559,7 @@ bool Workspace::gc_history(const HistoryGcLimits& limits, HistoryGcReport* repor
     for (std::size_t i = 0; i < sessions.size(); ++i) {
       const GcEntry& e = sessions[i];
       if (e.mtime.empty() || e.mtime >= age_cutoff) continue;
-      if (do_it) {
-        std::string del_err;
-        if (!delete_session(e.id, &del_err)) {
-          report->notes.push_back("cannot delete session " + e.id + ": " + del_err);
-          continue;
-        }
-      }
+      if (!gc_remove_session(e.id)) continue;
       report->sessions_removed++;
       report->removed_sessions.push_back(e.id);
       removed_ids.push_back(e.id);
@@ -633,13 +636,7 @@ bool Workspace::gc_history(const HistoryGcLimits& limits, HistoryGcReport* repor
         if (report->removed_sessions[k] == e.id) already_removed = true;
       }
       if (already_removed) continue;
-      if (do_it) {
-        std::string del_err;
-        if (!delete_session(e.id, &del_err)) {
-          report->notes.push_back("cannot delete session " + e.id + ": " + del_err);
-          continue;
-        }
-      }
+      if (!gc_remove_session(e.id)) continue;
       report->sessions_removed++;
       report->removed_sessions.push_back(e.id);
       size -= e.size;

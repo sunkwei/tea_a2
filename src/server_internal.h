@@ -2319,6 +2319,39 @@ struct ApiServer::Impl {
     return p;
   }
 
+  /// The provider a request body names (or the active one), checked for a
+  /// key: the 400/409 is sent here and the route stops.
+  const ProviderInfo* body_provider_or_error(const nlohmann::json& body,
+                                             httplib::Response& res) {
+    const std::string provider_name =
+        trim(json_string(body, "provider", config->active_provider));
+    const ProviderInfo* provider = config->provider(provider_name);
+    if (!provider) {
+      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
+      return nullptr;
+    }
+    if (!provider->has_key()) {
+      send_error(res, 409, "no_api_key",
+                 "provider '" + provider->name + "' has no api_key configured");
+      return nullptr;
+    }
+    return provider;
+  }
+
+  /// The tool calls of a chat result, in the shape the API returns them.
+  nlohmann::json tool_calls_json(const ChatResult& result) {
+    nlohmann::json calls = nlohmann::json::array();
+    for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
+      const ToolCall& call = result.tool_calls[i];
+      nlohmann::json c = nlohmann::json::object();
+      c["id"] = call.id;
+      c["name"] = call.name;
+      c["arguments"] = call.raw_arguments;
+      calls.push_back(c);
+    }
+    return calls;
+  }
+
   /// The workspace registry's entries, copied under `mu`.
   std::vector<WorkspaceEntry> snapshot_entries() {
     std::vector<WorkspaceEntry> entries;

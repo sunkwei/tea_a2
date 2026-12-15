@@ -220,18 +220,8 @@ idempotency_fingerprint(req.path, dump_json(fingerprint_body)), res));
        "no provider.yaml is configured yet; upload it in the web UI");
       return;
     }
-    const std::string provider_name =
-        trim(json_string(body, "provider", config->active_provider));
-    const ProviderInfo* provider = config->provider(provider_name);
-    if (!provider) {
-      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
-      return;
-    }
-    if (!provider->has_key()) {
-      send_error(res, 409, "no_api_key",
-       "provider '" + provider->name + "' has no api_key configured");
-      return;
-    }
+    const ProviderInfo* provider = body_provider_or_error(body, res);
+    if (!provider) return;
     // An unknown model name falls back to the provider's primary model, the same
     // way the agent does it, so a stale id is not a hard error.
     std::string model_name = trim(json_string(body, "model"));
@@ -370,15 +360,7 @@ replace_all(request.headers[i].second, "${session_id}", "");
       // thinking" can see that the field went out (and that it did not).
       j["knobs"] = knobs_to_json(request);
       if (!web_trail.empty()) j["web_tool_calls"] = web_trail;
-      nlohmann::json calls = nlohmann::json::array();
-      for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
-        const ToolCall& call = result.tool_calls[i];
-        nlohmann::json c = nlohmann::json::object();
-        c["id"] = call.id;
-        c["name"] = call.name;
-        c["arguments"] = call.raw_arguments;
-        calls.push_back(c);
-      }
+      nlohmann::json calls = tool_calls_json(result);
       j["tool_calls"] = calls;
       send_json(res, j);
       return;
@@ -425,15 +407,7 @@ done["elapsed_ms"] = result.elapsed_ms;
 done["usage"] = result.usage.to_json();
 done["knobs"] = knobs_to_json(request);
 if (!web_trail.empty()) done["web_tool_calls"] = web_trail;
-nlohmann::json calls = nlohmann::json::array();
-for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
-  const ToolCall& call = result.tool_calls[i];
-  nlohmann::json c = nlohmann::json::object();
-  c["id"] = call.id;
-  c["name"] = call.name;
-  c["arguments"] = call.raw_arguments;
-  calls.push_back(c);
-}
+nlohmann::json calls = tool_calls_json(result);
 done["tool_calls"] = calls;
 if (!result.ok) {
   done["error"] = result.error;

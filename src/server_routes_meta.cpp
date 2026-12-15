@@ -150,18 +150,8 @@ void ApiServer::Impl::handle_meta_call(const httplib::Request& req, httplib::Res
     // Which provider serves it: the named one, else the active one. The
     // independent search provider from the `search:` section is used as a
     // fallback by the tool itself, exactly as in a turn.
-    const std::string provider_name =
-        trim(json_string(body, "provider", config->active_provider));
-    const ProviderInfo* provider = config->provider(provider_name);
-    if (!provider) {
-      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
-      return;
-    }
-    if (!provider->has_key()) {
-      send_error(res, 409, "no_api_key",
-       "provider '" + provider->name + "' has no api_key configured");
-      return;
-    }
+    const ProviderInfo* provider = body_provider_or_error(body, res);
+    if (!provider) return;
 
     ToolContext ctx;
     ctx.config = config;
