@@ -202,12 +202,31 @@ providers:
   const ended = await waitFor(async () => await evalJs('window.teaState.streaming === false'), 30000);
   check('the parent turn finished', ended === true);
 
-  // ---- the subtask's session is in the session list -----------------------
+  // ---- the subtask's session is in the session list (3-level tree) -------
+  // 主题 → 第 1 次 subagent → 子任务会话：子会话不铺在顶层，两级都要展开。
   // The list refreshes a moment after the turn ends (the kernel writes the
   // subtask's session while the pool runs), so wait for it.
+  const expander = await waitFor(async () => {
+    return await evalJs(`!!document.querySelector('#session-list > .sess-item > .sess-kids-toggle')`);
+  }, 15000);
+  check('the topic that used the subagent pool offers to expand it', expander === true);
+  check('subagent sessions are not laid flat on the top level',
+    (await sessionRows()).every((r) => r.title.indexOf('subagent:') < 0),
+    JSON.stringify(await sessionRows()));
+  await evalJs(`document.querySelector('#session-list .sess-kids-toggle').click(); true`);
+  const runShown = await waitFor(async () => {
+    return await evalJs(`(function(){
+      var r = document.querySelector('#session-list .sess-run-head');
+      return !!(r && r.textContent.indexOf('第 1 次 subagent') >= 0 &&
+                r.textContent.indexOf('1 个子任务') >= 0);
+    })()`);
+  }, 5000);
+  check('level 2: the run shows up as 第 1 次 subagent with its subtask count', runShown === true,
+    await evalJs(`(document.querySelector('#session-list .sess-run-head') || {}).textContent || ''`));
+  await evalJs(`document.querySelector('#session-list .sess-run-head').click(); true`);
   const listed = await waitFor(async () => {
     const rows = await sessionRows();
-    return rows.some((r) => r.title.indexOf('subagent:') >= 0);
+    return rows.some((r) => r.title.indexOf('子任务乙') >= 0);
   }, 15000);
   check("the subtask's session is in the session list", listed,
     JSON.stringify(await sessionRows()));
@@ -232,7 +251,7 @@ providers:
     var rows = document.querySelectorAll('#session-list .sess-row');
     for (var i = 0; i < rows.length; i++) {
       var t = (rows[i].querySelector('.sess-title') || {}).textContent || '';
-      if (t.indexOf('subagent:') >= 0) { rows[i].click(); return true; }
+      if (t.indexOf('子任务乙') >= 0) { rows[i].click(); return true; }
     }
     return false;
   })()`);

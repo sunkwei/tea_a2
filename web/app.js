@@ -76,6 +76,9 @@
     files: { dir: '', entries: [], path: null, content: '', original: '', truncated: false, readOnly: false, preview: false, size: 0, search: null },
     /// 侧栏里的历史搜索（对话 + 轨迹）。null = 没在搜。
     sessionSearch: null,
+    /// 会话列表里子 agent 树的展开状态（key 见 sessOpenValue）：
+    /// "p:<父主题id>" 主题展开子 agent；"r:<父主题id>|<run id>" 一次 subagent 展开。
+    sessOpen: {},
     memory: [], memoryLimits: null, memoryEvicted: [], logsTimer: null, logsAutoScroll: true,
     // 主题页（knowledge/）：每页一个主题，agent 写、人也能改。
     knowledge: [], knowledgeCurrent: '', knowledgeOriginal: null,
@@ -3533,14 +3536,14 @@
     // 本轮结束时还没被采纳的消息：服务端已经把它们从队列里摘掉，这里放回输入框，
     // 而不是留在看不见的地方。停止/报错时同样成立——用户按了停止，就不该自动
     // 再发一轮，但打过的字必须还给他。
-    // 这一轮结束了：还在跑/还没排上的子任务按「被取消」算。
-    // 池子被中断时内核来不及发 done（计数会永远停在 0/N，看着像卡住）。
-    if (state.subagents.length) {
-      var settle = false;
-      state.subagents.forEach(function (t) {
-        if (t.status === 'pending' || t.status === 'running') { t.status = 'cancelled'; settle = true; }
-      });
-      if (settle) renderSubagents();
+    // 这一轮结束了：子 agent 的浮窗（跑马灯 + 抽屉）跟着收掉。浮窗只说明
+    // 「这一轮正在拆给子 agent 干」；轮次完了结论已经在父回答里，浮窗留在
+    // 对话上只会挡路。子会话还在会话列表里（「subagent: 标题」），随时能翻。
+    // 池子被中断时内核来不及发 done，不清理的话计数会永远停在 0/N 看着像卡住。
+    if (state.subagents.length || state.subagentOpen >= 0) {
+      state.subagents = [];
+      closeSubagent();
+      renderSubagents();
     }
     if (state.queueRestore.length) {
       var restoredCount = state.queueRestore.length;
@@ -5120,6 +5123,112 @@
     setTimeout(function () { target.classList.remove('hit'); }, 1700);
   }
 
+  /// 一条会话行 + 悬浮的改名/删除。`isChild` = 子 agent 会话（挂在主题下，
+  /// 标题去掉 "subagent: " 前缀）。返回 .sess-item 节点。
+  function sessionItemNode(s, isChild) {
+    var active = state.session && state.session.id === s.id;
+    var item = el('div', 'sess-item' + (isChild ? ' sess-child' : '') + (active ? ' active' : ''));
+    item.dataset.id = s.id;
+
+    // 「进行中」只标在**你没在跟随**的会话上：正跟着的那一轮已经在屏幕上直播了，
+    // 再挂一个标记只会让人以为有两处。
+    var running = !!state.running[s.id] && !(active && state.streaming);
+    var row = el('button', 'sess-row' + (active ? ' active' : ''));
+    row.type = 'button';
+    // 不再因为"这一页正在生成"就禁用整个列表：多主题并行时你要能随时看别的
+    // 主题（服务端那一轮照跑，见 openSession 里的自动离开）。
+    var shown = s.title || s.id;
+    if (isChild && shown.indexOf('subagent: ') === 0) shown = shown.slice('subagent: '.length);
+    row.appendChild(el('span', 'sess-title', shown));
+    var meta = el('span', 'sess-meta');
+    meta.appendChild(el('span', null, fmtRelTime(s.updated_at || s.created_at) || '—'));
+    if (s.message_count != null) {
+      meta.appendChild(el('span', null, '·'));
+      meta.appendChild(el('span', null, s.message_count + ' 条'));
+    }
+    // 任务进度：侧栏一眼能看出哪个会话还没做完（3/7），不用点进去。
+    if (s.todo_total > 0) {
+      meta.appendChild(el('span', null, '·'));
+      var chip = el('span', 'sess-todo' + (s.todo_done >= s.todo_total ? ' done' : ''),
+        s.todo_done + '/' + s.todo_total);
+      chip.title = '任务进度：' + s.todo_done + ' / ' + s.todo_total + ' 完成';
+      meta.appendChild(chip);
+    }
+    // 服务端还在跑的那一轮：任何浏览器发起的都标出来，点一下才接上（不会自动
+    // 把你从别的主题里拽走）。离开过的那一轮加一句"你已离开"。
+    if (running) {
+      meta.appendChild(el('span', 'sess-running',
+        state.detached === s.id ? '· 进行中（你已离开）' : '· 进行中'));
+    }
+    row.appendChild(meta);
+    row.title = (s.title || s.id) + '\n' + fmtTime(s.updated_at || s.created_at) +
+      ' · ' + (s.message_count || 0) + ' 条消息\n' +
+      (running ? '这一轮正在进行，点击接上直播' : '点击切换会话');
+    row.onclick = function () {
+      // 已经在这个会话上跟随直播：再点一下等于刷新，不打断。
+      if (state.streaming && active) return;
+      openSession(s.id);
+    };
+    item.appendChild(row);
+
+    var tools = el('div', 'sess-tools');
+    var ren = btn('sess-tool', '改名', function (e) {
+      e.stopPropagation();
+      if (!running) renameSessionDialog(s);
+    });
+    // 服务端会拒绝（409 turn_running）：worker 手里那份 Session 会把改名/删除
+    // 覆盖掉。这里直接禁用，省掉一次"点了没反应"。
+    ren.title = running ? '这一轮还在跑：结束或停止后再改名' : '重命名会话';
+    ren.disabled = running;
+    var del = btn('sess-tool danger', '删除', function (e) {
+      e.stopPropagation();
+      if (!running) deleteSessionDialog(s);
+    });
+    del.title = running ? '这一轮还在跑：结束或停止后再删除' : '删除会话';
+    del.disabled = running;
+    tools.appendChild(ren);
+    tools.appendChild(del);
+    item.appendChild(tools);
+    return item;
+  }
+
+  /// 展开状态：key 见 `p:<父主题id>` / `r:<父主题id>|<run id>`。没记过就用
+  /// auto（正在看的那个子会话那条路径默认展开）。
+  function sessOpenValue(key, auto) {
+    if (Object.prototype.hasOwnProperty.call(state.sessOpen, key)) return !!state.sessOpen[key];
+    return !!auto;
+  }
+
+  /// 把一个主题的子 agent 会话按「次」分组：一次 toolkit_subagent 调用
+  /// （subagent_run）一组，组内按 subagent_index 排。
+  function subagentRuns(children) {
+    var runs = [], byKey = {};
+    children.forEach(function (c) {
+      var key = c.subagent_run || '';
+      var run = byKey[key];
+      if (!run) {
+        run = { key: key, items: [], created_at: c.created_at || '' };
+        byKey[key] = run; runs.push(run);
+      }
+      run.items.push(c);
+      if (c.created_at && (!run.created_at || c.created_at < run.created_at)) run.created_at = c.created_at;
+    });
+    runs.forEach(function (run) {
+      run.items.sort(function (a, b) {
+        var ai = num(a.subagent_index), bi = num(b.subagent_index);
+        if (ai !== bi) return ai - bi;
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      });
+    });
+    runs.sort(function (a, b) {
+      if ((a.key === '') !== (b.key === '')) return a.key === '' ? 1 : -1;   // 没有 run id 的旧数据排最后
+      return String(a.created_at).localeCompare(String(b.created_at));
+    });
+    return runs;
+  }
+
+  /// 会话树：主题 → 第 N 次 subagent → 子任务会话（点开看内容）。
+  /// 子 agent 会话（有 subagent_parent）不铺在主题列表里，挂在派它出来的主题下。
   function renderSessions() {
     var box = $('session-list');
     clear(box);
@@ -5127,70 +5236,62 @@
     // 搜索结果接管这个列表：位置不变，读起来还是「会话列表」。
     if (state.sessionSearch) { renderSessionSearchResults(box, state.sessionSearch); return; }
     if (!state.sessions.length) { box.appendChild(el('div', 'empty-note', '暂无会话，点击上方 ＋ 新建')); return; }
+    var byId = {};
+    state.sessions.forEach(function (s) { byId[s.id] = s; });
+    var kids = {};
     state.sessions.forEach(function (s) {
-      var active = state.session && state.session.id === s.id;
-      var item = el('div', 'sess-item' + (active ? ' active' : ''));
-      item.dataset.id = s.id;
-
-      // 「进行中」只标在**你没在跟随**的会话上：正跟着的那一轮已经在屏幕上直播了，
-      // 再挂一个标记只会让人以为有两处。
-      var running = !!state.running[s.id] && !(active && state.streaming);
-      var row = el('button', 'sess-row' + (active ? ' active' : ''));
-      row.type = 'button';
-      // 不再因为"这一页正在生成"就禁用整个列表：多主题并行时你要能随时看别的
-      // 主题（服务端那一轮照跑，见 openSession 里的自动离开）。
-      row.appendChild(el('span', 'sess-title', s.title || s.id));
-      var meta = el('span', 'sess-meta');
-      meta.appendChild(el('span', null, fmtRelTime(s.updated_at || s.created_at) || '—'));
-      if (s.message_count != null) {
-        meta.appendChild(el('span', null, '·'));
-        meta.appendChild(el('span', null, s.message_count + ' 条'));
-      }
-      // 任务进度：侧栏一眼能看出哪个会话还没做完（3/7），不用点进去。
-      if (s.todo_total > 0) {
-        meta.appendChild(el('span', null, '·'));
-        var chip = el('span', 'sess-todo' + (s.todo_done >= s.todo_total ? ' done' : ''),
-          s.todo_done + '/' + s.todo_total);
-        chip.title = '任务进度：' + s.todo_done + ' / ' + s.todo_total + ' 完成';
-        meta.appendChild(chip);
-      }
-      // 服务端还在跑的那一轮：任何浏览器发起的都标出来，点一下才接上（不会自动
-      // 把你从别的主题里拽走）。离开过的那一轮加一句"你已离开"。
-      if (running) {
-        meta.appendChild(el('span', 'sess-running',
-          state.detached === s.id ? '· 进行中（你已离开）' : '· 进行中'));
-      }
-      row.appendChild(meta);
-      row.title = (s.title || s.id) + '\n' + fmtTime(s.updated_at || s.created_at) +
-        ' · ' + (s.message_count || 0) + ' 条消息\n' +
-        (running ? '这一轮正在进行，点击接上直播' : '点击切换会话');
-      row.onclick = function () {
-        // 已经在这个会话上跟随直播：再点一下等于刷新，不打断。
-        if (state.streaming && active) return;
-        openSession(s.id);
-      };
-      item.appendChild(row);
-
-      var tools = el('div', 'sess-tools');
-      var ren = btn('sess-tool', '改名', function (e) {
-        e.stopPropagation();
-        if (!running) renameSessionDialog(s);
-      });
-      // 服务端会拒绝（409 turn_running）：worker 手里那份 Session 会把改名/删除
-      // 覆盖掉。这里直接禁用，省掉一次"点了没反应"。
-      ren.title = running ? '这一轮还在跑：结束或停止后再改名' : '重命名会话';
-      ren.disabled = running;
-      var del = btn('sess-tool danger', '删除', function (e) {
-        e.stopPropagation();
-        if (!running) deleteSessionDialog(s);
-      });
-      del.title = running ? '这一轮还在跑：结束或停止后再删除' : '删除会话';
-      del.disabled = running;
-      tools.appendChild(ren);
-      tools.appendChild(del);
-      item.appendChild(tools);
+      var p = s.subagent_parent;
+      if (p && p !== s.id && byId[p]) (kids[p] = kids[p] || []).push(s);
+    });
+    state.sessions.forEach(function (s) {
+      var p = s.subagent_parent;
+      if (p && p !== s.id && byId[p]) return;      // 子任务：在父主题下面画
+      var item = sessionItemNode(s, false);
+      if (kids[s.id] && kids[s.id].length) appendSubagentTree(item, s, kids[s.id]);
       box.appendChild(item);
     });
+  }
+
+  /// 主题下面的子 agent 树：一级「子 agent N 次」，展开后每次一行，再展开是子任务会话。
+  function appendSubagentTree(item, parent, children) {
+    var runs = subagentRuns(children);
+    var cur = state.session && state.session.subagent_parent === parent.id ? state.session : null;
+    var pkey = 'p:' + parent.id;
+    var openP = sessOpenValue(pkey, !!cur);
+    var toggle = btn('sess-kids-toggle', '', function (e) {
+      e.stopPropagation();
+      state.sessOpen[pkey] = !openP;
+      renderSessions();
+    });
+    toggle.appendChild(el('span', 'sess-expand-arrow', openP ? '▾' : '▸'));
+    toggle.appendChild(el('span', 'sess-kids-text',
+      '子 agent ' + runs.length + ' 次 · ' + children.length + ' 个'));
+    toggle.title = (openP ? '收起' : '展开') + '这个主题的子 agent：' + runs.length + ' 次调用，' +
+      children.length + ' 个子任务';
+    item.appendChild(toggle);
+    if (!openP) return;
+    var wrap = el('div', 'sess-kids');
+    runs.forEach(function (run, i) {
+      var rkey = 'r:' + parent.id + '|' + run.key;
+      var autoR = !!cur && (cur.subagent_run || '') === run.key;
+      var openR = sessOpenValue(rkey, autoR);
+      var head = btn('sess-run-head', '', function (e) {
+        e.stopPropagation();
+        state.sessOpen[rkey] = !openR;
+        renderSessions();
+      });
+      head.appendChild(el('span', 'sess-expand-arrow', openR ? '▾' : '▸'));
+      head.appendChild(el('span', 'sess-run-label', '第 ' + (i + 1) + ' 次 subagent'));
+      head.appendChild(el('span', 'sess-run-count', run.items.length + ' 个子任务' +
+        (run.created_at ? ' · ' + fmtRelTime(run.created_at) : '')));
+      head.title = (openR ? '收起' : '展开') + '这一次 subagent 的子任务';
+      wrap.appendChild(head);
+      if (!openR) return;
+      var sub = el('div', 'sess-run-list');
+      run.items.forEach(function (c) { sub.appendChild(sessionItemNode(c, true)); });
+      wrap.appendChild(sub);
+    });
+    item.appendChild(wrap);
   }
   // 删除/改名后统一走 loadSessions()：它重排列表并保持当前会话高亮。
   function deleteSessionDialog(s) {

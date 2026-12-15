@@ -279,6 +279,12 @@ providers:
   check('the parent turn finished', ended === true);
   await sleep(500);
   check('a finished turn leaves no drawer open', (await drawer()) === null);
+  const bandGone = await evalJs(`(function(){
+    var p = document.getElementById('subagent-panel');
+    return (!p || p.classList.contains('hidden')) &&
+           (!window.teaState || (window.teaState.subagents || []).length === 0);
+  })()`);
+  check('a finished turn takes the subagent band away', bandGone === true);
   const stillThere = await evalJs(`(function(){
     var m = document.getElementById('messages');
     return m ? m.textContent.indexOf('MERGED') >= 0 : false;

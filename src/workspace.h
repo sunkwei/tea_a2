@@ -617,8 +617,13 @@ class Workspace {
   /// subtask of a subagent pool, see docs/multi_agent.md §12). It keeps the
   /// lineage visible and keeps the subtask out of the "other conversations"
   /// block: a subtask is work, not a conversation with a person.
+  /// `subagent_run` is the pool run the subtask belongs to (one toolkit_subagent
+  /// call = one run; all its subtasks share the id) and `subagent_index` is the
+  /// 1-based position of the subtask in that run's plan.
   bool create_session(const std::string& title, Session* out, std::string* err,
-                      const std::string& subagent_parent = std::string()) const;
+                      const std::string& subagent_parent = std::string(),
+                      const std::string& subagent_run = std::string(),
+                      int subagent_index = 0) const;
   bool delete_session(const std::string& id, std::string* err) const;
   /// Clean the history of this workspace: drop what is too old, gzip what is
   /// cold, and - when the run_dir is over its budget - drop the oldest

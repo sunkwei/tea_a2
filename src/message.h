@@ -172,6 +172,12 @@ struct SessionInfo {
   /// conversation with a person, and quoting it back into the parent's prompt
   /// would hand the parent a copy of the very prompt it wrote.
   std::string subagent_parent;
+  /// One toolkit_subagent call is one pool run; every subtask session of that
+  /// run shares this id. The sidebar groups the subtasks by it ("第 N 次
+  /// subagent", docs/multi_agent.md §12.5). Empty for an ordinary session.
+  std::string subagent_run;
+  /// 1-based position of the subtask within its run (0 = unknown).
+  int subagent_index = 0;
 
   nlohmann::json to_json() const;
   static SessionInfo from_json(const nlohmann::json& j);

@@ -417,6 +417,9 @@ ToolResult tool_subagent(const nlohmann::json& arguments, const ToolContext& ctx
   }
 
   const int total = static_cast<int>(tasks.size());
+  // One id for this pool run: the subtask sessions share it, so the sidebar can
+  // group "第 N 次 subagent" and its subtasks (docs/multi_agent.md §12.5).
+  const std::string run_id = make_id("sa_");
   LOG_INFO("subagent: ", total, " subtask(s), pool ", pool_size, ", goal: ",
            truncate_utf8(goal, 200));
 
@@ -463,7 +466,8 @@ ToolResult tool_subagent(const nlohmann::json& arguments, const ToolContext& ctx
     // work, not a conversation - and quoting the parent's turns back into it
     // would break the closed prompt it was given).
     if (!ctx.workspace->create_session(title, &child_session, &err,
-                                      ctx.session->info.id)) {
+                                       ctx.session->info.id, run_id,
+                                       static_cast<int>(index) + 1)) {
       outcome.error = "cannot create the subtask's session: " + err;
       return;
     }

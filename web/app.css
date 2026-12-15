@@ -1381,6 +1381,21 @@ button{font-family:inherit}
 .sess-todo.done{color:var(--dsw-alias-state-success-primary);
   border-color:var(--dsw-alias-state-success-primary)}
 .sess-tool:disabled{opacity:.4;cursor:not-allowed}
+/* 会话列表里的子 agent 树：主题 → 第 N 次 subagent → 子任务会话 */
+.sess-kids-toggle,.sess-run-head{
+  display:flex;align-items:center;gap:5px;width:100%;border:0;background:none;border-radius:6px;
+  color:var(--dsw-alias-label-caption);font-size:11px;line-height:16px;text-align:left;cursor:pointer;
+}
+.sess-kids-toggle{padding:2px 8px 6px}
+.sess-run-head{padding:2px 6px}
+.sess-kids-toggle:hover,.sess-run-head:hover{color:var(--dsw-alias-label-secondary)}
+.sess-expand-arrow{flex:0 0 auto;width:10px;font-size:10px;text-align:center}
+.sess-kids{margin:0 0 4px 12px;padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3)}
+.sess-run-label{flex:0 0 auto;white-space:nowrap}
+.sess-run-count{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-caption)}
+.sess-run-list{margin:2px 0 4px 4px}
+.sess-item.sess-child .sess-row{min-height:34px;padding:4px 8px}
+.sess-item.sess-child .sess-title{font-size:12px}
 
 /* ---------- markdown：图片 / 表格 ---------- */
 .md .md-figure{display:block;margin:0 0 12px;max-width:100%}

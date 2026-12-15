@@ -110,6 +110,14 @@ std::vector<SessionInfo> Workspace::list_sessions() const {
         if (sub_it != j.end() && sub_it->is_string()) {
           s.subagent_parent = sub_it->get<std::string>();
         }
+        auto run_it = j.find("subagent_run");
+        if (run_it != j.end() && run_it->is_string()) {
+          s.subagent_run = run_it->get<std::string>();
+        }
+        auto run_idx_it = j.find("subagent_index");
+        if (run_idx_it != j.end() && run_idx_it->is_number()) {
+          s.subagent_index = run_idx_it->get<int>();
+        }
         if (s.title.empty()) s.title = "会话 " + s.id;
         if (s.updated_at.empty()) s.updated_at = files[i].mtime;
         if (s.created_at.empty()) s.created_at = s.updated_at;
@@ -156,6 +164,14 @@ bool Workspace::load_session(const std::string& id, Session* out, std::string* e
   auto sub_it = j.find("subagent_parent");
   if (sub_it != j.end() && sub_it->is_string()) {
     out->info.subagent_parent = sub_it->get<std::string>();
+  }
+  auto run_it = j.find("subagent_run");
+  if (run_it != j.end() && run_it->is_string()) {
+    out->info.subagent_run = run_it->get<std::string>();
+  }
+  auto run_idx_it = j.find("subagent_index");
+  if (run_idx_it != j.end() && run_idx_it->is_number()) {
+    out->info.subagent_index = run_idx_it->get<int>();
   }
   auto summary_it = j.find("summary");
   if (summary_it != j.end() && summary_it->is_string()) {
@@ -214,6 +230,12 @@ bool Workspace::save_session(const Session& session, std::string* err) const {
   if (session.info.fork_turn > 0) j["fork_turn"] = session.info.fork_turn;
   if (!session.info.subagent_parent.empty()) {
     j["subagent_parent"] = session.info.subagent_parent;
+  }
+  if (!session.info.subagent_run.empty()) {
+    j["subagent_run"] = session.info.subagent_run;
+  }
+  if (session.info.subagent_index > 0) {
+    j["subagent_index"] = session.info.subagent_index;
   }
   nlohmann::json msgs = nlohmann::json::array();
   for (std::size_t i = 0; i < session.messages.size(); ++i) {
@@ -387,7 +409,9 @@ bool Workspace::save_todos(const std::string& session_id, const std::vector<Todo
 }
 
 bool Workspace::create_session(const std::string& title, Session* out, std::string* err,
-                               const std::string& subagent_parent) const {
+                               const std::string& subagent_parent,
+                               const std::string& subagent_run,
+                               int subagent_index) const {
   StateLock lock(state_mutex());
   Session s;
   s.info.id = make_id("s_");
@@ -396,6 +420,8 @@ bool Workspace::create_session(const std::string& title, Session* out, std::stri
   s.info.updated_at = s.info.created_at;
   s.info.message_count = 0;
   s.info.subagent_parent = subagent_parent;
+  s.info.subagent_run = subagent_run;
+  s.info.subagent_index = subagent_index;
   if (!save_session(s, err)) return false;
   *out = s;
   return true;
