@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
-from harness import call, free_port, system_prompt, wait_health
+from harness import call, free_port, run_turn, system_prompt, wait_health
 
 try:
     # Python 3.7+
@@ -154,31 +154,6 @@ class MockProvider(BaseHTTPRequestHandler):
                             "call_overflow")
         else:
             self._content("plain answer")
-
-
-def run_turn(port, workspace_id, scenario):
-    """One full SSE turn; returns the events."""
-    body = {"workspace_id": workspace_id, "message": "SCENARIO=" + scenario}
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
-    conn.request("POST", "/api/chat", body=json.dumps(body),
-                 headers={"Content-Type": "application/json"})
-    resp = conn.getresponse()
-    events = []
-    while True:
-        line = resp.readline()
-        if not line:
-            break
-        line = line.strip()
-        if not line.startswith(b"data: "):
-            continue
-        data = line[6:]
-        if data == b"[DONE]":
-            break
-        try:
-            events.append(json.loads(data))
-        except ValueError:
-            continue
-    return events
 
 
 def tool_results(events):
