@@ -5828,38 +5828,49 @@
   }
 
   function openAddWorkspaceForm(isEmpty) {
-    var body = el('div');
-    body.appendChild(el('div', 'desc', (isEmpty
+    // 两列：左边是目录浏览器（网页里画的，见 makeDirBrowser），右边是说明、
+    // 路径/名称输入框和「取消 / 添加」。以前是单列，在带鱼屏上又高又瘦，
+    // 两边空着还得多滚。窄屏退回一列（见 app.css 的 .ws-add 媒体查询）。
+    var body = el('div', 'ws-add');
+    var left = el('div', 'ws-add-left');
+    var right = el('div', 'ws-add-right');
+    body.appendChild(left);
+    body.appendChild(right);
+
+    right.appendChild(el('div', 'desc', (isEmpty
       ? '输入项目目录的完整路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project。'
       : '输入项目目录的完整路径（绝对路径），例如 C:\\Users\\me\\project 或 /home/me/project；目录不存在时会问你是否创建。')
       + '用 ~ 或 $HOME 开头也行（会展开成服务端那台机器的用户目录）。'
-      + '上面的目录浏览器列的是**服务端这台机器**上的目录 —— 选出来的路径后端一定打得开。'));
+      + '左边的目录浏览器列的是服务端这台机器上的目录 —— 选出来的路径后端一定打得开。'));
     var pathInput = el('input', 'ta'), nameInput = el('input', 'ta');
     pathInput.type = 'text'; pathInput.placeholder = 'C:\\Users\\me\\project';
     pathInput.autocomplete = 'off'; pathInput.spellcheck = false;
     nameInput.type = 'text'; nameInput.placeholder = 'project';
 
-    // 目录浏览器（网页里画的，见 makeDirBrowser）在上面，下面是它挑中的结果：
-    // 真正登记工作区还要点「添加」—— 挑错了还能改。
-    body.appendChild(makeDirBrowser(pathInput, function (picked) {
+    // 目录浏览器在左边，右边是它挑中的结果：真正登记工作区还要点「添加」——
+    // 挑错了还能改。
+    left.appendChild(makeDirBrowser(pathInput, function (picked) {
       pathInput.value = picked;
       errorNode.textContent = '';
       if (!nameInput.value.trim()) nameInput.value = deriveWorkspaceName(picked);
       pathInput.focus();
     }));
 
-    body.appendChild(fieldInput('路径', pathInput));
-    body.appendChild(fieldInput('名称（可选）', nameInput));
+    right.appendChild(fieldInput('路径', pathInput));
+    right.appendChild(fieldInput('名称（可选）', nameInput));
 
     // 提示写在表单里，不用 toast：toast 会自己消失，用户来不及对照自己敲的路径，
     // 而且对话框要一直开着，改一个字符就能重试。
     var errorNode = el('div', 'form-error');
-    body.appendChild(errorNode);
+    right.appendChild(errorNode);
     var showError = function (msg) {
       errorNode.textContent = msg;
       pathInput.focus(); pathInput.select();
     };
     pathInput.addEventListener('input', function () { errorNode.textContent = ''; });
+
+    // openDialog 把「取消 / 添加」按钮条放进这个槽里，而不是对话框底部。
+    right.appendChild(el('div', 'ws-add-actions'));
 
     confirmDialog('添加工作区', body, '添加', function () {
       var p = pathInput.value.trim();
@@ -6000,7 +6011,9 @@
     d.appendChild(bodyNode);
     var bar = el('div', 'actions');
     (actions || []).forEach(function (a) { bar.appendChild(btn('btn' + (a.primary ? ' primary' : ''), a.label, a.onClick)); });
-    d.appendChild(bar);
+    // 表单可以把按钮条收进自己的栏里（两列的添加工作区表单）；其余对话框放底部。
+    var slot = bodyNode && bodyNode.querySelector ? bodyNode.querySelector('.ws-add-actions') : null;
+    (slot || d).appendChild(bar);
     $('overlay').classList.remove('hidden');
   }
   function closeDialog() {

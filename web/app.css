@@ -1266,6 +1266,17 @@ button{font-family:inherit}
 .ws-browse-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .ws-browse-empty{padding:6px 10px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-caption)}
 .ws-browse-use{margin:8px 10px}
+/* 添加工作区对话框：两列 —— 左边目录浏览器，右边说明 + 路径/名称 + 取消/添加。
+   单列时在带鱼屏上太高太瘦，两边空着还得多滚。窄屏退回一列。 */
+.dialog:has(.ws-add){width:min(880px,94vw)}
+.ws-add{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+.ws-add-left,.ws-add-right{min-width:0}
+.ws-add-left .ws-browse{margin:0}
+.ws-add .ws-browse-list{max-height:min(48vh,320px)}
+.ws-add-right .desc{margin-bottom:10px}
+@media (max-width:720px){
+  .ws-add{grid-template-columns:1fr}
+}
 /* 危险操作（销毁）：红色边框 + 红色主按钮，和普通卡片区分开 */
 .danger-card{border-color:var(--dsw-alias-state-error-primary)}
 .btn.danger{
