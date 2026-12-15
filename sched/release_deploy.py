@@ -406,10 +406,39 @@ def parse_sums(text):
     return sums
 
 
+def sums_basename(name):
+    """只留文件名：`release/x.zip` / `./x.zip` / `/a/b/x.zip` 都是 `x.zip`。"""
+    return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def lookup_digest(sums, sums_name):
+    """在 SHA256SUMS.txt 里找 sums_name 的校验值：先按全名，再按文件名。
+
+    条目可能带目录前缀（`release/tea_a2-1.12.9.zip`）—— 那是在 release/
+    目录**外面**跑 `sha256sum` 生成出来的写法，不是「另有一个文件」。名字
+    前面的目录部分不是要比的东西：1.12.8 / 1.12.9 发出的校验文件就带前缀，
+    而这里按附件自己的名字查表 ⇒ 查不到 ⇒ 报「校验不了，不装」⇒ 现场每台
+    机器的自更新全停（VPS 连失败 4 次，1.12.8 / 1.12.9 都没装上）。
+    同一个文件名出现多条、值还不一样 ⇒ 拒绝：不知道该信哪个，宁可不动。
+    """
+    if sums_name in sums:
+        return sums[sums_name]
+    base = sums_basename(sums_name)
+    hits = {digest for name, digest in sums.items()
+            if sums_basename(name) == base}
+    if not hits:
+        return None
+    if len(hits) > 1:
+        raise SystemExit(
+            "SHA256SUMS.txt 里 %s 有 %d 个不同的校验值，不知道该信哪个，不装。"
+            % (base, len(hits)))
+    return hits.pop()
+
+
 def verify(archive, sums_name, sums_text):
     """按 SHA256SUMS.txt 校验下载到的包。"""
     sums = parse_sums(sums_text)
-    expected = sums.get(sums_name)
+    expected = lookup_digest(sums, sums_name)
     if expected is None:
         raise SystemExit(
             "SHA256SUMS.txt 里没有 %s 这一条，校验不了，不装。" % sums_name)

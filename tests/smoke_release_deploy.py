@@ -22,6 +22,7 @@ servers on localhost.
 
     python3 tests/smoke_release_deploy.py
 """
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -316,6 +317,103 @@ def test_same_host_redirect_keeps_token():
           seen.get("auth") == "token SECRET123", seen.get("auth"))
 
 
+# ------------------------------------------------- SHA256SUMS 的名字形态
+
+
+def _sums_archive(tmp):
+    """造一个假归档，返回 (路径, 它的 sha256)。"""
+    path = os.path.join(tmp, "tea_a2-1.12.9.zip")
+    data = b"this is not really a zip"
+    with open(path, "wb") as f:
+        f.write(data)
+    return path, hashlib.sha256(data).hexdigest()
+
+
+def _expect_refusal(name, fn):
+    try:
+        fn()
+        check(name, False, "no exception raised")
+    except SystemExit:
+        check(name, True)
+    except Exception as exc:  # noqa: BLE001 - 想看见「抛了别的什么」
+        check(name, False, repr(exc))
+
+
+def test_prefixed_sums_entry_still_verifies():
+    """`release/tea_a2-1.12.9.zip` 这样的条目必须能校验通过。
+
+    1.12.8 / 1.12.9 发版时 SHA256SUMS.txt 是在仓库根目录用
+    `sha256sum release/tea_a2-<版本>.zip` 生成的，条目带了目录前缀；
+    verify() 按附件自己的名字精确查表 ⇒ 查不到 ⇒ 报「校验不了，不装」⇒
+    每台机器的自更新全卡死（VPS 连失败 4 次，1.12.8 / 1.12.9 都没装上）。
+    条目里的目录部分不是要比的东西。
+    """
+    tmp = tempfile.mkdtemp(prefix="a2_sums_")
+    try:
+        archive, digest = _sums_archive(tmp)
+        text = "%s  release/tea_a2-1.12.9.zip\n" % digest
+        try:
+            got = RD.verify(archive, "tea_a2-1.12.9.zip", text)
+            check("a release/-prefixed sums entry still verifies",
+                  got == digest, got)
+        except SystemExit as exc:
+            check("a release/-prefixed sums entry still verifies", False, exc)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_dot_slash_sums_entry_still_verifies():
+    """`./tea_a2-1.12.9.zip` 也一样：`sha256sum ./*.zip` 就会这么写。"""
+    tmp = tempfile.mkdtemp(prefix="a2_sums_")
+    try:
+        archive, digest = _sums_archive(tmp)
+        text = "%s  ./tea_a2-1.12.9.zip\n" % digest
+        try:
+            got = RD.verify(archive, "tea_a2-1.12.9.zip", text)
+            check("a ./-prefixed sums entry still verifies", got == digest, got)
+        except SystemExit as exc:
+            check("a ./-prefixed sums entry still verifies", False, exc)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_sums_entry_for_another_file_still_refuses():
+    """真的没有这一条 ⇒ 还是要拒绝（别把宽松写成「什么都能过」）。"""
+    tmp = tempfile.mkdtemp(prefix="a2_sums_")
+    try:
+        archive, digest = _sums_archive(tmp)
+        text = "%s  release/tea_a2-1.12.7.zip\n" % digest
+        _expect_refusal("a sums file without this asset still refuses",
+                        lambda: RD.verify(archive, "tea_a2-1.12.9.zip", text))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_prefixed_entry_with_wrong_digest_still_refuses():
+    """前缀能让名字对上，但**值**不对 ⇒ 仍然拒绝。"""
+    tmp = tempfile.mkdtemp(prefix="a2_sums_")
+    try:
+        archive, _digest = _sums_archive(tmp)
+        text = "%s  release/tea_a2-1.12.9.zip\n" % ("0" * 64)
+        _expect_refusal("a prefixed entry with the wrong digest still refuses",
+                        lambda: RD.verify(archive, "tea_a2-1.12.9.zip", text))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_ambiguous_sums_basenames_refuse():
+    """同一个文件名出现两次、值还不一样 ⇒ 不知道信哪个，拒绝。"""
+    tmp = tempfile.mkdtemp(prefix="a2_sums_")
+    try:
+        archive, digest = _sums_archive(tmp)
+        text = ("%s  a/tea_a2-1.12.9.zip\n%s  b/tea_a2-1.12.9.zip\n"
+                % (digest, "1" * 64))
+        _expect_refusal("two different digests for one basename refuse",
+                        lambda: RD.verify(archive, "tea_a2-1.12.9.zip", text))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_browser_route_first()
     test_falls_back_to_api_endpoint()
@@ -325,6 +423,11 @@ def main():
     test_all_routes_fail_refuses()
     test_redirect_to_other_host_drops_token()
     test_same_host_redirect_keeps_token()
+    test_prefixed_sums_entry_still_verifies()
+    test_dot_slash_sums_entry_still_verifies()
+    test_sums_entry_for_another_file_still_refuses()
+    test_prefixed_entry_with_wrong_digest_still_refuses()
+    test_ambiguous_sums_basenames_refuse()
 
     failed = [n for n, ok in results if not ok]
     print("\n%d/%d passed" % (len(results) - len(failed), len(results)))
