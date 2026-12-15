@@ -252,15 +252,8 @@ void ApiServer::Impl::handle_session_root_4(const httplib::Request& req, httplib
 void ApiServer::Impl::handle_session_root_5(const httplib::Request& req, httplib::Response& res) {
   Workspace ws;
   std::string err;
-  if (!find_session_workspace(req.matches[1].str(), &ws, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
   Session session;
-  if (!ws.load_session(req.matches[1].str(), &session, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
+  if (!route_session(req, res, &ws, &session, &err)) return;
   nlohmann::json messages = nlohmann::json::array();
   for (std::size_t i = 0; i < session.messages.size(); ++i) {
     messages.push_back(session.messages[i].to_store());
@@ -297,15 +290,8 @@ void ApiServer::Impl::handle_session_root_5(const httplib::Request& req, httplib
 void ApiServer::Impl::handle_session_root_6(const httplib::Request& req, httplib::Response& res) {
   Workspace ws;
   std::string err;
-  if (!find_session_workspace(req.matches[1].str(), &ws, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
   Session session;
-  if (!ws.load_session(req.matches[1].str(), &session, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
+  if (!route_session(req, res, &ws, &session, &err)) return;
   // The download menu asks for a slice of the conversation: one turn
   // ("会话") or the whole topic ("主题"), with the questions and the
   // answers or with everything in between. Without those parameters
@@ -445,10 +431,7 @@ void ApiServer::Impl::handle_session_root_8(const httplib::Request& req, httplib
   if (!parse_json_body(req, &body, res)) return;
   Workspace ws;
   std::string err;
-  if (!find_session_workspace(req.matches[1].str(), &ws, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
+  if (!route_session_workspace(req, res, &ws, &err)) return;
   // A running turn owns its Session copy and writes it back wholesale,
   // so an edit made here would be undone by the worker's next save -
   // or, worse, the worker's save would be undone by this one. Refuse
@@ -461,10 +444,7 @@ void ApiServer::Impl::handle_session_root_8(const httplib::Request& req, httplib
     return;
   }
   Session session;
-  if (!ws.load_session(req.matches[1].str(), &session, &err)) {
-    send_error(res, 404, "not_found", err);
-    return;
-  }
+  if (!load_session_or_404(&ws, req.matches[1].str(), &session, res, &err)) return;
   if (body.contains("items")) {
     if (!body["items"].is_array()) {
       send_error(res, 400, "bad_request", "'items' must be an array");
@@ -563,10 +543,7 @@ void ApiServer::Impl::handle_session_root_8(const httplib::Request& req, httplib
 void ApiServer::Impl::handle_session_root_9(const httplib::Request& req, httplib::Response& res) {
      Workspace ws;
      std::string err;
-     if (!find_session_workspace(req.matches[1].str(), &ws, &err)) {
-       send_error(res, 404, "not_found", err);
-       return;
-     }
+     if (!route_session_workspace(req, res, &ws, &err)) return;
      // The worker would keep saving the transcript it holds and
      // resurrect the file (with an index entry) after the delete.
      if (session_turn_running(req.matches[1].str())) {
@@ -587,10 +564,7 @@ void ApiServer::Impl::handle_session_root_10(const httplib::Request& req, httpli
     if (!parse_json_body(req, &body, res)) return;
     Workspace ws;
     std::string err;
-    if (!find_session_workspace(req.matches[1].str(), &ws, &err)) {
-      send_error(res, 404, "not_found", err);
-      return;
-    }
+    if (!route_session_workspace(req, res, &ws, &err)) return;
     const std::string title = json_string(body, "title");
     if (trim(title).empty()) {
       send_error(res, 400, "bad_request", "'title' is required");
@@ -725,13 +699,7 @@ void ApiServer::Impl::handle_session_root_13(const httplib::Request& req, httpli
   // Turn ids are not indexed, so scan the registered workspaces'
   // session files and stop at the first hit (which is what a caller
   // polling right after `done` gets).
-  std::vector<WorkspaceEntry> entries;
-  {
-    std::lock_guard<std::mutex> lock(mu);
-    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-      entries.push_back(registry->entries()[i]);
-    }
-  }
+  std::vector<WorkspaceEntry> entries = snapshot_entries();
   for (std::size_t i = 0; i < entries.size(); ++i) {
     if (entries[i].path.empty() || !path_is_dir(entries[i].path)) continue;
     Workspace ws;

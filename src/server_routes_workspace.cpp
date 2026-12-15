@@ -581,20 +581,9 @@ void ApiServer::Impl::handle_workspace_root_5(const httplib::Request& req, httpl
   std::string err;
   if (!route_workspace(req, res, &ws, &err)) return;
   const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-  if (rel.empty()) {
-    send_error(res, 400, "bad_request", "'path' is required");
-    return;
-  }
-  const std::string target = ws.resolve_path(rel, &err);
-  if (target.empty()) {
-    send_error(res, 400, "bad_path", err);
-    return;
-  }
-  if (!path_is_file(target)) {
-    send_error(res, 404, "not_found",
-               path_exists(target) ? "not a regular file" : "file not found");
-    return;
-  }
+  std::string target;
+  if (!workspace_target(rel, &ws, res, &target, &err, 400, "bad_path")) return;
+  if (!require_regular_file(target, res)) return;
   std::string content;
   bool truncated = false;
   if (!read_file(target, &content, kFileReadLimit, &truncated)) {
@@ -617,22 +606,9 @@ void ApiServer::Impl::handle_workspace_root_6(const httplib::Request& req, httpl
   std::string err;
   if (!route_workspace(req, res, &ws, &err)) return;
   const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-  if (rel.empty()) {
-    send_error(res, 400, "bad_request", "'path' is required");
-    return;
-  }
-  const std::string target = ws.resolve_path(rel, &err);
-  if (target.empty()) {
-    // resolve_path enforces the workspace boundary: ../.. is refused
-    // here and never reaches the read below.
-    send_error(res, 403, "forbidden", err);
-    return;
-  }
-  if (!path_is_file(target)) {
-    send_error(res, 404, "not_found",
-               path_exists(target) ? "not a regular file" : "file not found");
-    return;
-  }
+  std::string target;
+  if (!workspace_target(rel, &ws, res, &target, &err, 403, "forbidden")) return;
+  if (!require_regular_file(target, res)) return;
   const uint64_t size = file_size(target);
   if (size > kRawReadLimit) {
     send_error(res, 413, "too_large",
@@ -656,20 +632,9 @@ void ApiServer::Impl::handle_workspace_root_7(const httplib::Request& req, httpl
   std::string err;
   if (!route_workspace(req, res, &ws, &err)) return;
   const std::string rel = req.has_param("path") ? req.get_param_value("path") : "";
-  if (rel.empty()) {
-    send_error(res, 400, "bad_request", "'path' is required");
-    return;
-  }
-  const std::string target = ws.resolve_path(rel, &err);
-  if (target.empty()) {
-    send_error(res, 403, "forbidden", err);
-    return;
-  }
-  if (!path_is_file(target)) {
-    send_error(res, 404, "not_found",
-               path_exists(target) ? "not a regular file" : "file not found");
-    return;
-  }
+  std::string target;
+  if (!workspace_target(rel, &ws, res, &target, &err, 403, "forbidden")) return;
+  if (!require_regular_file(target, res)) return;
   const uint64_t size = file_size(target);
   // `inline=1` renders in place (a video, a PDF) instead of saving.
   const bool inline_file = req.has_param("inline") &&
@@ -690,15 +655,8 @@ void ApiServer::Impl::handle_workspace_root_8(const httplib::Request& req, httpl
   std::string err;
   if (!route_input(req, res, &body, &ws, &err)) return;
   const std::string rel = json_string(body, "path");
-  if (rel.empty()) {
-    send_error(res, 400, "bad_request", "'path' is required");
-    return;
-  }
-  const std::string target = ws.resolve_path(rel, &err);
-  if (target.empty()) {
-    send_error(res, 400, "bad_path", err);
-    return;
-  }
+  std::string target;
+  if (!workspace_target(rel, &ws, res, &target, &err, 400, "bad_path")) return;
   const std::string content = json_string(body, "content");
   if (!write_file(target, content, false, &err)) {
     send_error(res, 400, "write_failed", err);

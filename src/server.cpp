@@ -2,63 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "server.h"
 
-#include "mqtt_client.h"
-#include "mqtt_tunnel.h"
-
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <deque>
-#include <fstream>
-#include <map>
-#include <memory>
-#include <mutex>
-#include <set>
-#include <sstream>
-#include <thread>
-#include <ctime>
-
-#include <cerrno>
-
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <netdb.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
-#include "httplib.h"
-
-#include "agent.h"
-#include "asr.h"
-#include "archive.h"
-#include "command.h"
-#include "env.h"
-#include "gzip.h"
-#include "gzip_stream.h"
-#include "errors.h"
-#include "html_export.h"
-#include "http.h"
-#include "http_gzip.h"
-#include "idempotency.h"
-#include "log.h"
-#include "model_discovery.h"
-#include "provider_yaml.h"
-#include "recovery.h"
-#include "shell.h"
-#include "trajectory.h"
-#include "usage.h"
-#include "util.h"
-#include "version.h"
-#include "workspace_bundle.h"
-#include "web_assets.h"
-
-
 #include "server_internal.h"
 
 namespace tea {
@@ -330,13 +273,7 @@ void ApiServer::Impl::scan_recovery(bool refresh) {
     recovery_running = true;
   }
 
-  std::vector<WorkspaceEntry> entries;
-  {
-    std::lock_guard<std::mutex> lock(mu);
-    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-      entries.push_back(registry->entries()[i]);
-    }
-  }
+  std::vector<WorkspaceEntry> entries = snapshot_entries();
 
   std::map<std::string, RecoveredTurn> found;
   std::size_t budget = kRecoveryScanBytes;
@@ -1065,13 +1002,7 @@ void ApiServer::Impl::journal_nightly_check() {
   const int hour_now = local_hour_of_day(now);
   const std::string today = local_date_string(now);
 
-  std::vector<WorkspaceEntry> entries;
-  {
-    std::lock_guard<std::mutex> lock(mu);
-    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-      entries.push_back(registry->entries()[i]);
-    }
-  }
+  std::vector<WorkspaceEntry> entries = snapshot_entries();
 
   for (std::size_t i = 0; i < entries.size(); ++i) {
     const int hour = journal_nightly_hour_for(entries[i]);

@@ -2278,6 +2278,128 @@ struct ApiServer::Impl {
     return open_workspace_or_404(req.matches[1].str(), ws, res, err);
   }
 
+  /// The shell session named by the route id, or a 404 and nullptr.
+  std::shared_ptr<ShellSession> shell_session_or_404(const std::string& id,
+                                                     httplib::Response& res) {
+    std::shared_ptr<ShellSession> session = shells.find(id);
+    if (!session) send_error(res, 404, "not_found", "no such shell session: " + id);
+    return session;
+  }
+
+  /// The workspace that holds the session named in the route's matches[1], or
+  /// a 404. Every session route starts with these two steps.
+  bool route_session_workspace(const httplib::Request& req, httplib::Response& res, Workspace* ws,
+                               std::string* err) {
+    if (find_session_workspace(req.matches[1].str(), ws, err)) return true;
+    send_error(res, 404, "not_found", *err);
+    return false;
+  }
+
+  /// Load the session named in the route's matches[1] from its workspace, or
+  /// answer 404.
+  bool load_session_or_404(Workspace* ws, const std::string& id, Session* session,
+                           httplib::Response& res, std::string* err) {
+    if (ws->load_session(id, session, err)) return true;
+    send_error(res, 404, "not_found", *err);
+    return false;
+  }
+
+  /// The session named in the route's matches[1] and the workspace it lives
+  /// in, in one step - or a 404 and the route stops.
+  bool route_session(const httplib::Request& req, httplib::Response& res, Workspace* ws,
+                     Session* session, std::string* err) {
+    if (!route_session_workspace(req, res, ws, err)) return false;
+    return load_session_or_404(ws, req.matches[1].str(), session, res, err);
+  }
+
+  /// The provider with this name, or a 404 and nullptr.
+  const ProviderInfo* route_provider_or_404(const std::string& name, httplib::Response& res) {
+    const ProviderInfo* p = config->provider(name);
+    if (!p) send_error(res, 404, "not_found", "no provider named '" + name + "'");
+    return p;
+  }
+
+  /// The workspace registry's entries, copied under `mu`.
+  std::vector<WorkspaceEntry> snapshot_entries() {
+    std::vector<WorkspaceEntry> entries;
+    std::lock_guard<std::mutex> lock(mu);
+    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
+      entries.push_back(registry->entries()[i]);
+    }
+    return entries;
+  }
+
+  /// Resolve the required 'path' of a workspace route inside `ws`: a 400 for a
+  /// missing path and resolve_code/resolve_tag for a path outside the
+  /// workspace are sent here, and the route stops.
+  bool workspace_target(const std::string& rel, Workspace* ws, httplib::Response& res,
+                        std::string* target, std::string* err, int resolve_code,
+                        const char* resolve_tag) {
+    if (rel.empty()) {
+      send_error(res, 400, "bad_request", "'path' is required");
+      return false;
+    }
+    *target = ws->resolve_path(rel, err);
+    if (!target->empty()) return true;
+    send_error(res, resolve_code, resolve_tag, *err);
+    return false;
+  }
+
+  /// A resolved workspace path has to be a regular file; otherwise 404 is sent
+  /// and the route stops.
+  bool require_regular_file(const std::string& target, httplib::Response& res) {
+    if (path_is_file(target)) return true;
+    send_error(res, 404, "not_found",
+               path_exists(target) ? "not a regular file" : "file not found");
+    return false;
+  }
+
+  /// The provider.yaml text, or 500 and the route stops.
+  bool read_config_yaml(std::string* out, httplib::Response& res) {
+    if (read_file(config->path, out)) return true;
+    send_error(res, 500, "io_error", "cannot read " + config->path);
+    return false;
+  }
+
+  /// The request body and its 'models' array, or the 400 is sent.
+  bool route_models_body(const httplib::Request& req, httplib::Response& res,
+                         nlohmann::json* body, nlohmann::json::const_iterator* it) {
+    if (!parse_json_body(req, body, res)) return false;
+    *it = body->find("models");
+    if (*it == body->end() || !(*it)->is_array()) {
+      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
+      return false;
+    }
+    if ((*it)->size() > 512) {
+      send_error(res, 400, "too_many_models",
+                 "a provider with more than 512 models is not a provider");
+      return false;
+    }
+    return true;
+  }
+
+  /// A turn id that is safe to use in a path, or 400 and the route stops.
+  bool require_turn_id(const std::string& turn_id, httplib::Response& res) {
+    if (trajectory_id_is_safe(turn_id)) return true;
+    send_error(res, 400, "bad_request", "that is not a turn id");
+    return false;
+  }
+
+  /// The optional "insert" field of a chat request; 400 and false when it is
+  /// not a known mode.
+  bool parse_insert_mode_field(const nlohmann::json& body, InsertMode* mode,
+                               httplib::Response& res) {
+    nlohmann::json::const_iterator it = body.find("insert");
+    if (it == body.end() || it->is_null()) return true;
+    if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), mode)) {
+      send_error(res, 400, "bad_request",
+                 "'insert' must be \"after\" (the message waits for the running turn to "
+                 "end) or \"now\" (the running turn takes it before its next tool call)");
+      return false;
+    }
+    return true;
+  }
+
   bool open_workspace(const std::string& id, Workspace* out, std::string* err) {
     WorkspaceEntry copy;
     {

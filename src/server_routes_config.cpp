@@ -454,11 +454,8 @@ return true;
 
 void ApiServer::Impl::handle_config_root(const httplib::Request& req, httplib::Response& res) {
     const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
+    const ProviderInfo* p = route_provider_or_404(name, res);
+    if (!p) return;
     if (!p->supports_usage) {
       send_error(res, 400, "usage_not_supported",
        "provider '" + name +
@@ -476,11 +473,8 @@ void ApiServer::Impl::handle_config_root(const httplib::Request& req, httplib::R
 
 void ApiServer::Impl::handle_config_root_2(const httplib::Request& req, httplib::Response& res) {
     const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
+    const ProviderInfo* p = route_provider_or_404(name, res);
+    if (!p) return;
     ModelDiscovery discovery;
     if (!discover_provider_models(*p, &discovery)) {
       send_error(res, 502, "models_failed", discovery.error);
@@ -508,27 +502,15 @@ void ApiServer::Impl::handle_config_root_2(const httplib::Request& req, httplib:
 
 void ApiServer::Impl::handle_config_root_3(const httplib::Request& req, httplib::Response& res) {
     const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
+    const ProviderInfo* p = route_provider_or_404(name, res);
+    if (!p) return;
     // The config is reloaded below, which frees the provider table: keep the
     // name, not the pointer.
     const std::string provider_name = p->name;
 
     nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    auto it = body.find("models");
-    if (it == body.end() || !it->is_array()) {
-      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
-      return;
-    }
-    if (it->size() > 512) {
-      send_error(res, 400, "too_many_models",
-       "a provider with more than 512 models is not a provider");
-      return;
-    }
+    nlohmann::json::const_iterator it;
+    if (!route_models_body(req, res, &body, &it)) return;
 
     std::vector<ModelInfo> models;
     std::set<std::string> seen;
@@ -575,10 +557,7 @@ void ApiServer::Impl::handle_config_root_3(const httplib::Request& req, httplib:
     }
 
     std::string yaml_text;
-    if (!read_file(config->path, &yaml_text)) {
-      send_error(res, 500, "io_error", "cannot read " + config->path);
-      return;
-    }
+    if (!read_config_yaml(&yaml_text, res)) return;
     std::string patched, patch_err;
     if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
       send_error(res, 400, "patch_failed", patch_err);
@@ -602,11 +581,8 @@ void ApiServer::Impl::handle_config_root_3(const httplib::Request& req, httplib:
 
 void ApiServer::Impl::handle_config_root_4(const httplib::Request& req, httplib::Response& res) {
     const std::string name = req.matches[1];
-    const ProviderInfo* p = config->provider(name);
-    if (!p) {
-      send_error(res, 404, "not_found", "no provider named '" + name + "'");
-      return;
-    }
+    const ProviderInfo* p = route_provider_or_404(name, res);
+    if (!p) return;
     // The config is reloaded below, which frees the provider table: keep the
     // name and a copy of the model list, not the pointer.
     const std::string provider_name = p->name;
@@ -621,17 +597,8 @@ void ApiServer::Impl::handle_config_root_4(const httplib::Request& req, httplib:
     }
 
     nlohmann::json body;
-    if (!parse_json_body(req, &body, res)) return;
-    auto it = body.find("models");
-    if (it == body.end() || !it->is_array()) {
-      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
-      return;
-    }
-    if (it->size() > 512) {
-      send_error(res, 400, "too_many_models",
-       "a provider with more than 512 models is not a provider");
-      return;
-    }
+    nlohmann::json::const_iterator it;
+    if (!route_models_body(req, res, &body, &it)) return;
 
     // A model that is added by the request goes to the end of the list; the
     // ones that are already there keep their place.
@@ -699,10 +666,7 @@ void ApiServer::Impl::handle_config_root_4(const httplib::Request& req, httplib:
     }
 
     std::string yaml_text;
-    if (!read_file(config->path, &yaml_text)) {
-      send_error(res, 500, "io_error", "cannot read " + config->path);
-      return;
-    }
+    if (!read_config_yaml(&yaml_text, res)) return;
     std::string patched, patch_err;
     if (!patch_provider_models(yaml_text, provider_name, models, &patched, &patch_err)) {
       send_error(res, 400, "patch_failed", patch_err);

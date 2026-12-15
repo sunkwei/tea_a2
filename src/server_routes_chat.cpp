@@ -203,17 +203,7 @@ return;
     //   "now": the running turn adopts the message before its next model
     //     request, so the tool calls it decides next already know about it.
     InsertMode insert_mode = InsertMode::kAfter;
-    {
-      nlohmann::json::const_iterator it = body.find("insert");
-      if (it != body.end() && !it->is_null()) {
-        if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), &insert_mode)) {
-send_error(res, 400, "bad_request",
-           "'insert' must be \"after\" (the message waits for the running turn to "
-           "end) or \"now\" (the running turn takes it before its next tool call)");
-return;
-        }
-      }
-    }
+    if (!parse_insert_mode_field(body, &insert_mode, res)) return;
 
     if (chat_same_session_policy(res, message, images_json, requested_session, interrupt,
                            insert_mode, async_submit)) return;
@@ -350,13 +340,7 @@ void ApiServer::Impl::handle_chat_recovery(const httplib::Request& req, httplib:
     // The sessions whose last turn never got an answer - the one case the
     // trajectory cannot cover: the turn was cut before it wrote a single
     // line, so only the transcript knows about it.
-    std::vector<WorkspaceEntry> entries;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        entries.push_back(registry->entries()[i]);
-      }
-    }
+    std::vector<WorkspaceEntry> entries = snapshot_entries();
     for (std::size_t i = 0; i < entries.size(); ++i) {
       if (entries[i].path.empty() || !path_is_dir(entries[i].path)) continue;
       Workspace ws;
@@ -423,10 +407,7 @@ void ApiServer::Impl::handle_chat_root(const httplib::Request& req, httplib::Res
 
 void ApiServer::Impl::handle_chat_root_2(const httplib::Request& req, httplib::Response& res) {
     const std::string turn_id = req.matches[1].str();
-    if (!trajectory_id_is_safe(turn_id)) {
-      send_error(res, 400, "bad_request", "that is not a turn id");
-      return;
-    }
+    if (!require_turn_id(turn_id, res)) return;
     std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
     if (!turn) {
       send_error(res, 404, "unknown_turn", "no turn with this id is known");
@@ -446,10 +427,7 @@ void ApiServer::Impl::handle_chat_root_2(const httplib::Request& req, httplib::R
 
 void ApiServer::Impl::handle_chat_root_3(const httplib::Request& req, httplib::Response& res) {
     const std::string turn_id = req.matches[1].str();
-    if (!trajectory_id_is_safe(turn_id)) {
-      send_error(res, 400, "bad_request", "that is not a turn id");
-      return;
-    }
+    if (!require_turn_id(turn_id, res)) return;
     std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
     if (!turn) {
       send_error(res, 404, "unknown_turn", "no turn with this id is known");
@@ -602,17 +580,7 @@ void ApiServer::Impl::handle_chat_queue(const httplib::Request& req, httplib::Re
     }
     // "insert": when the message takes effect.
     InsertMode insert_mode = InsertMode::kAfter;
-    {
-      nlohmann::json::const_iterator it = body.find("insert");
-      if (it != body.end() && !it->is_null()) {
-        if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), &insert_mode)) {
-send_error(res, 400, "bad_request",
-           "'insert' must be \"after\" (the message waits for the running turn to "
-           "end) or \"now\" (the running turn takes it before its next tool call)");
-return;
-        }
-      }
-    }
+    if (!parse_insert_mode_field(body, &insert_mode, res)) return;
     // Queued messages are text-only. An image must be decoded, size-checked and
     // written into the workspace before it can be referenced, which /api/chat
     // does for the request that starts a turn; silently dropping them here would

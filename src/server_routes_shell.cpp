@@ -80,11 +80,8 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
       [this](const httplib::Request& req, httplib::Response& res,
              const httplib::ContentReader& reader) {
         const std::string id = req.matches[1].str();
-        std::shared_ptr<ShellSession> session = shells.find(id);
-        if (!session) {
-          send_error(res, 404, "not_found", "no such shell session: " + id);
-          return;
-        }
+        std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+        if (!session) return;
         const std::size_t limit = upload_max_bytes();
         // Refuse a too-big file before its body is sent: the browser knows the
         // size, so telling it now saves a transfer that can only end in 413.
@@ -211,11 +208,8 @@ found = true;
 
 void ApiServer::Impl::handle_shell_root(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
+    std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+    if (!session) return;
     nlohmann::json j = nlohmann::json::object();
     j["ok"] = true;
     j["id"] = id;
@@ -225,11 +219,8 @@ void ApiServer::Impl::handle_shell_root(const httplib::Request& req, httplib::Re
 
 void ApiServer::Impl::handle_shell_root_2(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
+    std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+    if (!session) return;
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
     std::string data;
@@ -252,11 +243,8 @@ void ApiServer::Impl::handle_shell_root_2(const httplib::Request& req, httplib::
 
 void ApiServer::Impl::handle_shell_root_3(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
+    std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+    if (!session) return;
     // A shell nobody touched for an hour is closed: a forgotten tab must not
     // keep a process (and its memory) alive forever.
     shells.reap(60 * 60 * 1000);
@@ -300,11 +288,8 @@ void ApiServer::Impl::handle_shell_root_3(const httplib::Request& req, httplib::
 
 void ApiServer::Impl::handle_shell_root_4(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
+    std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+    if (!session) return;
     nlohmann::json body;
     if (!parse_json_body(req, &body, res)) return;
     int cols = 0;
@@ -337,21 +322,13 @@ void ApiServer::Impl::handle_shell_root_5(const httplib::Request& req, httplib::
 }
 
 void ApiServer::Impl::handle_shell_root_6(const httplib::Request& req, httplib::Response& res) {
-    const std::string id = req.matches[1].str();
-    if (!shells.close(id)) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
-    send_ok(res);
+  handle_shell_root_5(req, res);
 }
 
 void ApiServer::Impl::handle_shell_root_7(const httplib::Request& req, httplib::Response& res) {
     const std::string id = req.matches[1].str();
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) {
-      send_error(res, 404, "not_found", "no such shell session: " + id);
-      return;
-    }
+    std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+    if (!session) return;
     const std::string raw = req.has_param("path") ? req.get_param_value("path") : "";
     if (raw.empty()) {
       send_error(res, 400, "bad_request", "'path' is required");
