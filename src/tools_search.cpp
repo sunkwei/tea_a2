@@ -69,19 +69,11 @@ ToolResult tool_workspace_search(const nlohmann::json& args, const ToolContext& 
   query.text = query_text;
   query.subpath = trim(arg_str(args, "path"));
   const std::string scope = to_lower(trim(arg_str(args, "scope", "both")));
-  if (scope == "name" || scope == "names" || scope == "path") {
-    query.names = true;
-    query.content = false;
-  } else if (scope == "content" || scope == "text" || scope == "body") {
-    query.names = false;
-    query.content = true;
-  } else if (scope == "both" || scope.empty()) {
-    query.names = true;
-    query.content = true;
-  } else {
+  std::string scope_err;
+  if (!apply_search_scope(scope, &query, &scope_err)) {
     // An unknown scope is a mistake, not something to guess: say so instead of
     // quietly searching something else than what was asked for.
-    result.output = "error: scope must be one of: name, content, both (got '" + scope + "')";
+    result.output = "error: " + scope_err;
     return result;
   }
   query.whole = arg_bool(args, "exact", false);
@@ -135,25 +127,9 @@ ToolResult tool_history_search(const nlohmann::json& args, const ToolContext& ct
   HistoryQuery query;
   query.text = query_text;
   const std::string scope = to_lower(trim(arg_str(args, "scope", "all")));
-  if (scope == "title" || scope == "titles") {
-    query.titles = true;
-    query.messages = false;
-    query.trajectory = false;
-  } else if (scope == "messages" || scope == "message" || scope == "transcript") {
-    query.titles = false;
-    query.messages = true;
-    query.trajectory = false;
-  } else if (scope == "trajectory" || scope == "trace") {
-    query.titles = false;
-    query.messages = false;
-    query.trajectory = true;
-  } else if (scope == "all" || scope.empty()) {
-    query.titles = true;
-    query.messages = true;
-    query.trajectory = true;
-  } else {
-    result.output =
-        "error: scope must be one of: all, title, messages, trajectory (got '" + scope + "')";
+  std::string scope_err;
+  if (!apply_history_scope(scope, &query, &scope_err)) {
+    result.output = "error: " + scope_err;
     return result;
   }
   query.whole = arg_bool(args, "exact", false);

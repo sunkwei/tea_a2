@@ -124,26 +124,9 @@ void ApiServer::Impl::handle_session_root(const httplib::Request& req, httplib::
   // scope: all | title | messages | trajectory
   const std::string scope =
       to_lower(trim(req.has_param("scope") ? req.get_param_value("scope") : "all"));
-  if (scope == "title" || scope == "titles") {
-    query.titles = true;
-    query.messages = false;
-    query.trajectory = false;
-  } else if (scope == "messages" || scope == "message" || scope == "transcript") {
-    query.titles = false;
-    query.messages = true;
-    query.trajectory = false;
-  } else if (scope == "trajectory" || scope == "trace") {
-    query.titles = false;
-    query.messages = false;
-    query.trajectory = true;
-  } else if (scope == "all" || scope.empty()) {
-    query.titles = true;
-    query.messages = true;
-    query.trajectory = true;
-  } else {
-    send_error(res, 400, "bad_request",
-               "scope must be one of: all, title, messages, trajectory (got '" + scope +
-                   "')");
+  std::string scope_err;
+  if (!apply_history_scope(scope, &query, &scope_err)) {
+    send_error(res, 400, "bad_request", scope_err);
     return;
   }
 

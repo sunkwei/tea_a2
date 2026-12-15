@@ -508,18 +508,9 @@ void ApiServer::Impl::handle_workspace_root_4(const httplib::Request& req, httpl
   // scope: name | content | both (default both)
   const std::string scope =
       to_lower(trim(req.has_param("scope") ? req.get_param_value("scope") : "both"));
-  if (scope == "name" || scope == "names" || scope == "path") {
-    query.names = true;
-    query.content = false;
-  } else if (scope == "content" || scope == "text" || scope == "body") {
-    query.names = false;
-    query.content = true;
-  } else if (scope == "both" || scope.empty()) {
-    query.names = true;
-    query.content = true;
-  } else {
-    send_error(res, 400, "bad_request",
-               "scope must be one of: name, content, both (got '" + scope + "')");
+  std::string scope_err;
+  if (!apply_search_scope(scope, &query, &scope_err)) {
+    send_error(res, 400, "bad_request", scope_err);
     return;
   }
 

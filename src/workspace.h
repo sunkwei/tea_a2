@@ -145,6 +145,54 @@ struct HistoryQuery {
   std::size_t max_snippets = 5;        // per session
 };
 
+/// Apply a `scope` word to a SearchQuery: name | content | both. Returns
+/// false and fills `error` when the word is unknown.
+inline bool apply_search_scope(const std::string& scope, SearchQuery* query, std::string* error) {
+  if (scope == "name" || scope == "names" || scope == "path") {
+    query->names = true;
+    query->content = false;
+  } else if (scope == "content" || scope == "text" || scope == "body") {
+    query->names = false;
+    query->content = true;
+  } else if (scope == "both" || scope.empty()) {
+    query->names = true;
+    query->content = true;
+  } else {
+    if (error) *error = "scope must be one of: name, content, both (got '" + scope + "')";
+    return false;
+  }
+  return true;
+}
+
+/// Apply a `scope` word to a HistoryQuery: all | title | messages | trajectory.
+/// Returns false and fills `error` when the word is unknown.
+inline bool apply_history_scope(const std::string& scope, HistoryQuery* query,
+                                std::string* error) {
+  if (scope == "title" || scope == "titles") {
+    query->titles = true;
+    query->messages = false;
+    query->trajectory = false;
+  } else if (scope == "messages" || scope == "message" || scope == "transcript") {
+    query->titles = false;
+    query->messages = true;
+    query->trajectory = false;
+  } else if (scope == "trajectory" || scope == "trace") {
+    query->titles = false;
+    query->messages = false;
+    query->trajectory = true;
+  } else if (scope == "all" || scope.empty()) {
+    query->titles = true;
+    query->messages = true;
+    query->trajectory = true;
+  } else {
+    if (error) {
+      *error = "scope must be one of: all, title, messages, trajectory (got '" + scope + "')";
+    }
+    return false;
+  }
+  return true;
+}
+
 struct HistoryResults {
   std::vector<HistoryHit> hits;
   std::size_t sessions_scanned = 0;
