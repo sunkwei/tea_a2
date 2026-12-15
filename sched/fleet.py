@@ -248,31 +248,13 @@ class Ledger(object):
 # talking to a device
 # ---------------------------------------------------------------------------
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sched_common import http_json as _http_json  # noqa: E402
+
+
 def http_json(url, method="GET", body=None, token=None, timeout=15):
-    """One JSON request. Returns (status, parsed_body_or_text)."""
-    data = None
-    headers = {}
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
-        status = exc.code
-    except urllib.error.URLError as exc:
-        return 0, {"error": "cannot reach %s: %s" % (url, exc.reason)}
-    except Exception as exc:  # socket timeouts and the like
-        return 0, {"error": "cannot reach %s: %s" % (url, exc)}
-    try:
-        return status, json.loads(raw)
-    except ValueError:
-        return status, {"error": raw[:500]}
+    return _http_json(url, method, body, timeout, token=token)
 
 
 def device_status(device, token, timeout=DEFAULT_TIMEOUT):

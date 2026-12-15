@@ -113,20 +113,13 @@ def log(message):
     print("%s  %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), message), flush=True)
 
 
-_LOG_LOCK = threading.Lock()
-_LOG_LAST = {}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sched_common import log_throttled as _log_throttled  # noqa: E402
 
 
 def log_throttled(key, message, interval=60.0):
-    """A line that would repeat on every attempt is written once per interval."""
-    now = time.time()
-    with _LOG_LOCK:
-        last = _LOG_LAST.get(key)
-        if last is not None and (now - last) < interval:
-            return False
-        _LOG_LAST[key] = now
-    log(message)
-    return True
+    return _log_throttled(key, message, interval, log)
 
 
 # ---- topics -----------------------------------------------------------------

@@ -145,17 +145,14 @@ def log(message):
     print("%s  %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), message), flush=True)
 
 
-_LOG_LAST = {}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sched_common import http_json as _http_json  # noqa: E402
+from sched_common import log_throttled as _log_throttled  # noqa: E402
 
 
 def log_throttled(key, message, interval=60.0):
-    now = time.time()
-    last = _LOG_LAST.get(key)
-    if last is not None and (now - last) < interval:
-        return False
-    _LOG_LAST[key] = now
-    log(message)
-    return True
+    return _log_throttled(key, message, interval, log)
 
 
 def read_token(given=""):
@@ -169,34 +166,7 @@ def read_token(given=""):
 
 
 def http_json(url, method="GET", body=None, timeout=10, headers=None):
-    """One JSON request. Returns (status, parsed_body).
-
-    Never raises: "the thing I watch is not there" is a result, not a
-    crash - that is the whole job of this program.
-    """
-    data = None
-    head = {"Accept": "application/json"}
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        head["Content-Type"] = "application/json"
-    if headers:
-        head.update(headers)
-    req = urllib.request.Request(url, data=data, headers=head, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
-        status = exc.code
-    except urllib.error.URLError as exc:
-        return 0, {"error": "cannot reach %s: %s" % (url, exc.reason)}
-    except Exception as exc:  # noqa: BLE001 - socket timeouts and the like
-        return 0, {"error": "cannot reach %s: %s" % (url, exc)}
-    try:
-        return status, json.loads(raw)
-    except ValueError:
-        return status, {"error": raw[:500]}
+    return _http_json(url, method, body, timeout, headers)
 
 
 def unwrap(body):

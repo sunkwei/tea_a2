@@ -61,27 +61,11 @@ def log(message):
     print(message, flush=True)
 
 
+from sched_common import http_json as _http_json  # noqa: E402
+
+
 def http_json(url, method="GET", body=None, timeout=120, headers=None):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    head = {"Accept": "application/json"}
-    if data is not None:
-        head["Content-Type"] = "application/json"
-    if headers:
-        head.update(headers)
-    req = urllib.request.Request(url, data=data, headers=head, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
-        status = exc.code
-    except Exception as exc:  # noqa: BLE001
-        return 0, {"error": str(exc)}
-    try:
-        return status, json.loads(raw)
-    except ValueError:
-        return status, {"error": raw[:500]}
+    return _http_json(url, method, body, timeout, headers, unreachable_error=False)
 
 
 def unwrap(body):

@@ -63,17 +63,11 @@ def log(message):
     print("%s  %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), message), flush=True)
 
 
-_LOG_LAST = {}
+from sched_common import log_throttled as _log_throttled  # noqa: E402
 
 
 def log_throttled(key, message, interval=60.0):
-    now = time.time()
-    last = _LOG_LAST.get(key)
-    if last is not None and (now - last) < interval:
-        return False
-    _LOG_LAST[key] = now
-    log(message)
-    return True
+    return _log_throttled(key, message, interval, log)
 
 
 def read_bus_token(given=""):
