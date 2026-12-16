@@ -600,10 +600,14 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
   }
   if (turn->session.info.id.empty()) {
     Session created;
-    if (!turn->workspace.create_session("", &created, &e)) {
+    if (!turn->workspace.create_session(spec.session_title, &created, &e)) {
       return fail(500, "session_error", e);
     }
     turn->session = created;
+  } else if (!spec.session_title.empty() && turn->session.info.title != spec.session_title) {
+    // An explicit title names the session the caller is forwarding a task
+    // into, even when it addressed an existing (idle) session by id.
+    turn->session.info.title = spec.session_title;
   }
   turn->session_id = turn->session.info.id;
   // Where the audit trail of this turn will be written: the status reports

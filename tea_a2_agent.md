@@ -1097,6 +1097,17 @@ agent 的 `POST /api/llm/chat`（一次模型调用，判读用）、agent 的
 - **确定性的事别烧模型**：`POST /api/exec` 跑一条命令就完事（要 token）。
 - **结果里要带对端干了什么**：`POST /api/chat` 的 SSE 帧里有 `tool_call`/`tool_result`，
   上层模型看到的不只是对端的一句话。
+- **长任务（自检等）用 `async:true` + 轮询 `/api/turns/<turn_id>`**，不要用一条 SSE 撑到
+  任务结束：A 自己的轮次要能接着收用户消息（系统提示里那段 playbook 就是教模型这么做的）。
+- **`POST /api/chat` 认 `workspace`（name / path / id）与 `title`**：`workspace` 由设备从
+  自己的 registry 解析（用户说的是「工作区 video_analyse」而不是 `ws_…`）；`title` 给新
+  会话命名（如 `自检`），202 回答里回显。停用 `/api/turns/<id>/stop`（或 `/api/chat/stop`），
+  插话用 `/api/chat`（同 `session_id` + `insert: now/after`）或 `/api/chat/queue`。
+- **A 的决策**：B 的一轮结束只是输入，A 自己读 `result` 判断是否继续，带同一 `session_id`
+  再 `POST /api/chat`（`async:true`）发下一条指令并轮询新的 `turn_id`，直到目标达成或确需
+  用户拍板（系统提示里的 playbook 明说了「不要每一跳都等用户」）。
+- 回归：`tests/smoke_peer.py`（含按名字解析工作区 + title + async 轮询 + 插话 + 停止 +
+  A 自主续发下一步指令）。
 
 ---
 

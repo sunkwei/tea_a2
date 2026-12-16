@@ -838,6 +838,16 @@ curl -s -X POST http://peer:8383/api/exec \
 **跨机请求要带 `X-A2-Chain: $TEA_A2_CHAIN`**（toolkit_exec 给每条命令都设好了），
 否则 A↔B 互相驱动会成环，服务端回 `409 loop_detected`。细节见 [跨设备](peer.md)。
 
+长任务（例如让 B 在 `video_analyse` 工作区「自检」）走**命名 + 异步 + 轮询**：
+`POST /api/chat` 的 `workspace` 可以直接写工作区**名字**（也认路径 / id），`title` 给新会话
+命名（如 `自检`），`async:true` 立刻返回 202 与 `turn_id / session_id`；之后 A 周期
+`GET /api/turns/<turn_id>` 看是否跑完（`state` / `result`），用户要停就
+`POST /api/turns/<turn_id>/stop`，要插话就 `POST /api/chat` 带同一 `session_id` 与
+`"insert":"now"`（或 `/api/chat/queue`）。每次只等几秒、不要一直挂着 SSE，A 自己的轮次
+才收得到用户的新消息。B 的一轮完成后由 **A 自己决策下一步**（读 `result`；有问题/还有步骤
+就带同一 `session_id` 再发一条 `POST /api/chat` 并继续轮询），不必每跳都等用户发话。
+完整示例见 [跨设备](peer.md#让-a-驱动-b-做一个命名任务例如自检)。
+
 ---
 
 ## 3. 任务队列的命令

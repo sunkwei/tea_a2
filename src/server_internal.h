@@ -1029,6 +1029,9 @@ struct TurnSpec {
   std::string workspace_id;
   /// The session the turn belongs to. Empty => a new session is created.
   std::string session_id;
+  /// The title of a new session created for this turn ("自检"). Empty => the
+  /// title is derived from the message, as before.
+  std::string session_title;
   std::string message;
   /// The attachments of the message, as the data URLs the caller sent. They
   /// are decoded and stored when the turn starts (the workspace is not open

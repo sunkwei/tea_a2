@@ -410,6 +410,208 @@ def test_two_instances_differ(exe, tmp):
             stop_agent(proc)
 
 
+class ToolThenAnswerProvider(BaseHTTPRequestHandler):
+    """A peer provider that runs one slow command and then answers.
+
+    For a new conversation (no tool message yet) it asks for a toolkit_exec
+    call; once the tool result is in the messages it answers. That is enough
+    to keep a turn busy while the controller interjects or stops it.
+    """
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):  # noqa: N802
+        state = self.server.state
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        state["seen"].append(body)
+        messages = body.get("messages") or []
+        has_tool = any(m.get("role") == "tool" for m in messages)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if not has_tool:
+            delta = {"tool_calls": [{
+                "index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "toolkit_exec",
+                             "arguments": json.dumps(state.get("args", {}))},
+            }]}
+        else:
+            delta = {"content": state.get("answer", "self-check done")}
+        frame = {"id": "c1", "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "finish_reason": None, "delta": delta}]}
+        self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def start_tool_provider(state):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), ToolThenAnswerProvider)
+    httpd.state = state
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, httpd.server_address[1]
+
+
+def wait_turn(base, turn_id, timeout=20):
+    """Poll GET /api/turns/<id> until it is no longer running."""
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        status, answer = http_json(base + "/api/turns/" + turn_id)
+        if isinstance(answer, dict):
+            last = answer
+            if status == 200 and answer.get("state") not in (None, "running", "stopping"):
+                return answer
+        time.sleep(0.15)
+    return last
+
+
+def test_named_task_async_and_poll(exe, tmp):
+    """A controller forwards a named task by workspace name, async + poll."""
+    state = {"tool": "", "args": {}, "answer": "self-check all green", "seen": []}
+    mock, mock_port = start_mock(state)
+    home = os.path.join(tmp, "video_analyse")
+    os.makedirs(home)
+    write_provider(home, mock_port)
+    proc, base = start_agent(exe, home)
+    try:
+        # The workspace is named after the directory; the controller knows the
+        # name ("工作区 video_analyse"), not the id.
+        status, answer = http_json(base + "/api/workspaces")
+        check("the peer lists its workspace by name",
+              status == 200 and any(w.get("name") == "video_analyse"
+                                    for w in answer.get("workspaces", [])), answer)
+
+        # A named task submitted asynchronously: name + workspace resolved on
+        # the peer, 202 with a handle, no held SSE connection.
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": "video_analyse",
+            "title": "自检",
+            "message": "对该设备进行自检",
+            "async": True,
+        }, headers={"X-A2-Chain": "i_controller"})
+        check("a task can be addressed by workspace name",
+              status == 202 and answer.get("turn_id") and answer.get("session_id"),
+              (status, answer))
+        turn_id = answer.get("turn_id", "")
+        session_id = answer.get("session_id", "")
+        check("the new session is named after the task",
+              answer.get("title") == "自检", answer)
+        check("the peer reports the resolved workspace id",
+              str(answer.get("workspace_id", "")).startswith("ws_"), answer)
+
+        done = wait_turn(base, turn_id)
+        check("polling the turn handle reaches done",
+              done.get("state") == "done", done)
+        check("the result carries the peer's answer",
+              "self-check all green" in str(done.get("result", "")), done)
+
+        status, session = http_json(base + "/api/sessions/" + session_id)
+        check("the persisted session keeps the title 自检",
+              status == 200 and session.get("session", {}).get("title") == "自检",
+              (status, session))
+
+        # A's own decision: after reading B's result, A sends the next
+        # instruction to the same session without the user saying anything,
+        # and follows the new turn handle to completion.
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": "video_analyse",
+            "session_id": session_id,
+            "message": "日志里发现异常，继续排查并修复",
+            "async": True,
+        }, headers={"X-A2-Chain": "i_controller"})
+        check("A can send a follow-up instruction on the same session",
+              status == 202 and answer.get("turn_id") and
+              answer.get("session_id") == session_id and
+              answer.get("turn_id") != turn_id, (status, answer))
+        next_turn = answer.get("turn_id", "")
+        done2 = wait_turn(base, next_turn)
+        check("the follow-up turn also runs to done", done2.get("state") == "done", done2)
+        second_req = json.dumps(state["seen"][-1], ensure_ascii=False)
+        check("B saw the follow-up instruction with the session context",
+              "日志里发现异常，继续排查并修复" in second_req and
+              "对该设备进行自检" in second_req, second_req[-500:])
+        status, session = http_json(base + "/api/sessions/" + session_id)
+        check("the follow-up kept the session title 自检",
+              status == 200 and session.get("session", {}).get("title") == "自检",
+              (status, session))
+
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": "no_such_workspace",
+            "message": "hi",
+            "async": True,
+        })
+        check("an unknown workspace name is refused clearly",
+              status == 404 and "no workspace named" in json.dumps(answer),
+              (status, answer))
+    finally:
+        stop_agent(proc)
+
+
+def test_peer_interject_and_stop(exe, tmp):
+    """While B is busy the controller interjects (insert now) and stops it."""
+    state = {"args": {"command": "sleep 2"},
+             "answer": "self-check done after interject", "seen": []}
+    mock, mock_port = start_tool_provider(state)
+    home = os.path.join(tmp, "peer_task")
+    os.makedirs(home)
+    write_provider(home, mock_port)
+    proc, base = start_agent(exe, home)
+    try:
+        status, answer = http_json(base + "/api/workspaces")
+        ws_name = answer["workspaces"][0]["name"]
+
+        # 1) submit, then interject while the tool is still running.
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": ws_name, "message": "开始自检", "async": True,
+        }, headers={"X-A2-Chain": "i_controller"})
+        check("the slow task was accepted", status == 202 and answer.get("turn_id"),
+              (status, answer))
+        turn_id = answer.get("turn_id", "")
+        session_id = answer.get("session_id", "")
+        time.sleep(0.2)
+        status, turn = http_json(base + "/api/turns/" + turn_id)
+        check("the turn is reported running while the tool works",
+              status == 200 and turn.get("running") is True, turn)
+
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": ws_name,
+            "session_id": session_id,
+            "message": "顺便检查磁盘",
+            "insert": "now",
+        }, headers={"X-A2-Chain": "i_controller"})
+        check("an interjection is queued as insert=now",
+              status in (200, 202) and isinstance(answer.get("queued"), dict) and
+              answer.get("queued", {}).get("insert") == "now", (status, answer))
+
+        done = wait_turn(base, turn_id)
+        check("the turn finishes after adopting the interjection",
+              done.get("state") == "done" and
+              "self-check done after interject" in str(done.get("result", "")), done)
+        seen_text = json.dumps(state["seen"][-1], ensure_ascii=False)
+        check("the running turn saw the interjected instruction",
+              "顺便检查磁盘" in seen_text, seen_text[-400:])
+
+        # 2) submit another slow task and stop it by its turn handle.
+        status, answer = http_json(base + "/api/chat", {
+            "workspace": ws_name, "message": "再来一次长自检", "async": True,
+        }, headers={"X-A2-Chain": "i_controller"})
+        check("a second slow task was accepted",
+              status == 202 and answer.get("turn_id"), (status, answer))
+        turn2 = answer.get("turn_id", "")
+        time.sleep(0.2)
+        status, answer = http_json(base + "/api/turns/" + turn2 + "/stop", {})
+        check("the stop request is accepted",
+              status == 200 and answer.get("ok") is True, (status, answer))
+        stopped = wait_turn(base, turn2, timeout=15)
+        check("the stopped turn reports state stopped",
+              stopped.get("state") == "stopped", stopped)
+    finally:
+        stop_agent(proc)
+
+
 def main():
     exe = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "build", "bin", "tea_agent")
     if not os.path.isfile(exe):
@@ -422,6 +624,8 @@ def main():
         test_exec_chain_env(exe, tmp)
         test_cascade_over_http(exe, tmp)
         test_two_instances_differ(exe, tmp)
+        test_named_task_async_and_poll(exe, tmp)
+        test_peer_interject_and_stop(exe, tmp)
     finally:
         pass
     failed = [c for c in CHECKS if not c[1]]

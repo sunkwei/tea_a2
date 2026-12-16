@@ -108,6 +108,56 @@ curl -s -X POST http://172.16.1.46:19318/api/exec \
 对端如果正忙，`POST /api/chat` 会回一个带 `queued` 的信封（消息不丢，等那轮结束就跑）；
 用同一个会话 `GET /api/chat/turn?s=` 就能拿结果。
 
+### 让 A 驱动 B 做一个命名任务（例如「自检」）
+
+用户一句话往往是「用 `http://host:port` 的工作区 `video_analyse` 给那台设备自检」。
+A 按下面的顺序做，整个长任务不占住连接，用户随时可以打断或插话：
+
+```bash
+B=http://172.16.1.46:19318
+# 1) 查状态：活着吗、有哪些工作区（按 name 找 video_analyse，拿到 workspace_id）、
+#    它现在有没有在跑的轮次
+curl -s $B/api/health
+curl -s $B/api/workspaces
+curl -s $B/api/chat/turns
+
+# 2) 转发任务：workspace 直接写工作区名（name / path / id 都认，服务端解析），
+#    title 给新会话命名（自检），async:true 立刻返回 202 + 句柄，不持住 SSE
+curl -s -X POST $B/api/chat \
+  -H "Content-Type: application/json" -H "X-A2-Chain: $TEA_A2_CHAIN" \
+  -d '{"workspace":"video_analyse","title":"自检","message":"对该设备进行自检","async":true}'
+# {"ok":true,"turn_id":"t_…","session_id":"s_…","workspace_id":"ws_…",
+#  "title":"自检","status_url":"/api/turns/t_…","events_url":"/api/turns/t_…/events"}
+
+# 3) 周期检查：每轮短轮询（2–5 秒），直到 state 不是 running
+curl -s $B/api/turns/t_…          # state: running / done / failed / stopped / budget, result
+# 要从头看过程（回放 + 直播，切短一点，不要一直挂着）
+curl -s "$B/api/turns/t_…/events?since=0"
+
+# 4) 打断：精确停这一轮（或 POST /api/chat/stop + {"session_id":"s_…"}）
+curl -s -X POST $B/api/turns/t_…/stop
+
+# 5) 插话：用户中途补一句，发到同一个会话；
+#    insert=now 由正在跑的那一轮在下一次模型请求前采纳，after（默认）等这轮结束再跑
+curl -s -X POST $B/api/chat \
+  -H "Content-Type: application/json" -H "X-A2-Chain: $TEA_A2_CHAIN" \
+  -d '{"workspace":"video_analyse","session_id":"s_…","message":"顺便检查磁盘","insert":"now"}'
+```
+
+几条规矩：
+
+- **长任务一律 `async:true` + 轮询 `/api/turns/<id>`**。不传 `async` 的 `POST /api/chat`
+  是一条撑到任务结束的 SSE，拿它跑自检等于把连接和 A 自己的那一轮一起堵住；
+- **一轮只等很短**（每次 `sleep 2–5`），这样 A 自己的轮次才能在工具间隙采纳用户发来的
+  「停」「顺便……」消息，再转发成 B 的 stop / insert；
+- `workspace` 写名字就行（也认路径与 id）；`title` 给新会话命名，之后可以按标题找回；
+- **A 自己决定下一步（A 的决策）**：B 的一轮结束（`done` / `failed` / `stopped` / `budget`）不是
+  任务自动结束。A 读 `result` 自己判断：自检发现问题、结果不完整、或计划还有下一步，就由 A
+  拟下一条指令，带同一个 `session_id` 再 `POST /api/chat`（`async:true`）发回 B，拿到新的
+  `turn_id` 继续轮询，直到目标达成；只有「需要用户拍板」（审批/破坏性操作/目标不清）或任务
+  完成时才回到用户。不需要用户每一跳都发话。
+- 所有请求都带 `X-A2-Chain: $TEA_A2_CHAIN`，防止 A→B→A 成环。
+
 ---
 
 ## 四、防环：为什么需要一条链

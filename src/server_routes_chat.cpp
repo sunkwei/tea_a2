@@ -181,9 +181,53 @@ return;
       send_error(res, 400, "bad_request", "'message' is required");
       return;
     }
-    const std::string workspace_id = json_string(body, "workspace_id");
+    std::string workspace_id = json_string(body, "workspace_id");
     if (workspace_id.empty()) {
-      send_error(res, 400, "bad_request", "'workspace_id' is required");
+      // A caller that knows the workspace by name ("工作区 video_analyse") or
+      // path, rather than by the id the web UI uses, can say so in
+      // "workspace": the device resolves it against its own registry. The id
+      // stays the canonical reference; this just saves the caller a lookup.
+      const std::string workspace_ref = trim(json_string(body, "workspace"));
+      if (!workspace_ref.empty()) {
+        std::vector<WorkspaceEntry> known;
+        {
+          std::lock_guard<std::mutex> lock(mu);
+          known = registry->entries();
+        }
+        auto strip_slashes = [](std::string v) {
+          while (!v.empty() && (v.back() == '/' || v.back() == '\\')) v.pop_back();
+          return v;
+        };
+        const std::string ref_trim = strip_slashes(workspace_ref);
+        const std::string ref_lower = to_lower(ref_trim);
+        const WorkspaceEntry* hit = nullptr;
+        for (std::size_t i = 0; i < known.size() && !hit; ++i)
+          if (known[i].id == workspace_ref) hit = &known[i];
+        for (std::size_t i = 0; i < known.size() && !hit; ++i)
+          if (known[i].name == workspace_ref) hit = &known[i];
+        for (std::size_t i = 0; i < known.size() && !hit; ++i)
+          if (to_lower(known[i].name) == ref_lower) hit = &known[i];
+        for (std::size_t i = 0; i < known.size() && !hit; ++i)
+          if (strip_slashes(known[i].path) == ref_trim) hit = &known[i];
+        for (std::size_t i = 0; i < known.size() && !hit; ++i)
+          if (to_lower(strip_slashes(known[i].path)) == ref_lower) hit = &known[i];
+        if (!hit) {
+          std::string names;
+          for (std::size_t i = 0; i < known.size(); ++i) {
+            if (!names.empty()) names += ", ";
+            names += known[i].name.empty() ? known[i].id : known[i].name;
+          }
+          send_error(res, 404, "not_found",
+             "no workspace named '" + workspace_ref + "' on this device; " +
+                 (names.empty() ? std::string("it has no registered workspaces yet")
+                                : "known workspaces: " + names));
+          return;
+        }
+        workspace_id = hit->id;
+      }
+    }
+    if (workspace_id.empty()) {
+      send_error(res, 400, "bad_request", "'workspace_id' is required (or 'workspace': a name/path/id)");
       return;
     }
     const std::string requested_session = request_session_id(req, body);
@@ -279,6 +323,7 @@ return;
       j["turn_id"] = turn->turn_id;
       j["session_id"] = turn->session_id;
       j["workspace_id"] = turn->workspace_id;
+      if (!turn->session.info.title.empty()) j["title"] = turn->session.info.title;
       j["state"] = "running";
       j["started_at"] = turn->started_at;
       j["status_url"] = "/api/turns/" + turn->turn_id;
@@ -973,6 +1018,10 @@ bool ApiServer::Impl::chat_build_turn_spec(const httplib::Request& req,
   // model "this turn works on that task").
   spec->task_id = trim(json_string(body, "task_id"));
   spec->task_context = trim(json_string(body, "task_context"));
+  // The name of the topic this turn opens. A new session created for the turn
+  // is titled with it instead of the first line of the message ("自检"), so a
+  // caller forwarding a named task can find it again by its title.
+  spec->session_title = trim(json_string(body, "title"));
 
   // The tools this turn may use. The caller may name them at the top level
   // or inside the policy block (the task queue puts them there). Naming an

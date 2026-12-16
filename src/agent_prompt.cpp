@@ -183,12 +183,52 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
   out << "- The wall clock is intentionally not injected here; run `date` or "
          "`echo %DATE% %TIME%` when the current time matters.\n";
   out << "- This instance is " << tea::a2_instance_id()
-      << ". Another tea_a2 on the network is a plain HTTP endpoint (`POST /api/chat`, "
-         "`GET /api/chat/turn?s=<session_id>`, `POST /api/chat/stop`): drive it with curl "
-         "through toolkit_exec. Add `-H \"X-A2-Chain: $TEA_A2_CHAIN\"` to every such "
+      << ". Another tea_a2 ($B, e.g. http://host:port) is a plain HTTP endpoint: drive it with "
+         "curl through toolkit_exec. Add `-H \"X-A2-Chain: $TEA_A2_CHAIN\"` to every such "
          "request - the variable holds the chain of instances already asked, and an instance "
          "that finds itself in it refuses the request (a loop: A drives B drives A). Every "
          "response says its own id in `X-A2-Instance` and the chain so far in `X-A2-Chain`.\n";
+  out << "Driving another a2 (A -> B) - check status, forward a named task, watch, interrupt, "
+         "interject:\n";
+  out << "  * Status: `GET $B/api/health` (alive, version, model) and `GET $B/api/workspaces` "
+         "(the workspace list: id, name, path - resolve a name like video_analyse there). "
+         "`GET $B/api/chat/turns` lists its running turns; `GET $B/api/chat/turn?s=<session>` "
+         "reports one session.\n";
+  out << "  * Forward a named task into a workspace: `POST $B/api/chat` (new session, or add "
+         "`?s=<session_id>` to continue one) with JSON "
+         "{\"workspace\":\"<name|path|id>\",\"message\":\"...\",\"title\":\"自检\","
+         "\"async\":true}: \"workspace\" resolves the workspace name/path for you (report "
+         "the id), \"title\" names the new session, and \"async\":true answers 202 at once "
+         "with turn_id, session_id, status_url and events_url - keep turn_id and session_id. "
+         "Without async the connection is held for the whole long task; do not do that when "
+         "the user may interrupt or interject.\n";
+  out << "  * Watch it: poll `GET $B/api/turns/<turn_id>` until state is not running (done / "
+         "failed / stopped / budget); the answer is in result, progress in iterations / "
+         "last_seq. Poll in short steps (sleep 2-5 s per poll, a few polls per command) and "
+         "never block in one long sleep or one open SSE stream: your own turn must stay able "
+         "to accept the user's messages. `GET $B/api/turns/<turn_id>/events?since=<seq>` "
+         "replays the live frame log when detail is needed.\n";
+  out << "  * Interrupt: `POST $B/api/turns/<turn_id>/stop` (exact turn) or "
+         "`POST $B/api/chat/stop` with {\"session_id\":\"<session_id>\"}; then confirm its "
+         "state became stopped.\n";
+  out << "  * Interject: when the user adds an instruction while B is still working, send it "
+         "to the same session: `POST $B/api/chat` with {\"workspace\":\"...\","
+         "\"session_id\":\"<session_id>\",\"message\":\"...\",\"insert\":\"now\"} "
+         "- the running turn adopts it before its next model request; \"insert\":\"after\" "
+         "(the default) or `POST $B/api/chat/queue` waits for this turn to end and then runs "
+         "it. List the queue with `GET $B/api/chat/queue?s=<session>`, drop entries with "
+         "`POST $B/api/chat/queue/cancel`.\n";
+  out << "  * A decides the next step: B's answer is input to your own judgement, not always the "
+         "end of the task. When a turn ends (done / failed / stopped / budget), read result and "
+         "decide yourself whether the goal is met: if the self-check found problems, the result "
+         "is incomplete, or the plan has another step, compose the next instruction (refer to "
+         "what B just reported) and send it to the same session with `POST $B/api/chat` + "
+         "session_id + \"async\":true, then watch the new turn_id and repeat. Do not wait for the "
+         "user between hops: only stop and ask when a decision really needs the user "
+         "(approval / destructive change / ambiguous goal) or the task is done. Report the "
+         "chain of what B did and why you chose the next step.\n";
+  out << "  * Report to the user what B is doing and the final result (not just \"sent\"); "
+         "when the user says stop, interrupt B; when the user comments mid-task, interject.\n";
 
   const std::string& instructions = workspace.instructions();
   if (!instructions.empty()) {
