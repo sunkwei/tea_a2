@@ -583,6 +583,10 @@ bool Workspace::write_setting_bool(const std::string& key, bool value, std::stri
   return write_setting_line(key, value ? "true" : "false", err);
 }
 
+bool Workspace::write_setting_int(const std::string& key, int value, std::string* err) {
+  return write_setting_line(key, std::to_string(value), err);
+}
+
 bool Workspace::write_setting_string(const std::string& key, const std::string& value,
                                      std::string* err) {
   // YAML-quoted: an id may hold characters a bare scalar would read as

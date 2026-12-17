@@ -1923,6 +1923,23 @@ struct ApiServer::Impl {
   /// agent: no model, no tools, no sessions.
   ShellRegistry shells;
 
+  /// Workspace token usage, summed from the trajectory files. One entry per
+  /// file, keyed by name and validated by size + mtime: a request only re-reads
+  /// the trajectory that changed (the session that just finished), so the
+  /// totals stay cheap enough to refresh after every turn. Guarded by
+  /// `tokens_mu`; a workspace that no longer exists is dropped on the next GC
+  /// of the map.
+  struct WorkspaceTokenFile {
+    uint64_t size = 0;
+    std::string mtime;
+    TrajectoryTokens tokens;
+  };
+  struct WorkspaceTokensCache {
+    std::map<std::string, WorkspaceTokenFile> files;
+  };
+  std::mutex tokens_mu;
+  std::map<std::string, WorkspaceTokensCache> tokens_cache;
+
 
 
   // ---- helpers -----------------------------------------------------------
@@ -1995,6 +2012,7 @@ struct ApiServer::Impl {
   void handle_session_root_11(const httplib::Request& req, httplib::Response& res);
   void handle_session_root_12(const httplib::Request& req, httplib::Response& res);
   void handle_session_root_13(const httplib::Request& req, httplib::Response& res);
+  void handle_session_root_14(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_workspaces(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_2(const httplib::Request& req, httplib::Response& res);
@@ -2034,6 +2052,8 @@ struct ApiServer::Impl {
   void handle_memory_root_17(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_18(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_19(const httplib::Request& req, httplib::Response& res);
+  void handle_memory_root_20(const httplib::Request& req, httplib::Response& res);
+  void handle_memory_root_21(const httplib::Request& req, httplib::Response& res);
   void handle_meta_call(const httplib::Request& req, httplib::Response& res);
   void handle_meta_doc(const httplib::Request& req, httplib::Response& res);
   void handle_meta_root(const httplib::Request& req, httplib::Response& res);
@@ -2065,7 +2085,8 @@ struct ApiServer::Impl {
   void journal_nightly_check();
   /// The hour at which this workspace wants its nightly round: the machine's
   /// setting, overridden by the workspace's own settings.yaml (the layering
-  /// the workspace itself uses).
+  /// the workspace itself uses). -1 when the round is switched off
+  /// (journal_nightly_enabled, default false) or the hour is out of range.
   int journal_nightly_hour_for(const WorkspaceEntry& entry) const;
   /// The round itself: a turn that writes the day down. The answer says what
   /// happened - "fired" with the turn id, or why it did not run.

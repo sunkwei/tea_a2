@@ -277,10 +277,18 @@ struct Settings {
   /// budget is too small the rest is left out **and the model is told how
   /// many pages it did not see**.
   int memory_catalog_lines = 40;
-  /// The local hour at which the nightly journal round runs (docs/memory-design.md
-  /// R1): the agent is asked to write the day down once, near the end of the
-  /// evening. -1 => never. The round is a turn like any other, so it costs a
-  /// model call - which is why it is a setting and not a rule.
+  /// Whether the nightly journal round is switched on (docs/memory-design.md
+  /// R1). Off by default: the round is a whole model turn for every workspace
+  /// that was used that day, and on a fleet of devices that is a lot of tokens
+  /// nobody asked for. Turn it on per machine (tea_agent.yaml's `settings:`),
+  /// per workspace (settings.yaml), on the web 设置 page, or with
+  /// `PUT /api/workspaces/{id}/journal/nightly {"enabled":true}`.
+  bool journal_nightly_enabled = false;
+  /// The local hour at which the nightly journal round runs when it is enabled
+  /// (docs/memory-design.md R1): the agent is asked to write the day down once,
+  /// near the end of the evening. -1 => never. The round is a turn like any
+  /// other, so it costs a model call - which is why it is a setting and not a
+  /// rule.
   int journal_nightly_hour = 23;
   /// The recent block (docs/memory-design.md R2): how many turns of the OTHER
   /// sessions of this workspace are quoted at the head of the tail block, how

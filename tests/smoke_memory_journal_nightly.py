@@ -238,6 +238,45 @@ providers:
             return 2
         wid = call(agent_port, "GET", "/api/workspaces")[1]["workspaces"][0]["id"]
 
+        # ---- 0. the nightly journal is off by default; curl can query/toggle
+        status, info = call(agent_port, "GET",
+                            "/api/workspaces/%s/journal/nightly" % wid)
+        check("the nightly journal is off by default",
+              status == 200 and info.get("enabled") is False, str(info)[:300])
+        check("the nightly journal reports its hour", info.get("hour") == 23,
+              str(info)[:300])
+        # 开启：写进工作区 settings.yaml（journal_nightly_enabled: true）
+        status, info = call(agent_port, "PUT",
+                            "/api/workspaces/%s/journal/nightly" % wid,
+                            {"enabled": True})
+        check("the nightly journal can be switched on (PUT enabled=true)",
+              status == 200 and info.get("ok") is True and info.get("enabled") is True,
+              str(info)[:300])
+        try:
+            with open(os.path.join(run_dir, "settings.yaml"), encoding="utf-8") as f:
+                saved = f.read()
+        except IOError:
+            saved = ""
+        check("the switch is saved in settings.yaml",
+              "journal_nightly_enabled: true" in saved, saved[:300])
+        status, info = call(agent_port, "GET",
+                            "/api/workspaces/%s/journal/nightly" % wid)
+        check("a fresh query sees the nightly journal on", info.get("enabled") is True,
+              str(info)[:300])
+        status, info = call(agent_port, "PUT",
+                            "/api/workspaces/%s/journal/nightly" % wid,
+                            {"enabled": False})
+        check("the nightly journal can be switched off again (PUT enabled=false)",
+              status == 200 and info.get("enabled") is False, str(info)[:300])
+        status, j = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
+        check("the journal reports the nightly switch",
+              (j.get("nightly") or {}).get("enabled") is False,
+              str(j.get("nightly"))[:200])
+        status, bad = call(agent_port, "PUT",
+                           "/api/workspaces/%s/journal/nightly" % wid, {})
+        check("a PUT without a boolean 'enabled' is refused", status == 400,
+              "%s %s" % (status, bad))
+
         # ---- 1. the pointer of yesterday is in the tail block -------------
         del records[:]
         status, _ = call(agent_port, "POST", "/api/chat",

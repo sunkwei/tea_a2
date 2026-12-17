@@ -9,7 +9,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/health` | 探活、版本（`1.12.11`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
+| `GET` | `/api/health` | 探活、版本（`1.13.0`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
 | `GET` | `/api/doc` | **这份文档自己**。默认返回渲染好的网页（设备上没网、没仓库也能读）；`?format=md` 返回 Markdown 原文，`?format=json` 返回 `{ok, version, title, markdown, html}`。文档是**编译进二进制**的（`docs/api.md`），所以它跟这个二进制说的是同一件事 |
 | `POST` | `/api/tools/call` | **调一个网页工具，不要模型**：`{"tool":"toolkit_search","arguments":{"query":"…"}}` → `{ok, tool, provider, output, elapsed_ms}`。走的是 provider 自己的搜索端点（DeepSeek 的 `/v1/tools/search` 那一类）。只有 `toolkit_search` / `toolkit_fetch` 两个——别的工具要工作区、要会话，属于一轮对话，不属于一次调用 |
 | `GET` | `/api/status` | **机群通道**：这台设备的结构化快照（名称、**`instance_id`**、版本、运行时长、系统、CPU、内存、磁盘、工作区数、进行中的轮次）。只读；没配 `--api-token` 时开放，配了就要带令牌 |
@@ -34,6 +34,7 @@
 | `POST` | `/api/workspaces/{id}/sessions/import` | 导入导出的 `.html`（原样或 `{"html":"…"}`）或会话 JSON，新建一个会话；重复导入不会覆盖 |
 | `POST` | `/api/workspaces/{id}/gc` | **历史清理**：按年龄删掉太旧的会话与轨迹、把冷数据 gzip 起来、run_dir 超预算时按最旧优先删会话。body 可以覆盖上限：`{"dry_run":true}` 只报告不动手，`{"max_age_days":30,"max_bytes":104857600,"compress_after_days":7,"keep_recent":5}`。回答里有 `bytes_before/after`、`freed_bytes`、`sessions_removed`、`trajectories_removed`、`sessions_compressed`、`compressed_saved`、`usage`（sessions / trajectories / 其它各占多少） |
 | `GET` | `/api/sessions/{sid}/trajectory` | 每轮轨迹摘要，最新在前；`?full=1` 带步骤与文件变更，`?format=jsonl` 原始 JSONL |
+| `GET` | `/api/workspaces/{id}/tokens` | **这个工作区累计用掉的 token**：`prompt_tokens`（输入，每次模型请求的 prompt 累加）、`cached_tokens`（其中命中前缀缓存的部分，是输入的子集）、`completion_tokens`（输出）、`uncached_tokens`（未命中缓存的输入 = 输入 − 缓存）、`total_tokens`（输入 + 输出），另有 `turns` / `sessions` / `estimated_turns`。由 `trajectories/` 下所有会话轨迹的 `steps[kind=model].tokens` 汇总（未收尾轮次 turn 级 `usage` 为 0，但步骤里的数照算），按文件 `size`+`mtime` 缓存，只重读变过的那个会话。网页侧栏「本工作区 tokens」就显示这三个数，每个会话结束后刷新 |
 | `GET` | `/api/turns` | **最近的回合句柄**，最新在前（跑着的与刚跑完的都在里面，finished 的最多留 64 个）。另外还带上**没正常结束的那几轮**（从磁盘记录里恢复出来的，带 `recovered:true`） |
 | `GET` | `/api/recovery` | **没正常结束的那几轮**：被中断的（进程重启/崩溃/断电）与失败的（provider 报错）。回答 `{"turns":[…],"count":N}`；`?refresh=1` 强制重扫一遍记录 |
 | `GET` | `/api/turns/{turn_id}` | **一个回合现在怎么样**：`state`（`running` / `done` / `failed` / `stopped` / `budget` / `interrupted`）、`result`（模型的回答）、`usage`、`metrics`、`iterations`、`stop_reason`、`trajectory_id`、`files_changed`（这一轮动过的文件）、`elapsed_ms`、`last_seq`。**没正常结束的那一轮**（被中断/失败）在进程重启后句柄仍然答得上：句柄找不到就回落到磁盘上的记录（轨迹文件），回答里带 `recovered:true` |
@@ -43,7 +44,8 @@
 | `GET` / `POST` | `/api/workspaces/{id}/memory` | 工作区长期记忆。`GET` 的每条带 `tier`（`manual`/`strong`/`medium`/`weak`）、`source`、`weight_base`、`weight_effective`（14 天半衰）、`age_days`、`last_write`、`merge_count`；顶层带 `limits`（`manual_cap` 20 / `agent_cap` 100 / 注入预算 24+14+2）与 `evicted`（最近 20 条被挤出的）。`POST {"text":"…"}` 是**人写的记忆**（永久、不衰减），返回 `note` / `merged_into`（相似条目被合并时的 id）/ `evicted`。`DELETE …/memory/{id}` 删一条 |
 | `GET` | `/api/workspaces/{id}/knowledge` | **主题页**（记忆的主题层）：`pages[]` 每页带 `slug` / `title` / `description`（来自 `knowledge/index.md`）/ `mtime` / `bytes` / `links[]` / `is_index`；顶层带 `dir`。页由 agent 用文件工具写，人也能在这里改 |
 | `GET` / `PUT` / `DELETE` | `/api/workspaces/{id}/knowledge/{slug}` | 读 / 写 / 删一页主题页。`PUT {"content":"…"}` 落盘到 `.tea_agent_run/knowledge/<slug>.md`（文件名只允许字母数字、短横线、下划线和点；页大小上限 512 KB）。`DELETE` 删一页 |
-| `GET` | `/api/workspaces/{id}/journal` | **日记**（记忆的日记层）：`days[]` 每项带 `date`（`YYYY-MM-DD`）/ `title` / `bytes` / `mtime`，新的在前 |
+| `GET` | `/api/workspaces/{id}/journal` | **日记**（记忆的日记层）：`days[]` 每项带 `date`（`YYYY-MM-DD`）/ `title` / `bytes` / `mtime`，新的在前；`nightly` 是夜间日记的状态：`enabled`（是否开启，默认 `false`）/ `hour`（`journal_nightly_hour`，默认 23）/ `date` / `at` / `session_id` / `turn_id` / `outcome` / `attempts` / `stop_reason` |
+| `GET` / `PUT` / `POST` | `/api/workspaces/{id}/journal/nightly` | **夜间日记**（每天到点自动发一轮写当天日记的模型调用，消耗 token；**默认关闭**）：`GET` 查询（`enabled` / `hour` / `date` / `at` / `session_id` / `turn_id` / `outcome` / `attempts` / `stop_reason`）；`PUT {"enabled":true\|false}` 开启/关闭，写进工作区的 `settings.yaml` 的 `journal_nightly_enabled`（开启时旧值 `journal_nightly_hour: -1` 会被复位到 23）；`POST` 立刻手动补写一轮（可带 `{"date":"YYYY-MM-DD"}`，默认今天，不受开关限制）。curl：查询 `curl -s http://127.0.0.1:8383/api/workspaces/<id>/journal/nightly`；开启 `curl -s -X PUT -H 'Content-Type: application/json' -d '{"enabled":true}' http://127.0.0.1:8383/api/workspaces/<id>/journal/nightly`；关闭把 `true` 改成 `false` |
 | `GET` / `PUT` | `/api/workspaces/{id}/journal/{date}` | 读 / 写某一天的日记页（`.tea_agent_run/journal/<date>.md`） |
 | `POST` | `/api/llm/chat` | **一次模型调用**（无 agent loop、不执行工具）；见下面的「原语层」 |
 | `POST` | `/api/chat` | agent loop 本身；带 `task_id` + `task_context` 时，这一轮就是「在做某个排队任务」，模型会用 `toolkit_task` 汇报进度。带 **`Idempotency-Key`** 时，同一个键的同一个请求**只做一次**（见下「幂等键」） |

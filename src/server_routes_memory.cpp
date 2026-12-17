@@ -72,6 +72,20 @@ void ApiServer::Impl::install_memory_routes(httplib::Server& svr) {
             handle_memory_root_10(req, res);
            });
 
+  // The nightly journal switch (off by default): GET queries it and PUT
+  // {"enabled":true|false} writes journal_nightly_enabled into the workspace's
+  // settings.yaml. The background loop only fires when it is on. Registered
+  // before the /journal/{date} routes so "nightly" is not read as a day.
+  svr.Get(R"(/api/workspaces/([^/]+)/journal/nightly)",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            handle_memory_root_20(req, res);
+          });
+
+  svr.Put(R"(/api/workspaces/([^/]+)/journal/nightly)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+            handle_memory_root_21(req, res);
+           });
+
   svr.Get(R"(/api/workspaces/([^/]+)/journal)",
           [this](const httplib::Request& req, httplib::Response& res) {
             handle_memory_root_11(req, res);
@@ -317,6 +331,29 @@ void ApiServer::Impl::handle_memory_root_9(const httplib::Request& req, httplib:
      send_ok(res);
 }
 
+namespace {
+
+/// The nightly journal's state as the API reports it: the switch (default off),
+/// the hour, and the bookkeeping of the last round.
+nlohmann::json journal_nightly_json(const Workspace& ws) {
+  const Settings& s = ws.settings();
+  const NightlyJournalState nightly = ws.journal_nightly_state();
+  nlohmann::json j = nlohmann::json::object();
+  j["enabled"] = s.journal_nightly_enabled && s.journal_nightly_hour >= 0 &&
+                 s.journal_nightly_hour <= 23;
+  j["hour"] = s.journal_nightly_hour;
+  j["date"] = nightly.date;
+  j["at"] = nightly.at;
+  j["session_id"] = nightly.session_id;
+  j["turn_id"] = nightly.turn_id;
+  j["outcome"] = nightly.outcome;
+  j["attempts"] = nightly.attempts;
+  j["stop_reason"] = nightly.stop_reason;
+  return j;
+}
+
+}  // namespace
+
 void ApiServer::Impl::handle_memory_root_10(const httplib::Request& req, httplib::Response& res) {
    nlohmann::json body;
    if (!parse_json_body(req, &body, res)) return;
@@ -346,16 +383,49 @@ void ApiServer::Impl::handle_memory_root_11(const httplib::Request& req, httplib
   nlohmann::json j = nlohmann::json::object();
   j["days"] = ws.journal_days();
   j["dir"] = ws.display_path(ws.journal_dir());
-  const NightlyJournalState nightly = ws.journal_nightly_state();
-  j["nightly"] = nlohmann::json::object();
-  j["nightly"]["hour"] = ws.settings().journal_nightly_hour;
-  j["nightly"]["date"] = nightly.date;
-  j["nightly"]["at"] = nightly.at;
-  j["nightly"]["session_id"] = nightly.session_id;
-  j["nightly"]["turn_id"] = nightly.turn_id;
-  j["nightly"]["outcome"] = nightly.outcome;
-  j["nightly"]["attempts"] = nightly.attempts;
-  j["nightly"]["stop_reason"] = nightly.stop_reason;
+  j["nightly"] = journal_nightly_json(ws);
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_memory_root_20(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+  nlohmann::json j = journal_nightly_json(ws);
+  j["workspace_id"] = ws.id();
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_memory_root_21(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json body;
+  Workspace ws;
+  std::string err;
+  if (!route_input(req, res, &body, &ws, &err)) return;
+  auto want = body.find("enabled");
+  if (want == body.end() || !want->is_boolean()) {
+    send_error(res, 400, "bad_request", "'enabled' must be a boolean");
+    return;
+  }
+  const bool enabled = want->get<bool>();
+  if (!ws.write_setting_bool("journal_nightly_enabled", enabled, &err)) {
+    send_error(res, 400, "settings_error", err);
+    return;
+  }
+  // Turning the switch on while an old `journal_nightly_hour: -1` is still in
+  // force would leave it on and the round silent: put the hour back to 23.
+  if (enabled &&
+      (ws.settings().journal_nightly_hour < 0 || ws.settings().journal_nightly_hour > 23)) {
+    std::string hour_err;
+    if (!ws.write_setting_int("journal_nightly_hour", 23, &hour_err)) {
+      send_error(res, 400, "settings_error", hour_err);
+      return;
+    }
+  }
+  LOG_INFO("workspace ", ws.id(), ": nightly journal ", enabled ? "enabled" : "disabled",
+           " (journal_nightly_enabled = ", enabled ? "true" : "false", ")");
+  nlohmann::json j = journal_nightly_json(ws);
+  j["ok"] = true;
+  j["workspace_id"] = ws.id();
   send_json(res, j);
 }
 
