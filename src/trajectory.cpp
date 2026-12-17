@@ -238,6 +238,41 @@ bool load_trajectory_turns(const std::string& path, std::vector<TrajectoryTurn>*
   return true;
 }
 
+bool load_trajectory_tokens(const std::string& path, TrajectoryTokens* out,
+                            std::string* err) {
+  *out = TrajectoryTokens();
+  std::vector<nlohmann::json> records;
+  if (!read_trajectory_records(path, &records, err)) return false;
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const nlohmann::json& record = records[i];
+    if (!record.is_object()) continue;
+    ++out->turns;
+    bool estimated = false;
+    auto steps = record.find("steps");
+    if (steps != record.end() && steps->is_array()) {
+      for (nlohmann::json::const_iterator it = steps->begin(); it != steps->end(); ++it) {
+        if (!it->is_object()) continue;
+        if (it->value("kind", std::string()) != "model") continue;
+        auto tokens = it->find("tokens");
+        if (tokens != it->end() && tokens->is_object()) {
+          out->prompt_tokens += tokens->value("prompt", static_cast<long long>(0));
+          out->cached_tokens += tokens->value("cached", static_cast<long long>(0));
+          out->completion_tokens += tokens->value("completion", static_cast<long long>(0));
+        }
+        if (it->value("usage_estimated", false)) estimated = true;
+      }
+    }
+    if (record.value("usage_estimated", false)) estimated = true;
+    auto usage = record.find("usage");
+    if (usage != record.end() && usage->is_object() &&
+        usage->value("estimated", false)) {
+      estimated = true;
+    }
+    if (estimated) ++out->estimated_turns;
+  }
+  return true;
+}
+
 nlohmann::json trajectory_summary(const nlohmann::json& turn) {
   nlohmann::json s = nlohmann::json::object();
   if (!turn.is_object()) return s;

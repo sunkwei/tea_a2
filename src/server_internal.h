@@ -1923,6 +1923,23 @@ struct ApiServer::Impl {
   /// agent: no model, no tools, no sessions.
   ShellRegistry shells;
 
+  /// Workspace token usage, summed from the trajectory files. One entry per
+  /// file, keyed by name and validated by size + mtime: a request only re-reads
+  /// the trajectory that changed (the session that just finished), so the
+  /// totals stay cheap enough to refresh after every turn. Guarded by
+  /// `tokens_mu`; a workspace that no longer exists is dropped on the next GC
+  /// of the map.
+  struct WorkspaceTokenFile {
+    uint64_t size = 0;
+    std::string mtime;
+    TrajectoryTokens tokens;
+  };
+  struct WorkspaceTokensCache {
+    std::map<std::string, WorkspaceTokenFile> files;
+  };
+  std::mutex tokens_mu;
+  std::map<std::string, WorkspaceTokensCache> tokens_cache;
+
 
 
   // ---- helpers -----------------------------------------------------------
@@ -1995,6 +2012,7 @@ struct ApiServer::Impl {
   void handle_session_root_11(const httplib::Request& req, httplib::Response& res);
   void handle_session_root_12(const httplib::Request& req, httplib::Response& res);
   void handle_session_root_13(const httplib::Request& req, httplib::Response& res);
+  void handle_session_root_14(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_workspaces(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root(const httplib::Request& req, httplib::Response& res);
   void handle_workspace_root_2(const httplib::Request& req, httplib::Response& res);

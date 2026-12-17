@@ -96,6 +96,25 @@ struct TrajectoryTurn {
 bool load_trajectory_turns(const std::string& path, std::vector<TrajectoryTurn>* out,
                            std::string* err);
 
+/// Token totals of one trajectory file, summed over every model step
+/// (`steps[kind="model"].tokens`). The per-step numbers are the source of truth
+/// rather than the turn-level `usage`: a turn that never finished (partial,
+/// interrupted) keeps `usage` at all zeros while its steps already carry what
+/// the provider reported. `cached_tokens` is a subset of `prompt_tokens`
+/// (prefix-cache hits), so uncached input = prompt - cached.
+struct TrajectoryTokens {
+  long long prompt_tokens = 0;
+  long long cached_tokens = 0;
+  long long completion_tokens = 0;
+  long long turns = 0;
+  long long estimated_turns = 0;
+};
+
+/// Sum the token counts of one trajectory file (plain or compressed twin, the
+/// same file rules as load_trajectories()). A missing file is an error.
+bool load_trajectory_tokens(const std::string& path, TrajectoryTokens* out,
+                            std::string* err);
+
 /// The compact form returned by `GET /api/sessions/:id/trajectory`:
 /// turn_id, started_at, elapsed_ms, ok, iterations, steps (count), usage,
 /// files_changed (count), partial.

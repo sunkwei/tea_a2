@@ -107,6 +107,17 @@ void ApiServer::Impl::install_session_routes(httplib::Server& svr) {
             handle_session_root_13(req, res);
           });
 
+  // ---- workspace token usage ---------------------------------------------
+  // The cumulative token spend of the whole workspace, summed from every
+  // session's trajectory (steps[kind=model].tokens, which also holds the steps
+  // of a turn that never finished and left its turn-level usage at zero).
+  // Cached per file by size + mtime, so the UI refreshing after each turn only
+  // re-reads the session that just ran.
+  svr.Get(R"(/api/workspaces/([^/]+)/tokens)",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            handle_session_root_14(req, res);
+          });
+
 }
 
 void ApiServer::Impl::handle_session_root(const httplib::Request& req, httplib::Response& res) {
@@ -707,5 +718,101 @@ void ApiServer::Impl::handle_session_root_13(const httplib::Request& req, httpli
   send_error(res, 404, "not_found", "no trajectory recorded for turn " + turn_id);
 }
 
+
+
+void ApiServer::Impl::handle_session_root_14(const httplib::Request& req, httplib::Response& res) {
+  Workspace ws;
+  std::string err;
+  if (!route_workspace(req, res, &ws, &err)) return;
+
+  const std::string dir = path_join(ws.run_dir(), "trajectories");
+  std::vector<DirEntryInfo> entries;
+  if (!list_directory(dir, &entries, &err)) entries.clear();   // no dir yet => zeros
+
+  // A session has at most one readable file: the plain `.jsonl`, or its
+  // compressed twin when the cleaner packed a cold session.
+  std::map<std::string, DirEntryInfo> files;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].is_dir) continue;
+    const std::string& name = entries[i].name;
+    if (name.size() > 6 && name.compare(name.size() - 6, 6, ".jsonl") == 0) {
+      files[name] = entries[i];
+    }
+  }
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].is_dir) continue;
+    const std::string& name = entries[i].name;
+    if (name.size() > 9 && name.compare(name.size() - 9, 9, ".jsonl.gz") == 0) {
+      const std::string base = name.substr(0, name.size() - 3);   // drop ".gz"
+      if (files.find(base) == files.end()) files[base] = entries[i];
+    }
+  }
+
+  TrajectoryTokens total;
+  std::size_t sessions = 0;
+  {
+    std::lock_guard<std::mutex> lock(tokens_mu);
+    WorkspaceTokensCache& cache = tokens_cache[ws.id()];
+    std::map<std::string, WorkspaceTokenFile> fresh;
+    for (std::map<std::string, DirEntryInfo>::const_iterator it = files.begin();
+         it != files.end(); ++it) {
+      // The read picks the plain file when both exist; the entry that was found
+      // above (`base` may be the plain file or the .gz) is the one whose stamp
+      // decides when to re-read. `load_trajectory_tokens` takes the plain path
+      // and falls back to the compressed twin itself, so hand it the base path.
+      const std::string base = it->first;
+      const DirEntryInfo& info = it->second;
+      WorkspaceTokenFile entry;
+      entry.size = info.size;
+      entry.mtime = info.mtime;
+      std::map<std::string, WorkspaceTokenFile>::const_iterator old = cache.files.find(base);
+      if (old != cache.files.end() && old->second.size == entry.size &&
+          old->second.mtime == entry.mtime) {
+        entry.tokens = old->second.tokens;
+      } else {
+        const std::string path = path_join(dir, base);
+        std::string load_err;
+        if (!load_trajectory_tokens(path, &entry.tokens, &load_err)) {
+          // Unreadable right now (torn write, permissions): keep the last good
+          // numbers instead of failing the whole response.
+          if (old != cache.files.end()) entry.tokens = old->second.tokens;
+        }
+      }
+      total.prompt_tokens += entry.tokens.prompt_tokens;
+      total.cached_tokens += entry.tokens.cached_tokens;
+      total.completion_tokens += entry.tokens.completion_tokens;
+      total.turns += entry.tokens.turns;
+      total.estimated_turns += entry.tokens.estimated_turns;
+      fresh[base] = entry;
+      ++sessions;
+    }
+    cache.files.swap(fresh);
+    // Drop caches of workspaces that disappeared from the registry, so a
+    // long-running server does not keep them forever.
+    if (tokens_cache.size() > 16) {
+      const std::vector<WorkspaceEntry> entries_now = snapshot_entries();
+      std::set<std::string> alive;
+      alive.insert(ws.id());
+      for (std::size_t i = 0; i < entries_now.size(); ++i) alive.insert(entries_now[i].id);
+      for (std::map<std::string, WorkspaceTokensCache>::iterator it = tokens_cache.begin();
+           it != tokens_cache.end();) {
+        if (alive.find(it->first) != alive.end()) ++it;
+        else it = tokens_cache.erase(it);
+      }
+    }
+  }
+
+  nlohmann::json j = nlohmann::json::object();
+  j["workspace_id"] = ws.id();
+  j["prompt_tokens"] = total.prompt_tokens;
+  j["cached_tokens"] = total.cached_tokens;
+  j["completion_tokens"] = total.completion_tokens;
+  j["uncached_tokens"] = total.prompt_tokens - total.cached_tokens;
+  j["total_tokens"] = total.prompt_tokens + total.completion_tokens;
+  j["turns"] = total.turns;
+  j["sessions"] = static_cast<long long>(sessions);
+  j["estimated_turns"] = total.estimated_turns;
+  send_json(res, j);
+}
 
 }  // namespace tea
