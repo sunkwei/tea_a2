@@ -2052,6 +2052,8 @@ struct ApiServer::Impl {
   void handle_memory_root_17(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_18(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_19(const httplib::Request& req, httplib::Response& res);
+  void handle_memory_root_20(const httplib::Request& req, httplib::Response& res);
+  void handle_memory_root_21(const httplib::Request& req, httplib::Response& res);
   void handle_meta_call(const httplib::Request& req, httplib::Response& res);
   void handle_meta_doc(const httplib::Request& req, httplib::Response& res);
   void handle_meta_root(const httplib::Request& req, httplib::Response& res);
@@ -2083,7 +2085,8 @@ struct ApiServer::Impl {
   void journal_nightly_check();
   /// The hour at which this workspace wants its nightly round: the machine's
   /// setting, overridden by the workspace's own settings.yaml (the layering
-  /// the workspace itself uses).
+  /// the workspace itself uses). -1 when the round is switched off
+  /// (journal_nightly_enabled, default false) or the hour is out of range.
   int journal_nightly_hour_for(const WorkspaceEntry& entry) const;
   /// The round itself: a turn that writes the day down. The answer says what
   /// happened - "fired" with the turn id, or why it did not run.

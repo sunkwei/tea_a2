@@ -1234,7 +1234,7 @@ button{font-family:inherit}
 }
 .seg-item[aria-checked="true"][data-scope="global"] .seg-title{color:var(--dsw-alias-state-warn-label)}
 .seg-item:disabled{opacity:.55;cursor:not-allowed}
-#access-card .doc-scripts{margin:0 12px 12px}
+#access-card .doc-scripts,#nightly-card .doc-scripts{margin:0 12px 12px}
 #access-hint.warn{color:var(--dsw-alias-state-warn-label)}
 .tool-card{
   border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);

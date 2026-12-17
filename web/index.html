@@ -531,6 +531,32 @@
             </div>
             <div class="doc-scripts" id="access-hint"></div>
           </div>
+          <!-- 夜间日记：每天到点后给当天用过的工作区发一轮「把今天写进日记」的
+               模型轮次，默认关闭（会消耗 token）。开关写进当前工作区的
+               .tea_agent_run/settings.yaml（journal_nightly_enabled），重启后
+               仍然生效；curl 同样能操作：
+               GET /api/workspaces/{id}/journal/nightly 查询，
+               PUT {"enabled":true|false} 开启/关闭。 -->
+          <h3 class="sec-title">夜间日记</h3>
+          <div class="doc-card" id="nightly-card">
+            <div class="doc-head">
+              <span class="doc-title">夜间日记（自动写当天）</span>
+              <span class="doc-actions">
+                <span class="doc-meta" id="nightly-meta"></span>
+              </span>
+            </div>
+            <div class="seg" id="nightly-seg" role="radiogroup" aria-label="夜间日记">
+              <button class="seg-item" type="button" role="radio" data-enabled="false" id="nightly-off">
+                <span class="seg-title">关闭（默认）</span>
+                <span class="seg-desc">不自动发写日记的模型轮次，不消耗 token；手动补写不受影响</span>
+              </button>
+              <button class="seg-item" type="button" role="radio" data-enabled="true" id="nightly-on">
+                <span class="seg-title">开启</span>
+                <span class="seg-desc">每天到点（journal_nightly_hour，默认 23:00）给当天用过的工作区发一轮写日记</span>
+              </button>
+            </div>
+            <div class="doc-scripts" id="nightly-hint"></div>
+          </div>
           <h3 class="sec-title">运行环境</h3>
           <div id="settings-paths" class="card"></div>
           <!-- 任务队列在可选的 task server（sched/task_server.py）里，不在这个

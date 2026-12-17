@@ -619,6 +619,10 @@ class Workspace {
   /// reason the workspace came up with the wrong settings.
   bool write_setting_bool(const std::string& key, bool value, std::string* err);
 
+  /// Set one integer key in `<run_dir>/settings.yaml` (unquoted, so it reads
+  /// back as a number - e.g. journal_nightly_hour).
+  bool write_setting_int(const std::string& key, int value, std::string* err);
+
   /// Set one string key in `<run_dir>/settings.yaml`. The value is written
   /// YAML-quoted, so an id with a colon or a hash in it stays a string.
   bool write_setting_string(const std::string& key, const std::string& value, std::string* err);

@@ -5842,7 +5842,7 @@
       if (state.view === 'files') loadTree(state.files.dir);
       if (state.view === 'memory') loadMemory();
       if (state.view === 'logs') loadLogs();
-      if (state.view === 'settings') { renderSettings(); loadSystemPrompt(); loadAccess(); loadRoles(); }
+      if (state.view === 'settings') { renderSettings(); loadSystemPrompt(); loadAccess(); loadNightly(); loadRoles(); }
       if (!silent) toast('已切换工作区：' + w.name);
     });
   }
@@ -6207,7 +6207,7 @@
     }
     if (name === 'memory') loadMemory();
     if (name === 'logs') loadLogs();
-    if (name === 'settings') { renderSettings(); loadSystemPrompt(); loadAccess(); loadMcp(); loadRoles(); }
+    if (name === 'settings') { renderSettings(); loadSystemPrompt(); loadAccess(); loadNightly(); loadMcp(); loadRoles(); }
     // 手机上侧栏是抽屉：选完就收起来，别挡住刚打开的那页。
     if (isNarrow() && !state.sidebarHidden) {
       state.sidebarHidden = true;
@@ -7786,6 +7786,54 @@
         // 409 fixed_by_cli / 400 settings_error：显示真实原因，界面回到服务端状态
         toast('切换失败：' + e.message);
         loadAccess();
+      });
+  }
+
+  /* ---------- 12b2) 夜间日记开关（默认关闭） ---------- */
+  // `state.nightly` 是 GET /api/workspaces/{id}/journal/nightly 的最后一次结果。
+  // 默认关闭；开启后每天到点会给当天用过的工作区发一轮写日记的模型调用。
+  function loadNightly() {
+    if (!state.workspace) { state.nightly = null; renderNightly(); return Promise.resolve(); }
+    return api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/journal/nightly')
+      .then(function (d) { state.nightly = d; renderNightly(); },
+        function (e) { state.nightly = { error: e.message }; renderNightly(); });
+  }
+  function renderNightly() {
+    var n = state.nightly || {};
+    var on = n.enabled === true;
+    var offBtn = $('nightly-off'), onBtn = $('nightly-on');
+    if (!offBtn || !onBtn) return;
+    offBtn.setAttribute('aria-checked', on ? 'false' : 'true');
+    onBtn.setAttribute('aria-checked', on ? 'true' : 'false');
+    offBtn.disabled = !!n.error;
+    onBtn.disabled = !!n.error;
+    $('nightly-meta').textContent = n.error ? '读取失败' : (on ? '已开启' : '已关闭');
+    var hint = $('nightly-hint');
+    if (n.error) {
+      hint.textContent = '读取夜间日记设置失败：' + n.error;
+    } else if (on) {
+      hint.textContent = '已开启：每天到点（journal_nightly_hour，当前 ' +
+        (n.hour != null ? n.hour : 23) + '，默认 23）会给当天用过的工作区发一轮写当天日记的模型调用，消耗 token。' +
+        '设置写在工作区的 settings.yaml（journal_nightly_enabled: true），重启后仍然生效。';
+    } else {
+      hint.textContent = '默认关闭：不会自动发写日记的模型轮次，不消耗 token。' +
+        '开启后每天到点（journal_nightly_hour，默认 23）发一轮；仍可用 POST /journal/nightly 手动补写某天。' +
+        'curl：PUT …/api/workspaces/{id}/journal/nightly {"enabled":true} 开启，{"enabled":false} 关闭，GET 查询。';
+    }
+  }
+  function setNightly(want) {
+    if (!state.workspace) return;
+    var n = state.nightly || {};
+    if (n.error) { toast('设置还没读到，请先点「刷新」'); return; }
+    if (want === (n.enabled === true)) return;
+    api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/journal/nightly',
+      { method: 'PUT', body: { enabled: want } }).then(function (d) {
+        state.nightly = d;
+        renderNightly();
+        toast(want ? '已开启夜间日记' : '已关闭夜间日记');
+      }, function (e) {
+        toast('切换失败：' + e.message);
+        loadNightly();
       });
   }
 
@@ -9768,6 +9816,8 @@
     $('shell-download').onclick = shellDownload;
     $('access-workspace').onclick = function () { setAccessScope('workspace'); };
     $('access-global').onclick = function () { setAccessScope('global'); };
+    $('nightly-off').onclick = function () { setNightly(false); };
+    $('nightly-on').onclick = function () { setNightly(true); };
     $('logs-autoscroll').onchange = function () {
       state.logsAutoScroll = $('logs-autoscroll').checked;
       saveLS();
@@ -9803,7 +9853,7 @@
 
     $('destroy-run').onclick = openDestroyDialog;
     $('settings-refresh').onclick = function () {
-      loadProviders(); loadTools(); loadSystemPrompt(); loadAccess(); loadMcp(); loadRoles();
+      loadProviders(); loadTools(); loadSystemPrompt(); loadAccess(); loadNightly(); loadMcp(); loadRoles();
       loadHealth(true).catch(function () {});
     };
     // 「刷新」= 把所有 MCP 服务器停掉再重新启动一遍。改完 provider.yaml 里的

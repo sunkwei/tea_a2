@@ -995,9 +995,12 @@ int ApiServer::Impl::journal_nightly_hour_for(const WorkspaceEntry& entry) const
       entry.run_dir.empty() ? path_join(entry.path, ".tea_agent_run") : entry.run_dir;
   std::string err;
   if (!apply_settings_yaml(&effective, path_join(run_dir, "settings.yaml"), &err)) {
-    // No file (or a broken one): the machine's setting stands.
-    return config->settings.journal_nightly_hour;
+    // No file (or a broken one): the machine's setting stands (apply_settings_yaml
+    // leaves `effective` untouched on failure).
   }
+  // Off unless switched on (journal_nightly_enabled, default false): the nightly
+  // round is a whole model turn for every workspace used that day.
+  if (!effective.journal_nightly_enabled) return -1;
   return effective.journal_nightly_hour;
 }
 
