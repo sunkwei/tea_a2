@@ -48,6 +48,16 @@ button{font-family:inherit}
 .icon-btn:hover{background:var(--dsw-specific-sidebar-nav-item-hover);color:var(--dsw-alias-label-primary)}
 #topbar .icon-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .side-block{padding:0 8px}
+/* 侧栏里「当前工作区累计 token」的小卡片：标签在左、数字在右，数字等宽。 */
+.ws-tokens-block{padding:6px 8px 0}
+.ws-tokens{
+  border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;
+  background:var(--dsw-alias-bg-layer-1);padding:5px 10px 6px;
+}
+.ws-tokens-head{font-size:11px;letter-spacing:.04em;color:var(--dsw-alias-label-caption);margin-bottom:2px}
+.ws-tokens-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;line-height:19px}
+.ws-tokens-k{color:var(--dsw-alias-label-caption)}
+.ws-tokens-v{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .side-label{
   display:flex;align-items:center;justify-content:space-between;
   padding:10px 8px 6px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
@@ -73,6 +83,15 @@ button{font-family:inherit}
    并把人带到「设置」）。终端和设置不经过模型，不置灰。 */
 .nav-row.off{opacity:.4;cursor:not-allowed}
 .nav-row.off:hover{background:transparent}
+/* 「更多」折叠组：终端 / 记忆 / 日志 / 设置 默认收起，点一下才展开 */
+.nav-more-toggle .ico circle{fill:currentColor;stroke:none}
+.nav-more-chev{margin-left:auto;color:var(--dsw-alias-label-caption);font-size:11px;transition:transform .12s ease}
+.nav-more-toggle[aria-expanded="true"] .nav-more-chev{transform:rotate(90deg)}
+.nav-more-group{
+  display:flex;flex-direction:column;gap:2px;
+  padding-left:8px;margin-left:8px;border-left:.5px solid var(--dsw-alias-border-l1);
+}
+.nav-more-group .nav-row{padding-left:8px}
 .sess-row{
   display:flex;align-items:center;height:32px;padding:0 8px;border-radius:8px;border:0;width:100%;
   background:transparent;color:var(--dsw-alias-label-tertiary);font-size:13px;cursor:pointer;

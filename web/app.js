@@ -10,6 +10,8 @@
   var DEFAULT_TASK_SERVER = 'http://127.0.0.1:8283';
   var API_BASE = new URL('.', document.baseURI).href; // 相对页面目录，兼容任意挂载前缀
   var VIEWS = ['chat', 'files', 'shell', 'memory', 'logs', 'settings'];
+  /// 侧栏里收在「更多」折叠组下的页签（默认不展开，点「更多」才露出）。
+  var VIEWS_UNDER_MORE = ['shell', 'memory', 'logs', 'settings'];
   var VIEW_LABEL = { chat: '对话', files: '文件', shell: '终端', memory: '记忆', logs: '日志', settings: '设置' };
   /// 哪些页签要经过模型才能用。对话要模型，文件/记忆/日志也要（它们的内容
   /// 来自 agent 的运行）。**终端**和**设置**不要：终端就是这台机器的 shell，
@@ -31,6 +33,10 @@
     // 订阅额度（provider 声明 supports_usage 时才有）
     usage: null, usageError: '', usageAt: 0,
     workspaces: [], workspace: null, sessions: [], session: null, messages: [],
+    /// 当前工作区的累计 token 用量（GET /api/workspaces/{id}/tokens）：
+    /// { workspace_id, prompt_tokens, cached_tokens, completion_tokens, ... }。
+    /// 每个会话（轮次）结束后重新拉一次。
+    wsTokens: null,
     /// 这个会话的前 N 条消息已经折成摘要（模型看到的是摘要，UI 里还是全文）。
     summaryUpto: 0, summaryBytes: 0,
     model: null, models: [], modelMenu: false,
@@ -1335,12 +1341,16 @@
                    (frame.elapsed_ms ? '（' + fmtMs(frame.elapsed_ms) + '）' : ''));
     } else if (type === 'done') {
       parallelLine(id, 'parallel-line parallel-done', '这一轮结束了');
+      loadWorkspaceTokens();
     } else if (type === 'error') {
       parallelLine(id, 'parallel-line parallel-error', frame.message || '出错了');
+      loadWorkspaceTokens();
     } else if (type === 'stopped') {
       parallelLine(id, 'parallel-line parallel-warn', '被停下了');
+      loadWorkspaceTokens();
     } else if (type === 'budget') {
       parallelLine(id, 'parallel-line parallel-warn', '到预算了');
+      loadWorkspaceTokens();
     }
   }
 
@@ -3468,6 +3478,7 @@
       state.ended = true;
       stopRetryTicker();
       state.streamError = '出错了：' + (ev.message || '未知错误') + (ev.detail ? '\n' + ev.detail : '');
+      loadWorkspaceTokens();                   // 出错也是这一轮结束：用量可能已经落了轨迹
       scheduleLiveRender(); return;
     }
     if (ev.type === 'done' || ev.type === 'stopped') {
@@ -3477,6 +3488,7 @@
       if (ev.trajectory_id) state.lastTrajectoryId = ev.trajectory_id;
       if (ev.type === 'done') applyMetrics(ev.metrics, ev.usage);
       renderMetrics();
+      loadWorkspaceTokens();                    // 会话（轮次）结束：刷新当前工作区的累计用量
       notifyFinished();                         // 后台跑完：让标签页闪一下
       // 节流可能把最后一段文字留在「该渲染但还没渲染」的状态：本轮结束，补一次。
       scheduleLiveRender();
@@ -4496,7 +4508,7 @@
 
   /// 把用不了的页签置灰（没有 provider.yaml 时，对话/文件/记忆/日志都要模型）。
   function renderNavState() {
-    Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) {
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-row[data-view]'), function (b) {
       var off = state.setupMode && viewNeedsModel(b.dataset.view);
       b.classList.toggle('off', off);
       b.setAttribute('aria-disabled', off ? 'true' : 'false');
@@ -4894,6 +4906,44 @@
     tabBaseTitle = name ? (name + ' \u00b7 ' + APP_NAME) : APP_NAME;
     applyTitle();
   }
+  /// 工作区累计量级能到 B（十亿），fmtTokens 只到 M，这里换一档。
+  function fmtTokenBig(n) {
+    n = num(n);
+    if (n >= 1000000000) return (n / 1000000000).toFixed(2) + 'B';
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+    if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+    return String(Math.round(n));
+  }
+  /// 当前工作区的累计 token 用量。服务端从轨迹汇总（按文件 mtime+size 缓存），
+  /// 所以每个会话（轮次）结束后调一次也只重读刚结束的那个会话文件。
+  function loadWorkspaceTokens() {
+    var w = state.workspace;
+    if (!w) { state.wsTokens = null; renderWorkspaceTokens(); return Promise.resolve(); }
+    var id = w.id;
+    return api('api/workspaces/' + encodeURIComponent(id) + '/tokens').then(function (d) {
+      if (!state.workspace || state.workspace.id !== id) return;   // 已经切走了：旧回答作废
+      state.wsTokens = d;
+      renderWorkspaceTokens();
+    }, function () {});
+  }
+  function renderWorkspaceTokens() {
+    var box = $('ws-tokens-block');
+    if (!box) return;
+    var d = state.wsTokens;
+    var has = !!(d && state.workspace && d.workspace_id === state.workspace.id);
+    box.classList.toggle('hidden', !state.workspace);
+    $('ws-tokens-prompt').textContent = has ? fmtTokenBig(d.prompt_tokens) : '—';
+    $('ws-tokens-cached').textContent = has ? fmtTokenBig(d.cached_tokens) : '—';
+    $('ws-tokens-completion').textContent = has ? fmtTokenBig(d.completion_tokens) : '—';
+    $('ws-tokens').title = has
+      ? '当前工作区累计 token 用量（由轨迹汇总，每个会话结束后更新）\n' +
+        '输入 ' + num(d.prompt_tokens).toLocaleString('en-US') + ' tokens（每次模型请求累加）\n' +
+        '  其中命中缓存 ' + num(d.cached_tokens).toLocaleString('en-US') + ' tokens\n' +
+        '输出 ' + num(d.completion_tokens).toLocaleString('en-US') + ' tokens\n' +
+        '未命中缓存输入 ' + num(d.uncached_tokens).toLocaleString('en-US') + ' tokens\n' +
+        '共 ' + num(d.turns) + ' 轮 / ' + num(d.sessions) + ' 个会话'
+      : '当前工作区累计 token 用量';
+  }
   function renderWorkspaceChip() {
     $('ws-chip-text').textContent = state.workspace ? state.workspace.name : '选择工作区';
     $('ws-chip').title = state.workspace
@@ -4988,6 +5038,7 @@
         state.trajectory = []; state.lastTrajectoryId = null;
         state.stats = emptyStats(); state.liveTokens = 0; state.liveStartAt = 0;
         state.turnSteps = 0; state.turnStartAt = 0;
+        state.wsTokens = null;
         clearQueue(); clearForkPoint(true);
         setTopicUrl(null); setTabSession(null);
         saveLS();
@@ -4998,7 +5049,7 @@
         state.indexPath = d.index_path || state.indexPath;
         renderWorkspaceMenu(); renderWorkspaceChip();
         if (!wasCurrent) return;
-        renderSessions(); renderChat(); renderCrumbs();
+        renderSessions(); renderChat(); renderCrumbs(); renderWorkspaceTokens();
         var next = state.workspaces[0];
         if (next) return selectWorkspace(next.id, true);   // silent：不刷「已切换」的提示
         // 一个都不剩：回到「还没有工作区」的空态。
@@ -5667,8 +5718,9 @@
         state.workspace = null; state.sessions = []; state.session = null; state.messages = [];
         state.summaryUpto = 0;
         state.trajectory = []; state.lastTrajectoryId = null;
+        state.wsTokens = null;
         clearQueue();
-        renderWorkspaceChip(); renderSessions(); renderChat(); renderSettings();
+        renderWorkspaceChip(); renderSessions(); renderChat(); renderSettings(); renderWorkspaceTokens();
         // 配置模式下浮层归配置对话框：两个对话框会互相顶掉。工作区以后从
         // 侧栏的工作区菜单里加也一样。
         if (!state.setupMode) openAddWorkspace(true);
@@ -5759,6 +5811,7 @@
       state.stats = emptyStats(); state.liveTokens = 0; state.liveStartAt = 0;
       state.turnSteps = 0; state.turnStartAt = 0;
       state.trajectory = []; state.lastTrajectoryId = null;
+      state.wsTokens = null;
       state.files = { dir: '', entries: [], path: null, content: '', original: '', truncated: false, readOnly: false, preview: false, binary: false, size: 0, search: null };
       // 换工作区 = 换项目：上一个项目的搜索词没有意义，连框一起清掉。
       state.sessionSearch = null;
@@ -5768,7 +5821,8 @@
       if (searchInput) searchInput.value = '';
       $('files-search-clear').classList.add('hidden');
     }
-    renderWorkspaceChip(); renderChat(); renderMetrics(); saveLS();
+    renderWorkspaceChip(); renderChat(); renderMetrics(); renderWorkspaceTokens(); saveLS();
+    loadWorkspaceTokens();
     refreshParallel();
     // 「切过去看」也是用过：列表按最近用过的排，得让服务端知道。
     // 失败了也不打紧——那只是列表的顺序。
@@ -6136,7 +6190,12 @@
     closeImageViewer();
     saveLS();
     VIEWS.forEach(function (v) { $('view-' + v).classList.toggle('hidden', v !== name); });
-    Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) { b.classList.toggle('active', b.dataset.view === name); });
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-row[data-view]'), function (b) { b.classList.toggle('active', b.dataset.view === name); });
+    // 收在「更多」里的页签被选中时，给「更多」自己一个 active 标记（组默认不展开）。
+    var moreToggle = $('nav-more-toggle');
+    if (moreToggle) {
+      moreToggle.classList.toggle('active', VIEWS_UNDER_MORE.indexOf(name) >= 0);
+    }
     renderCrumbs();
     // 热区只在对话页出现：切走时藏起来（数据留着，回来立刻就有）。
     parallelOnView(name);
@@ -9334,9 +9393,19 @@
         subagentDrawerPlace();
       };
     }
-    Array.prototype.forEach.call(document.querySelectorAll('.nav-row'), function (b) {
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-row[data-view]'), function (b) {
       b.onclick = function () { showView(b.dataset.view); };
     });
+    // 「更多」：展开/收起折叠组（默认收起，状态不持久化：刷新后仍然不展开）。
+    var moreToggle = $('nav-more-toggle');
+    if (moreToggle) {
+      moreToggle.onclick = function () {
+        var group = $('nav-more-group');
+        if (!group) return;
+        var open = !group.classList.toggle('hidden');
+        moreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+    }
     // 并行轮次的浮层：打开后不随鼠标离开收起，所以「点别处」得能关掉它。
     document.addEventListener('mousedown', function (e) {
       var pop = $('parallel-pop');
@@ -9819,7 +9888,7 @@
     renderInsertChip();
     updateComposer();
     renderMetrics();
-    renderWorkspaceChip(); renderModelChip(); renderSessions(); renderChat();
+    renderWorkspaceChip(); renderModelChip(); renderSessions(); renderChat(); renderWorkspaceTokens();
     showView(state.view);
     shellLoadCapability();      // 这台机器有没有终端，入口靠它决定显不显示
     subscribeTaskEvents();     // 后台跑完的任务也要能闪一下标签页
