@@ -8,6 +8,9 @@
 > 这一页讲**队列的策略**。要直接敲命令，看
 > [使用手册](tea_a2_manual.md)。
 
+> 队列与 agent 之间**字段级的契约**（能力位、submit 请求、事件、`toolkit_task`、artifacts）
+> 见 [task-contract.md](task-contract.md)；机器可读的 JSON Schema 是 `task-contract.schema.json`。
+
 ## 任务队列：agent 是通道，队列在 Python 侧
 
 不是所有事都要马上做。「排队」这件事本身也可以排：把活儿写进队列，等**供应商还有额度**

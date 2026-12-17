@@ -438,8 +438,12 @@ void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, http
   features["limits"] = true;         // a turn may be given a budget
   features["policy"] = true;         // a turn may be given a tool whitelist
   features["approvals"] = false;     // the agent cannot stop a turn and ask
-  features["idempotency"] = false;   // no Idempotency-Key on the turn level
-  features["exec_fence"] = false;    // the command tool is not fenced
+  features["idempotency"] = true;    // idempotency_key / Idempotency-Key on /api/chat
+  features["exec_fence"] = true;     // policy.exec allow/deny is enforced on toolkit_exec
+  features["task_context"] = true;   // /api/chat takes task_id + task_context
+  features["task_reports"] = true;   // toolkit_task calls arrive in tool_call arguments
+  features["turn_artifacts"] = true; // the artifacts event carries items[]
+  features["turn_checkpoint"] = true; // done carries trajectory_id; the handle says how it went
   features["mcp"] = true;            // MCP servers can add tools
   features["request_id"] = true;     // every answer carries X-Request-Id
   features["error_catalog"] = true;  // GET /api/errors

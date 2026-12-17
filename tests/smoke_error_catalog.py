@@ -326,8 +326,14 @@ providers:
         check("it says the machine knows the turn handles",
               features.get("async_turns") is True, features)
         check("it says what is not there yet",
-              features.get("approvals") is False
-              and features.get("idempotency") is False, features)
+              features.get("approvals") is False, features)
+        check("it declares the features the task queue relies on",
+              features.get("idempotency") is True
+              and features.get("exec_fence") is True
+              and features.get("task_context") is True
+              and features.get("task_reports") is True
+              and features.get("turn_artifacts") is True
+              and features.get("turn_checkpoint") is True, features)
         limits = caps.get("limits") or {}
         check("it reports the ceilings",
               limits.get("max_active_turns", 0) > 0

@@ -612,9 +612,11 @@ def parse_policy(body):
     """The permissions of a task: (policy, error message).
 
     `policy.tools` is the list of tools the model may use while this task runs
-    (empty => the usual set); the directories the task may touch are its own
-    `allow_paths` (the agent's boundary is the workspace, a task may ask for
-    more). The queue decides, the agent enforces.
+    (empty => the usual set). `policy.exec` is the command fence: `allow` /
+    `deny` are prefix patterns the agent's toolkit_exec enforces (deny first; a
+    non-empty allow list fences everything else). The directories the task may
+    touch are its own `allow_paths` (the agent's boundary is the workspace, a
+    task may ask for more). The queue decides, the agent enforces.
     """
     body = body if isinstance(body, dict) else {}
     raw = body.get("policy")
@@ -623,8 +625,8 @@ def parse_policy(body):
     if not isinstance(raw, dict):
         return {}, "'policy' must be an object"
     for key in raw:
-        if key != "tools":
-            return {}, ("不认识的权限项 %r（认识的：tools）" % key)
+        if key not in ("tools", "exec"):
+            return {}, ("不认识的权限项 %r（认识的：tools、exec）" % key)
     policy = {}
     tools = raw.get("tools")
     if tools not in (None, ""):
@@ -640,6 +642,32 @@ def parse_policy(body):
             if one and one not in names:
                 names.append(one)
         policy["tools"] = names
+    exec_raw = raw.get("exec")
+    if exec_raw not in (None, ""):
+        if not isinstance(exec_raw, dict):
+            return {}, "'policy.exec' must be an object"
+        for key in exec_raw:
+            if key not in ("allow", "deny"):
+                return {}, ("不认识的命令围栏项 %r（认识的：allow、deny）" % key)
+        fence = {}
+        for key in ("allow", "deny"):
+            items = exec_raw.get(key)
+            if items in (None, ""):
+                continue
+            if isinstance(items, str):
+                items = [one.strip() for one in items.replace(";", ",").split(",")]
+            if not isinstance(items, list):
+                return {}, ("'policy.exec.%s' must be a list of command patterns" % key)
+            patterns = []
+            for one in items:
+                if not isinstance(one, str):
+                    return {}, ("'policy.exec.%s' must be a list of command patterns" % key)
+                one = one.strip()
+                if one and one not in patterns:
+                    patterns.append(one)
+            fence[key] = patterns
+        if fence:
+            policy["exec"] = fence
     return policy, ""
 
 
@@ -1509,12 +1537,10 @@ class Engine:
         self._readonly_roles = set()
         self.running = {}     # task id -> {"thread":..., "workspace_id":...}
         self._quota = (None, None, 0.0)   # (percent, window, read_at)
-        # Does the agent on the other end know about **turn handles** (the
-        # 0.19.0 interface: submit a turn, get an id, follow it)? The answer
-        # is asked once and remembered: an agent that does not know the
-        # interface still works, it just gets the old way (one stream per
-        # task, held to the end).
-        self._agent_handles = None
+        # The features the agent declares (`GET /api/capabilities`), asked once
+        # and remembered: None = not asked yet. The queue degrades by these
+        # flags instead of guessing (docs/task-contract.md).
+        self._agent_features = None
 
     # ---- the quota gate ---------------------------------------------------
     def quota_left(self, provider, fresh=False):
@@ -2593,35 +2619,54 @@ class Engine:
     # even though the agent went on working on it. The new way: the queue
     # submits the turn and gets an **id** back; the id is what it keeps.
 
-    def agent_supports_handles(self):
-        """Does the agent know the turn-handle interface?
+    def agent_features(self):
+        """The features the agent declares (`GET /api/capabilities`), asked once.
 
-        The agent says so itself: `GET /api/capabilities` reports
-        `features.async_turns`. An agent that is too old has no such endpoint,
-        so its version is the next best thing (0.19.0 is where the handles
-        came in). The answer is asked once - the agent does not change its
-        mind while the queue runs.
+        The queue degrades by these flags instead of guessing from a version
+        number or a missing field: no `async_turns` means the old one-stream
+        way; no `exec_fence` means a task whose policy.exec asks for a fence
+        is not run (better than running unfenced); no `idempotency` means a
+        failed submit is not retried (a second submit could start the work
+        twice). An agent too old to have the endpoint gets only what its
+        version promised (the turn handles, 0.19.0). A failed ask is not
+        remembered, so the next task asks again.
         """
-        if self._agent_handles is None:
-            handles = False
-            version = ""
-            try:
-                caps = self.agent.capabilities()
-                features = caps.get("features") or {}
-                handles = bool(features.get("async_turns"))
-                version = str(caps.get("version") or "")
-            except AgentError as exc:
-                if getattr(exc, "status", 0) != 404:
-                    log("the agent did not answer with capabilities (%s); "
-                        "falling back to its version" % exc)
-                version, handles = self._agent_version_handles()
-            except Exception as exc:  # noqa: BLE001 - an agent that cannot be asked
-                log("the agent could not be asked about its capabilities (%s)" % exc)
-                version, handles = self._agent_version_handles()
-            self._agent_handles = handles
-            log("the agent %s turn handles (version %s)"
-                % ("knows" if handles else "does not know", version or "unknown"))
-        return self._agent_handles
+        if self._agent_features is not None:
+            return self._agent_features
+        version = ""
+        try:
+            caps = self.agent.capabilities()
+        except AgentError as exc:
+            if getattr(exc, "status", 0) != 404:
+                log("the agent did not answer with capabilities (%s); "
+                    "falling back to its version" % exc)
+            version, handles = self._agent_version_handles()
+            if not version:
+                return {}          # could not ask at all: try again next time
+            features = {"async_turns": handles, "turn_handles": handles}
+        except Exception as exc:  # noqa: BLE001 - an agent that cannot be asked
+            log("the agent could not be asked about its capabilities (%s)" % exc)
+            version, handles = self._agent_version_handles()
+            if not version:
+                return {}
+            features = {"async_turns": handles, "turn_handles": handles}
+        else:
+            raw = caps.get("features") or {}
+            features = dict(raw) if isinstance(raw, dict) else {}
+            version = str(caps.get("version") or "")
+        self._agent_features = features
+        log("the agent features: %s (version %s)"
+            % (", ".join(sorted(k for k in features if features.get(k))) or "(none)",
+               version or "unknown"))
+        return features
+
+    def agent_feature(self, name):
+        """Does the agent declare this feature? (a flag it does not name is absent)"""
+        return bool(self.agent_features().get(name))
+
+    def agent_supports_handles(self):
+        """Does the agent know the turn-handle interface? (features.async_turns)"""
+        return self.agent_feature("async_turns")
 
     def _agent_version_handles(self):
         """(version, has_handles) from `GET /api/health` - the old way."""
@@ -2842,6 +2887,27 @@ class Engine:
                 return
             role = planning.read_only_role_name()
         policy = task.get("policy") or {}
+        features = self.agent_features()
+        # A permission the agent does not enforce must not be silently dropped:
+        # a task whose command fence the agent cannot hold is not run.
+        fence = policy.get("exec") if isinstance(policy, dict) else None
+        if (isinstance(fence, dict) and (fence.get("allow") or fence.get("deny"))
+                and not features.get("exec_fence")):
+            log("  task %s: the agent does not declare exec_fence - policy.exec "
+                "would not be enforced; the task is not run" % task_id)
+            written = self._finalize(workspace_id, task_id, FAILED, {
+                "error": "the agent does not declare features.exec_fence: policy.exec "
+                         "would not be enforced, so the task was not started",
+                "stop_reason": "exec_fence_unsupported",
+                "finished_at": now_iso()})
+            if written is not None:
+                self._publish({"type": "task_failed", "task": written})
+            return
+        if not features.get("task_reports"):
+            log_throttled("no-task-reports",
+                          "the agent does not declare task_reports: progress and "
+                          "questions from toolkit_task will not arrive",
+                          interval=self.args.log_throttle)
         # What the queue knows about this turn while it runs. It is passed
         # around instead of being a local variable, because the turn can be
         # picked up again by another process (a restarted queue).
@@ -2862,8 +2928,12 @@ class Engine:
             # that waits for an answer and then goes on (the confirmation
             # flow) starts a *new* turn, and that turn is new work.
             idem_key = "task:%s:%s" % (task_id, str(task.get("turn_seq") or 1))
+            # Retrying a submit is only safe when the agent deduplicates by the
+            # idempotency key (features.idempotency); without it a second
+            # submit could start the work twice, so there is one attempt.
+            attempts = 3 if features.get("idempotency") else 1
             handle = None
-            for tries in range(3):
+            for tries in range(attempts):
                 try:
                     handle = self.agent.submit(
                         workspace_id, message, provider=provider,
@@ -2875,7 +2945,7 @@ class Engine:
                     break
                 except AgentError as exc:
                     log("  task %s: the turn could not be submitted (%s)", task_id, exc)
-                    if tries < 2:
+                    if tries < attempts - 1:
                         time.sleep(1.0)
             if handle is None:
                 self._finalize(workspace_id, task_id, FAILED, {
@@ -3544,6 +3614,9 @@ class Handler(BaseHTTPRequestHandler):
         provider = self.app.engine.effective_provider()
         model = self.app.engine.effective_model()
         left, _ = self.app.engine.quota_left(provider)
+        # The capability flags the queue read from the agent and degrades by
+        # (docs/task-contract.md); empty when the agent cannot be asked.
+        features = self.app.engine.agent_features() if agent_ok else {}
         self._json(200, {
             "ok": True,
             # Which queue this is. A client asks before it speaks: the
@@ -3556,6 +3629,7 @@ class Handler(BaseHTTPRequestHandler):
             "agent": agent.base,
             "agent_ok": agent_ok,
             "agent_health": health,
+            "agent_features": features,
             # The provider the queued work runs on, and the model it will
             # use. `agent_health` is the agent's OWN default (what the chat
             # front end uses) - the queue does not use it.
