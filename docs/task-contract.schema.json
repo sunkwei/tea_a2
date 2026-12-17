@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tea-a2.local/schemas/task-contract.schema.json",
+  "title": "tea_a2 task server <-> agent contract",
+  "description": "Fields exchanged between sched/task_server.py (the task queue) and the tea_a2 agent. Narrated in docs/task-contract.md.",
+  "type": "object",
+  "$defs": {
+    "capabilities": {
+      "type": "object",
+      "required": ["ok", "version", "features"],
+      "properties": {
+        "ok": {"const": true},
+        "version": {"type": "string"},
+        "features": {
+          "type": "object",
+          "required": [
+            "async_turns", "turn_handles", "limits", "policy", "approvals",
+            "idempotency", "exec_fence", "task_context", "task_reports",
+            "turn_artifacts", "turn_checkpoint", "turn_recovery"
+          ],
+          "properties": {
+            "async_turns": {"type": "boolean"},
+            "turn_handles": {"type": "boolean"},
+            "limits": {"type": "boolean"},
+            "policy": {"type": "boolean"},
+            "approvals": {"type": "boolean"},
+            "idempotency": {"type": "boolean"},
+            "exec_fence": {"type": "boolean"},
+            "task_context": {"type": "boolean"},
+            "task_reports": {"type": "boolean"},
+            "turn_artifacts": {"type": "boolean"},
+            "turn_checkpoint": {"type": "boolean"},
+            "turn_recovery": {"type": "boolean"}
+          },
+          "additionalProperties": {"type": "boolean"}
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_iterations": {"type": "integer", "minimum": 0},
+        "max_wall_ms": {"type": "integer", "minimum": 0},
+        "max_tool_calls": {"type": "integer", "minimum": 0},
+        "max_total_tokens": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "tools": {"type": "array", "items": {"type": "string"}},
+        "exec": {
+          "type": "object",
+          "properties": {
+            "allow": {"type": "array", "items": {"type": "string"}},
+            "deny": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "chat_submit": {
+      "type": "object",
+      "description": "POST /api/chat body the queue sends for a task ({\"async\": true}).",
+      "required": ["workspace_id", "message", "async"],
+      "properties": {
+        "workspace_id": {"type": "string"},
+        "message": {"type": "string"},
+        "async": {"const": true},
+        "session_id": {"type": "string"},
+        "provider": {"type": "string"},
+        "model": {"type": "string"},
+        "role": {"type": "string"},
+        "task_id": {"type": "string"},
+        "task_context": {"type": "string"},
+        "tools": {"type": "array", "items": {"type": "string"}},
+        "allow_paths": {"type": "array", "items": {"type": "string"}},
+        "limits": {"$ref": "#/$defs/limits"},
+        "policy": {
+          "type": "object",
+          "properties": {
+            "exec": {
+              "type": "object",
+              "properties": {
+                "allow": {"type": "array", "items": {"type": "string"}},
+                "deny": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          }
+        },
+        "idempotency_key": {"type": "string"},
+        "temperature": {"type": "number"},
+        "top_p": {"type": "number"},
+        "top_k": {"type": "integer"},
+        "max_tokens": {"type": "integer"},
+        "frequency_penalty": {"type": "number"},
+        "presence_penalty": {"type": "number"},
+        "seed": {"type": "integer"},
+        "reasoning_effort": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "turn_handle": {
+      "type": "object",
+      "description": "202 answer of POST /api/chat {\"async\": true}.",
+      "required": ["ok", "turn_id", "session_id", "workspace_id", "state", "status_url", "events_url"],
+      "properties": {
+        "ok": {"const": true},
+        "turn_id": {"type": "string"},
+        "session_id": {"type": "string"},
+        "workspace_id": {"type": "string"},
+        "title": {"type": "string"},
+        "state": {"const": "running"},
+        "started_at": {"type": "string"},
+        "status_url": {"type": "string"},
+        "events_url": {"type": "string"}
+      }
+    },
+    "turn_status": {
+      "type": "object",
+      "description": "GET /api/turns/{turn_id}.",
+      "required": ["ok", "turn_id", "state", "running", "session_id", "workspace_id"],
+      "properties": {
+        "ok": {"const": true},
+        "turn_id": {"type": "string"},
+        "state": {
+          "type": "string",
+          "enum": ["running", "done", "failed", "stopped", "budget", "interrupted"]
+        },
+        "running": {"type": "boolean"},
+        "session_id": {"type": "string"},
+        "workspace_id": {"type": "string"},
+        "started_at": {"type": "string"},
+        "elapsed_ms": {"type": "integer"},
+        "last_seq": {"type": "integer"},
+        "oldest_seq": {"type": "integer"},
+        "dropped": {"type": "integer"},
+        "result": {"type": "string"},
+        "iterations": {"type": "integer"},
+        "usage": {"type": "object"},
+        "metrics": {"type": "object"},
+        "stop_reason": {"type": "string"},
+        "budget": {"type": "object"},
+        "budget_used": {"type": "object"},
+        "trajectory_id": {"type": "string"},
+        "repeated_output": {"type": "boolean"},
+        "error": {"type": "string"},
+        "files_changed": {"type": "array"}
+      }
+    },
+    "artifact_item": {
+      "type": "object",
+      "required": ["path", "bytes", "kind"],
+      "properties": {
+        "path": {"type": "string"},
+        "bytes": {"type": "integer"},
+        "kind": {"type": "string"},
+        "tool": {"type": "string"},
+        "created_at": {"type": "string"},
+        "turn": {"type": "integer"},
+        "artifact_id": {"type": "string"}
+      }
+    },
+    "toolkit_task_arguments": {
+      "type": "object",
+      "description": "arguments of a toolkit_task tool_call (JSON string or object).",
+      "required": ["op"],
+      "properties": {
+        "op": {"type": "string", "enum": ["update"]},
+        "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+        "note": {"type": "string"},
+        "needs_confirmation": {"type": "boolean"},
+        "question": {"type": "string"}
+      }
+    },
+    "error_envelope": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": {"type": "string"},
+            "message": {"type": "string"}
+          }
+        }
+      }
+    },
+    "event_start": {
+      "type": "object",
+      "required": ["type", "session_id"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "start"},
+        "session_id": {"type": "string"},
+        "workspace_id": {"type": "string"},
+        "provider": {"type": "string"},
+        "model": {"type": "string"},
+        "role": {"type": "string"},
+        "messages_before": {"type": "integer"}
+      }
+    },
+    "event_content_delta": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "content_delta"},
+        "text": {"type": "string"}
+      }
+    },
+    "event_tool_call": {
+      "type": "object",
+      "required": ["type", "id", "name", "arguments"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "tool_call"},
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "arguments": {"type": ["object", "string"]},
+        "index": {"type": "integer"}
+      }
+    },
+    "event_tool_result": {
+      "type": "object",
+      "required": ["type", "id", "name", "ok"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "tool_result"},
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "ok": {"type": "boolean"},
+        "cancelled": {"type": "boolean"},
+        "elapsed_ms": {"type": "integer"},
+        "output": {"type": "string"},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "event_artifacts": {
+      "type": "object",
+      "required": ["type", "items"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "artifacts"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/artifact_item"}},
+        "iteration": {"type": "integer"},
+        "turn": {"type": "integer"},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "event_budget": {
+      "type": "object",
+      "required": ["type", "limit"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "budget"},
+        "limit": {"type": "string"},
+        "budget": {"type": "object"},
+        "budget_used": {"type": "object"}
+      }
+    },
+    "event_done": {
+      "type": "object",
+      "required": ["type", "content", "iterations", "elapsed_ms"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "done"},
+        "content": {"type": "string"},
+        "iterations": {"type": "integer"},
+        "elapsed_ms": {"type": "integer"},
+        "usage": {"type": "object"},
+        "budget": {"type": "object"},
+        "budget_used": {"type": "object"},
+        "metrics": {"type": "object"},
+        "stop_reason": {"type": "string"},
+        "trajectory_id": {"type": "string"},
+        "repeated_output": {"type": "boolean"},
+        "repeated_detail": {"type": "string"}
+      }
+    },
+    "event_error": {
+      "type": "object",
+      "required": ["type", "message"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "error"},
+        "message": {"type": "string"},
+        "detail": {"type": "string"},
+        "request": {"type": "object"}
+      }
+    },
+    "event_stopped": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "type": {"const": "stopped"}
+      }
+    },
+    "turn_event": {
+      "oneOf": [
+        {"$ref": "#/$defs/event_start"},
+        {"$ref": "#/$defs/event_content_delta"},
+        {"$ref": "#/$defs/event_tool_call"},
+        {"$ref": "#/$defs/event_tool_result"},
+        {"$ref": "#/$defs/event_artifacts"},
+        {"$ref": "#/$defs/event_budget"},
+        {"$ref": "#/$defs/event_done"},
+        {"$ref": "#/$defs/event_error"},
+        {"$ref": "#/$defs/event_stopped"}
+      ]
+    }
+  }
+}
