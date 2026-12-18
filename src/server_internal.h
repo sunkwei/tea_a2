@@ -343,8 +343,11 @@ inline void send_json(httplib::Response& res, const nlohmann::json& body, int st
 /// The message is for a human; `retryable` and `hint` are for the caller:
 /// a client should not have to read English to find out whether it may try
 /// again. `request_id` ties the answer to the log and to the turn.
+/// An error plus extra top-level fields the caller needs to recover from it
+/// (a 409 from a chunked upload carries how many bytes the far end really
+/// has, so the client knows where to continue).
 inline void send_error(httplib::Response& res, int status, const std::string& code,
-                const std::string& message) {
+                const std::string& message, const nlohmann::json& extra) {
   nlohmann::json body = nlohmann::json::object();
   nlohmann::json error = nlohmann::json::object();
   error["code"] = code;
@@ -364,7 +367,17 @@ inline void send_error(httplib::Response& res, int status, const std::string& co
     body["request_id"] = req_id;
   }
   body["error"] = error;
+  if (extra.is_object()) {
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+      if (it.key() != "error" && it.key() != "request_id") body[it.key()] = it.value();
+    }
+  }
   send_json(res, body, status);
+}
+
+inline void send_error(httplib::Response& res, int status, const std::string& code,
+                const std::string& message) {
+  send_error(res, status, code, message, nlohmann::json::object());
 }
 
 

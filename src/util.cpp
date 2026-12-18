@@ -1026,6 +1026,37 @@ std::string sanitize_for_terminal(const std::string& s) {
   return out;
 }
 
+bool parse_uint64(const std::string& text, uint64_t* out) {
+  if (text.empty() || out == nullptr) return false;
+  uint64_t value = 0;
+  for (char c : text) {
+    if (c < '0' || c > '9') return false;
+    const uint64_t digit = static_cast<uint64_t>(c - '0');
+    // A number that does not fit is a number that is wrong: refuse it
+    // instead of wrapping around.
+    if (value > (UINT64_MAX - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  *out = value;
+  return true;
+}
+
+std::size_t upload_chunk_bytes() {
+  // 1 MB a piece: the tunnel's data channel can cut a long transfer, and a
+  // piece that is small enough survives that; the browser sends the next
+  // piece only after the far end has confirmed this one, so the bar shows
+  // bytes that are really on the disk over there.
+  static const std::size_t kChunk = 1024u * 1024u;
+  return kChunk;
+}
+
+std::size_t upload_chunk_limit() {
+  // One piece is held in memory while it is written, so the limit is the
+  // piece size itself: a client that sends more than one piece per request
+  // is refused before the memory is spent.
+  return upload_chunk_bytes();
+}
+
 std::size_t upload_max_bytes() {
   // 100 MB: a build artifact, a log bundle or a model file fits, and it is
   // still small enough to be a sane thing to send through a relayed tunnel.

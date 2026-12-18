@@ -639,7 +639,7 @@ bash / `$SHELL`，Windows 上是 PowerShell），它跑在一个真正的终端�
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| `GET` | `/api/shell` | 这台机器能不能给终端：`available` / `platform` / `backend`（`pty` / `conpty`）/ `shell` / `reason`（不能的时候为什么），以及上传上限 `upload_max_bytes` / `upload_max_text`（默认 100 MB，见下） |
+| `GET` | `/api/shell` | 这台机器能不能给终端：`available` / `platform` / `backend`（`pty` / `conpty`）/ `shell` / `reason`（不能的时候为什么），以及上传上限 `upload_max_bytes` / `upload_max_text`（默认 100 MB，见下），以及分块大小 `upload_chunk_bytes` |
 | `GET` | `/api/shell/sessions` | 当前所有会话 |
 | `POST` | `/api/shell/session` | 开一个会话：`{"workspace_id":"…","cols":100,"rows":30}`；工作区给了就以它为当前目录。返回 `id` |
 | `GET` | `/api/shell/session/{id}` | 会话状态：shell、当前目录、行列、pid、是否还在跑、退出码 |
@@ -648,6 +648,8 @@ bash / `$SHELL`，Windows 上是 PowerShell），它跑在一个真正的终端�
 | `POST` | `/api/shell/session/{id}/resize` | 改终端大小：`{"cols":120,"rows":40}` |
 | `DELETE` | `/api/shell/session/{id}` | 结束这个会话（shell 会被关掉） |
 | `POST` | `/api/shell/session/{id}/upload?name=&dir=` | **上传**：请求体就是文件本身（原始字节，不 base64）。落在会话的目录（shell 启动时所在的工作区，没工作区就是服务端的当前目录），`dir` 指定别的目录（绝对路径，或相对会话目录）。文件名只取最后一段，`../..` 走不出去。**上限 100 MB**，可用 `TEA_AGENT_UPLOAD_MB` 按机器改。请求体**边收边写盘**（内存占用与文件大小无关），先写临时文件、最后一个字节到了才改名到目标名；超过上限时按 `Content-Length` 在 body 发出之前就回 `413 too_large` 并关连接（不会白传一遍），临时文件也不会留下 |
+| `POST` | `/api/shell/session/{id}/upload/chunk?name=&dir=&upload_id=&offset=&total=` | **分块上传**：请求体是文件的一块（原始字节），`offset` 是这块在文件里的起始偏移，`total` 是整个文件的大小，`upload_id` 把同一次上传的各块归在一起（`[A-Za-z0-9_-]`，≤32）。块必须按顺序到：服务端把它写进目标旁边的暂存文件（`.<name>.<upload_id>.part`），响应里的 `bytes` 是**这台机器真正落盘的字节数**（不是浏览器写给本地 socket 的字节），前端据此画进度条。`committed=true` 时最后一块到了，文件已经原子改名到目标名，`path` 是最终路径。`offset` 比已落盘的字节大（中间有空洞）时回 `409 upload_conflict`，响应里仍带 `bytes`（远端已有多少），客户端从那里续传即可。单块最大 1 MB（`upload_chunk_bytes()`，上限现在 `GET /api/shell` 的 `upload_chunk_bytes` 里也给了） |
+| `POST` | `/api/shell/session/{id}/upload/cancel?name=&dir=&upload_id=` | 放弃一次分块上传：删掉它的暂存文件（目标文件不动） |
 | `GET` | `/api/shell/session/{id}/file?path=` | **下载**：把文件作为附件发回去（流式，大的文件也不占内存）。相对路径按会话的目录算，绝对路径直接用。shell 能看整个机器，下载也一样 |
 
 环境变量 `TEA_AGENT_SHELL=off` 可以把整个功能关掉（`GET /api/shell` 会说为什么）；

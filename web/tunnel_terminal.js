@@ -661,10 +661,7 @@
   }
 
   /* ---- 上传进度条 ------------------------------------------------------
-   * 只对超过 1 MB 的文件显示：小文件一闪而过，画进度反而像卡住了。
-   * The body is the File itself: reading it into an ArrayBuffer first would
-   * put a 100 MB file in the browser's memory for no reason. XHR (not fetch)
-   * because only XHR has an upload-progress event. */
+   * 只对超过 1 MB 的文件显示：小文件一闪而过，画进度反而像卡住了。 */
   function uploadProgress(show, ratio) {
     var bar = $('progress');
     var fill = $('progress-fill');
@@ -680,6 +677,16 @@
     }
   }
 
+  function uploadId() {
+    var s = '';
+    var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    for (var i = 0; i < 16; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+    return s;
+  }
+
+  // 分块上传：每块是 File.slice() 出来的 Blob，整个文件不进浏览器内存。
+  // 进度条只认服务端每块应答里的 bytes（远端真正落盘的字节数）——经过隧道时
+  // xhr.upload.onprogress 数的是写给本地 socket 的字节，瞬间就 100% 了。
   function upload(file) {
     if (!state.id) {
       note('还没有会话。', true);
@@ -692,40 +699,83 @@
       note('上传失败：文件超过 ' + maxText + ' 的上限', true);
       return;
     }
+    var chunk = cap.upload_chunk_bytes || 1048576;
     var dir = ($('path').value || '').trim();
-    var url = 'api/term/session/' + encodeURIComponent(state.id) + '/upload?name=' +
-              encodeURIComponent(file.name);
-    if (dir) url += '&dir=' + encodeURIComponent(dir);
-    var big = file.size > 1024 * 1024;
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    var total = file.size;
+    var offset = 0;
+    var id = uploadId();
+    var base = 'api/term/session/' + encodeURIComponent(state.id) + '/upload/chunk?name=' +
+               encodeURIComponent(file.name) +
+               '&upload_id=' + encodeURIComponent(id) +
+               '&total=' + total +
+               (dir ? '&dir=' + encodeURIComponent(dir) : '');
+    var cancelUrl = 'api/term/session/' + encodeURIComponent(state.id) + '/upload/cancel?name=' +
+                    encodeURIComponent(file.name) +
+                    '&upload_id=' + encodeURIComponent(id) +
+                    (dir ? '&dir=' + encodeURIComponent(dir) : '');
+    var big = total > 1024 * 1024;
     if (big) uploadProgress(true, 0);
-    if (xhr.upload) {
-      xhr.upload.onprogress = function (ev) {
-        if (!big || !ev.lengthComputable) return;
-        uploadProgress(true, ev.loaded / ev.total);
-      };
+
+    function fail(msg) {
+      if (big) uploadProgress(false, 0);
+      note('上传失败：' + msg, true);
+      try { fetch(cancelUrl, { method: 'POST', keepalive: true }); } catch (e) { /* ignore */ }
     }
-    xhr.onload = function () {
-      if (big) uploadProgress(false, 0);
-      var d = null;
-      try { d = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { d = null; }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        var msg = (d && d.error && d.error.message) || ('HTTP ' + xhr.status);
-        note('上传失败：' + msg, true);
-        return;
+
+    function sendPiece() {
+      var end = Math.min(offset + chunk, total);
+      var blob = file.slice(offset, end);
+      var retries = 0;
+
+      function attempt() {
+        fetch(base + '&offset=' + offset, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: blob
+        }).then(function (r) {
+          return r.text().then(function (t) {
+            var d = null;
+            try { d = t ? JSON.parse(t) : null; } catch (e) { d = null; }
+            if (r.status === 409 && d && typeof d.bytes === 'number') {
+              // 远端存的比我们以为的少：从它说的位置续传
+              offset = d.bytes;
+              if (big) uploadProgress(true, total ? offset / total : 0);
+              sendPiece();
+              return;
+            }
+            if (r.status < 200 || r.status >= 300) {
+              var msg = (d && d.error && (d.error.message || d.error.code)) ||
+                        ('HTTP ' + r.status);
+              fail(msg);
+              return;
+            }
+            var acked = Number(d && d.bytes);
+            if (!isFinite(acked) || acked < 0) acked = end;
+            offset = acked;
+            if (big) uploadProgress(true, total ? Math.min(1, offset / total) : 1);
+            if (d && d.committed) {
+              if (big) uploadProgress(false, 0);
+              note('已上传：' + (d.path || file.name) + '（' + fmtBytes(d.bytes || total) + '）');
+              return;
+            }
+            if (offset >= total) {
+              fail('服务端没有确认完成');
+              return;
+            }
+            sendPiece();
+          });
+        }).catch(function () {
+          if (retries < 3) {
+            retries++;
+            setTimeout(attempt, 500 * retries);
+            return;
+          }
+          fail('连接中断（隧道还在吗？）');
+        });
       }
-      note('已上传：' + (d.path || file.name) + '（' + fmtBytes(d.bytes || file.size) + '）');
-    };
-    xhr.onerror = function () {
-      if (big) uploadProgress(false, 0);
-      note('上传失败：连接中断（隧道还在吗？）', true);
-    };
-    xhr.onabort = function () {
-      if (big) uploadProgress(false, 0);
-    };
-    xhr.send(file);
+      attempt();
+    }
+    sendPiece();
   }
 
   function fmtBytes(n) {

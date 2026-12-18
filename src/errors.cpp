@@ -172,6 +172,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"write_failed", 409, false, 0,
                       "the file could not be written (something else holds it)",
                       "the message says why; retry after the other writer is done"});
+  entries.push_back({"upload_conflict", 409, false, 0,
+                      "this piece of an upload does not follow what the far end has",
+                      "the answer carries the bytes the far end has; continue from there"});
   entries.push_back({"image_too_large", 413, false, 0,
                       "the image is larger than the limit",
                       "at most 8 MB per image"});

@@ -298,6 +298,7 @@ class AtomicFileWriter {
   /// How many bytes have been written so far.
   uint64_t bytes() const { return written_; }
 
+
  private:
   std::string target_;
   std::string temp_;
@@ -350,5 +351,84 @@ std::size_t upload_max_bytes();
 
 /// The same number the way the UI shows it: "100 MB".
 std::string upload_max_text();
+
+/// Read a whole number out of a string (a query parameter, a header).
+///
+/// False when the text is not a number: a piece of an upload says where it
+/// belongs, and "abc" is not a place.
+bool parse_uint64(const std::string& text, uint64_t* out);
+
+/// The size of one piece of an upload, in bytes.
+///
+/// The browser sends a file in pieces of this size and the server confirms
+/// every piece, so the progress bar shows the far end's truth: how many
+/// bytes are really on the disk over there. 1 MB is one round trip per
+/// megabyte - fine on a good link, and a piece that gets lost is only lost
+/// once.
+std::size_t upload_chunk_bytes();
+
+/// The biggest piece the server accepts, in bytes.
+///
+/// A client may send less than `upload_chunk_bytes()`, but not more: the
+/// piece is held in memory while it is written, and this limit keeps that
+/// memory bounded.
+std::size_t upload_chunk_limit();
+
+/// What the far end really has of one upload.
+struct UploadState {
+  /// The bytes the far end really stored - not the bytes the browser handed
+  /// to its socket, which through a tunnel is nothing like what arrived.
+  uint64_t bytes = 0;
+  /// The size of the whole file, as the client says it.
+  uint64_t total = 0;
+  /// The whole file is in and has been renamed to its final name.
+  bool committed = false;
+  /// Where the file is: its final name once it is committed, the staging
+  /// file while it is not.
+  std::string path;
+};
+
+/// How one piece of an upload ended.
+enum class UploadPieceStatus {
+  kOk,       ///< the piece is in (or was already there)
+  kConflict, ///< the piece does not follow what the far end has
+  kInvalid,  ///< the request itself is wrong
+  kIoError,  ///< the file system refused
+};
+
+/// Take one piece of an upload and say what the far end really has.
+///
+/// The pieces wait in a staging file next to the target
+/// (`.<name>.<upload_id>.part`), so the last step is a rename inside one
+/// directory: the file appears under its final name only when it is
+/// complete, and a reader never sees half a file.
+///
+/// `offset` is where this piece starts and `total` the size of the whole
+/// file. The pieces must come in order: the server appends each one and
+/// answers with the number of bytes it really has, so the client always
+/// knows where to continue. A piece that arrives again (its answer got lost
+/// on the way) is written over itself, so it lands in the same place.
+///
+/// `out->bytes` is the number of bytes the far end really has afterwards -
+/// that is what a progress bar must be drawn from. On a conflict the answer
+/// still carries the far end's own count, so the client can resync and send
+/// the missing part.
+UploadPieceStatus upload_take_piece(const std::string& target,
+                                    const std::string& upload_id,
+                                    uint64_t offset, uint64_t total,
+                                    const char* data, size_t len,
+                                    UploadState* out, std::string* err);
+
+/// Throw the pieces of an upload away (the client gave up).
+void upload_cancel(const std::string& target, const std::string& upload_id);
+
+/// Throw away the pieces of earlier uploads of the same file name.
+///
+/// A browser that goes away half way leaves its pieces behind. They are
+/// named after the file they belong to, so the next upload of that name can
+/// take the directory back. Only the pieces nobody touched for an hour are
+/// thrown away: another upload of the same name may still be running.
+void upload_drop_stale_parts(const std::string& dir, const std::string& name,
+                              const std::string& keep_id);
 
 }  // namespace tea

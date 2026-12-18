@@ -17,6 +17,8 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -873,6 +875,13 @@ bool write_file_at(const std::string& path, uint64_t offset, const std::string& 
     LARGE_INTEGER end;
     end.QuadPart = static_cast<LONGLONG>(offset + written);
     if (!SetFilePointerEx(h, end, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) ok = false;
+  } else {
+    // The piece stopped half way: cut the file back to where the piece
+    // starts, so the piece that comes again starts from a clean place.
+    LARGE_INTEGER back;
+    back.QuadPart = static_cast<LONGLONG>(offset);
+    SetFilePointerEx(h, back, nullptr, FILE_BEGIN);
+    SetEndOfFile(h);
   }
   CloseHandle(h);
   return ok;
@@ -885,7 +894,13 @@ bool write_file_at(const std::string& path, uint64_t offset, const std::string& 
   }
   size_t written = write_all_fd(fd, data);
   bool ok = written == data.size();
-  if (ok && ::ftruncate(fd, static_cast<off_t>(offset + written)) != 0) ok = false;
+  if (ok) {
+    if (::ftruncate(fd, static_cast<off_t>(offset + written)) != 0) ok = false;
+  } else {
+    // The piece stopped half way: cut the file back to where the piece
+    // starts, so the piece that comes again starts from a clean place.
+    ::ftruncate(fd, static_cast<off_t>(offset));
+  }
   ::close(fd);
   return ok;
 #endif
@@ -1074,6 +1089,309 @@ void AppendFile::close() {
 }
 
 uint64_t AppendFile::size() const { return base_size_ + written_; }
+
+// ---------------------------------------------------------------------------
+// uploads that arrive in pieces
+// ---------------------------------------------------------------------------
+//
+// The browser sends a file in pieces and the server answers every piece with
+// the number of bytes it really stored: that is what a progress bar must be
+// drawn from. (The browser's own upload event counts what it handed to its
+// local socket, which through a tunnel is nothing like what arrived.)
+//
+// The pieces wait in a staging file next to the target
+// (`.<name>.<upload_id>.part`), so the last step is a rename inside one
+// directory: the file appears under its final name only when it is
+// complete, and a reader never sees half a file.
+//
+// The staging file is the whole state of an upload: its size is how many
+// bytes the far end really has, and it survives a restart of the server. A
+// piece that arrives again (its answer got lost on the way) is written over
+// itself, so it lands in the same place.
+
+namespace {
+
+/// An upload that is already complete. The piece that finished it may come
+/// again - the answer to it got lost on the way - and it must not start the
+/// file over.
+struct CommittedUpload {
+  std::string path;
+  uint64_t bytes = 0;
+  int64_t touched_ms = 0;
+};
+
+std::mutex& upload_lock() {
+  static std::mutex mu;
+  return mu;
+}
+
+std::map<std::string, CommittedUpload>& committed_uploads() {
+  static std::map<std::string, CommittedUpload> uploads;
+  return uploads;
+}
+
+/// The upload id goes into a file name: it must not be able to walk out of
+/// the directory, and two uploads of one file name must not mix.
+bool upload_id_ok(const std::string& id) {
+  if (id.empty() || id.size() > 32) return false;
+  for (char c : id) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/// An upload is remembered for an hour: after that nobody is still asking
+/// about it.
+constexpr int64_t kUploadForgetMs = 60LL * 60LL * 1000LL;
+
+/// Where the pieces of an upload wait: next to the target, hidden by a dot
+/// so an upload in progress does not show up in the directory listing.
+std::string upload_part_path(const std::string& target, const std::string& upload_id) {
+  return path_join(path_parent(target), "." + path_filename(target) + "." + upload_id + ".part");
+}
+
+/// Write `data` at `offset` of `path`.
+///
+/// The file is cut back to `offset` first: a piece that stopped half way
+/// must leave nothing behind, and a piece that comes again must land in the
+/// same place. A write that fails half way is cut back to `offset` too, so
+/// the far end still holds exactly the bytes it had.
+bool upload_write_at(const std::string& path, uint64_t offset,
+                     const char* data, size_t len, std::string* err) {
+#ifdef _WIN32
+  HANDLE h = CreateFileW(win_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    if (err) *err = "cannot write " + path;
+    return false;
+  }
+  LARGE_INTEGER pos;
+  pos.QuadPart = static_cast<LONGLONG>(offset);
+  if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) {
+    CloseHandle(h);
+    if (err) *err = "cannot write " + path;
+    return false;
+  }
+  size_t written = 0;
+  bool ok = true;
+  while (written < len) {
+    DWORD chunk = 0;
+    const DWORD request = static_cast<DWORD>(std::min<size_t>(len - written, 1u << 20));
+    if (!WriteFile(h, data + written, request, &chunk, nullptr) || chunk == 0) {
+      ok = false;
+      break;
+    }
+    written += chunk;
+  }
+  if (ok) {
+    LARGE_INTEGER end;
+    end.QuadPart = static_cast<LONGLONG>(offset + written);
+    if (!SetFilePointerEx(h, end, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) ok = false;
+  } else {
+    // The piece stopped half way: cut the file back to where the piece
+    // starts, so the piece that comes again starts from a clean place.
+    LARGE_INTEGER back;
+    back.QuadPart = static_cast<LONGLONG>(offset);
+    SetFilePointerEx(h, back, nullptr, FILE_BEGIN);
+    SetEndOfFile(h);
+  }
+  CloseHandle(h);
+  if (!ok && err) *err = "cannot write " + path;
+  return ok;
+#else
+  const int fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0666);
+  if (fd < 0) {
+    if (err) *err = "cannot write " + path;
+    return false;
+  }
+  if (::ftruncate(fd, static_cast<off_t>(offset)) != 0 ||
+      ::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0) {
+    ::close(fd);
+    if (err) *err = "cannot write " + path;
+    return false;
+  }
+  size_t written = 0;
+  bool ok = true;
+  while (written < len) {
+    const ssize_t n = ::write(fd, data + written, len - written);
+    if (n > 0) {
+      written += static_cast<size_t>(n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    ok = false;
+    break;
+  }
+  if (ok) {
+    if (::ftruncate(fd, static_cast<off_t>(offset + written)) != 0) ok = false;
+  } else {
+    // The piece stopped half way: cut the file back to where the piece
+    // starts, so the piece that comes again starts from a clean place.
+    ::ftruncate(fd, static_cast<off_t>(offset));
+  }
+  ::close(fd);
+  if (!ok && err) *err = "cannot write " + path;
+  return ok;
+#endif
+}
+
+}  // namespace
+
+UploadPieceStatus upload_take_piece(const std::string& target,
+                                    const std::string& upload_id,
+                                    uint64_t offset, uint64_t total,
+                                    const char* data, size_t len,
+                                    UploadState* out, std::string* err) {
+  if (out) *out = UploadState();
+  if (target.empty()) {
+    if (err) *err = "no target file";
+    return UploadPieceStatus::kInvalid;
+  }
+  if (!upload_id_ok(upload_id)) {
+    if (err) *err = "bad upload id";
+    return UploadPieceStatus::kInvalid;
+  }
+  if (total > 0 && offset > total) {
+    if (err) *err = "the piece starts past the end of the file";
+    return UploadPieceStatus::kInvalid;
+  }
+  if (total > 0 && offset + len > total) {
+    if (err) *err = "the piece reaches past the end of the file";
+    return UploadPieceStatus::kInvalid;
+  }
+
+  std::lock_guard<std::mutex> lock(upload_lock());
+  const int64_t now = now_ms();
+
+  // Already complete? The last answer got lost on the way and the piece
+  // came again: say the file is there instead of writing it a second time.
+  const std::string key = target + "|" + upload_id;
+  auto done = committed_uploads().find(key);
+  if (done != committed_uploads().end()) {
+    if (out) {
+      out->bytes = done->second.bytes;
+      out->total = done->second.bytes;
+      out->committed = true;
+      out->path = done->second.path;
+    }
+    return UploadPieceStatus::kOk;
+  }
+  for (auto it = committed_uploads().begin(); it != committed_uploads().end();) {
+    if (now - it->second.touched_ms > kUploadForgetMs) {
+      committed_uploads().erase(it++);
+    } else {
+      ++it;
+    }
+  }
+
+  const std::string part = upload_part_path(target, upload_id);
+  const std::string parent = path_parent(part);
+  if (!parent.empty() && !make_dirs(parent)) {
+    if (err) *err = "cannot create " + parent;
+    return UploadPieceStatus::kIoError;
+  }
+
+  const uint64_t have = file_size(part);
+  if (offset > have) {
+    // A hole would be left in the file: the client has to send what is
+    // missing first.
+    if (out) {
+      out->bytes = have;
+      out->total = total;
+      out->path = part;
+    }
+    if (err) {
+      *err = "the piece starts at " + std::to_string(offset) + " but only " +
+             std::to_string(have) + " bytes are stored";
+    }
+    return UploadPieceStatus::kConflict;
+  }
+
+  uint64_t bytes = have;
+  if (offset + len > have) {
+    // The piece is not all there yet: write it. A piece that comes again
+    // lands in the same place.
+    if (len > 0) {
+      if (!upload_write_at(part, offset, data, len, err)) {
+        return UploadPieceStatus::kIoError;
+      }
+      bytes = offset + len;
+    } else if (!path_exists(part)) {
+      // An empty file: the staging file still has to exist to be renamed.
+      if (!write_file(part, "", false, err)) {
+        return UploadPieceStatus::kIoError;
+      }
+      bytes = offset;
+    }
+  }
+  // else: these bytes are already there (the answer to them got lost).
+
+  const bool whole = (total > 0) ? (bytes >= total) : (len == 0 && offset == 0);
+  if (whole) {
+    // The whole file is here: it gets its final name now, and only now.
+    std::string move_err;
+    if (!move_path(part, target, &move_err)) {
+      if (err) *err = move_err;
+      return UploadPieceStatus::kIoError;
+    }
+    CommittedUpload entry;
+    entry.path = target;
+    entry.bytes = bytes;
+    entry.touched_ms = now;
+    committed_uploads()[key] = entry;
+    if (out) {
+      out->bytes = bytes;
+      out->total = total;
+      out->committed = true;
+      out->path = target;
+    }
+    return UploadPieceStatus::kOk;
+  }
+  if (out) {
+    out->bytes = bytes;
+    out->total = total;
+    out->path = part;
+  }
+  return UploadPieceStatus::kOk;
+}
+
+void upload_cancel(const std::string& target, const std::string& upload_id) {
+  if (target.empty() || !upload_id_ok(upload_id)) return;
+  std::lock_guard<std::mutex> lock(upload_lock());
+  committed_uploads().erase(target + "|" + upload_id);
+  remove_path(upload_part_path(target, upload_id), false, nullptr);
+}
+
+void upload_drop_stale_parts(const std::string& dir, const std::string& name,
+                              const std::string& keep_id) {
+  // A browser that goes away half way leaves its pieces behind. They are
+  // named after the file they belong to, so the next upload of that name can
+  // take the directory back.
+  //
+  // Only the pieces nobody touched for an hour are thrown away: another
+  // upload of the same name may well be running right now.
+  std::vector<DirEntryInfo> entries;
+  std::string err;
+  if (!list_directory(dir, &entries, &err)) return;
+  const int64_t cutoff_ms = now_ms() - kUploadForgetMs;
+  const std::string prefix = "." + name + ".";
+  for (const DirEntryInfo& entry : entries) {
+    if (entry.name.size() <= prefix.size() + 5) continue;
+    if (entry.name.compare(0, prefix.size(), prefix) != 0) continue;
+    if (entry.name.compare(entry.name.size() - 5, 5, ".part") != 0) continue;
+    const std::string id =
+        entry.name.substr(prefix.size(), entry.name.size() - prefix.size() - 5);
+    if (id == keep_id) continue;
+    if (!upload_id_ok(id)) continue;   // not one of ours
+    int64_t mtime_ms = 0;
+    if (!iso8601_to_unix_ms(entry.mtime, &mtime_ms)) continue;
+    if (mtime_ms > cutoff_ms) continue;   // somebody is still writing it
+    remove_path(entry.path, false, nullptr);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // AtomicFileWriter

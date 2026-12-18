@@ -172,6 +172,7 @@ void TerminalService::Impl::install_routes() {
     // the same place the upload route enforces it (and from the same build).
     body["upload_max_bytes"] = static_cast<long long>(tea::upload_max_bytes());
     body["upload_max_text"] = tea::upload_max_text();
+    body["upload_chunk_bytes"] = static_cast<long long>(tea::upload_chunk_bytes());
     send_json(res, body);
   });
 
@@ -435,6 +436,145 @@ void TerminalService::Impl::install_routes() {
         send_json(res, out);
       },
       tea::upload_max_bytes());
+
+  // Upload in pieces: the body is one piece of the file, `offset` says where
+  // it starts and `total` is the size of the whole file. The answer carries
+  // the number of bytes this machine really stored - the browser draws its
+  // progress bar from that, not from what it wrote to its own socket (which
+  // through the tunnel says nothing about what arrived here).
+  svr.Post(
+      R"(/api/term/session/([^/]+)/upload/chunk)",
+      [this](const httplib::Request& req, httplib::Response& res,
+             const httplib::ContentReader& reader) {
+        const std::string id = req.matches[1].str();
+        std::shared_ptr<tea::ShellSession> session = shells.find(id);
+        if (!session) {
+          send_error(res, 404, "not_found", "no such session: " + id);
+          return;
+        }
+        const std::size_t limit = tea::upload_chunk_limit();
+        if (req.get_header_value_u64("Content-Length") > limit) {
+          send_error(res, 413, "too_large",
+                     "one piece is larger than " + tea::human_size(limit));
+          return;
+        }
+        std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+        name = tea::path_filename(name);
+        if (name.empty() || name == "." || name == "..") {
+          send_error(res, 400, "bad_request", "'name' is required");
+          return;
+        }
+        const std::string upload_id =
+            req.has_param("upload_id") ? req.get_param_value("upload_id") : "";
+        uint64_t offset = 0;
+        uint64_t total = 0;
+        if (!req.has_param("offset") || !req.has_param("total") ||
+            !tea::parse_uint64(req.get_param_value("offset"), &offset) ||
+            !tea::parse_uint64(req.get_param_value("total"), &total)) {
+          send_error(res, 400, "bad_request", "'offset' and 'total' must be whole numbers");
+          return;
+        }
+        if (total > tea::upload_max_bytes()) {
+          send_error(res, 413, "too_large",
+                     "the file is larger than " + tea::upload_max_text() +
+                         " (raise TEA_AGENT_UPLOAD_MB to allow more)");
+          return;
+        }
+        std::string dir = session->cwd();
+        if (dir.empty()) dir = base_dir;
+        const std::string want = req.has_param("dir") ? tea::trim(req.get_param_value("dir")) : "";
+        if (!want.empty()) {
+          dir = tea::path_is_absolute(want) ? tea::path_absolute(want)
+                                            : tea::path_absolute(tea::path_join(dir, want));
+        }
+        if (!tea::make_dirs(dir)) {
+          send_error(res, 500, "io_error", "cannot create " + dir);
+          return;
+        }
+        const std::string target = tea::path_join(dir, name);
+        std::string piece;
+        if (req.has_header("Content-Length")) {
+          const uint64_t declared = req.get_header_value_u64("Content-Length");
+          if (declared <= limit) piece.reserve(static_cast<std::size_t>(declared));
+        }
+        const bool read_ok = reader([&piece, limit](const char* data, std::size_t len) {
+          if (piece.size() + len > limit) return false;
+          piece.append(data, len);
+          return true;
+        });
+        if (!read_ok) {
+          if (res.status != 413) {
+            send_error(res, 500, "io_error", "the piece stopped before it was whole");
+          }
+          return;
+        }
+        if (offset == 0) tea::upload_drop_stale_parts(dir, name, upload_id);
+        tea::UploadState state;
+        std::string err;
+        const tea::UploadPieceStatus st = tea::upload_take_piece(
+            target, upload_id, offset, total, piece.data(), piece.size(), &state, &err);
+        if (st == tea::UploadPieceStatus::kInvalid) {
+          send_error(res, 400, "bad_request", err.empty() ? "bad upload piece" : err);
+          return;
+        }
+        if (st == tea::UploadPieceStatus::kIoError) {
+          send_error(res, 500, "io_error", err.empty() ? "cannot write " + target : err);
+          return;
+        }
+        json out = json::object();
+        out["bytes"] = static_cast<long long>(state.bytes);
+        out["total"] = static_cast<long long>(total);
+        out["committed"] = state.committed;
+        if (st == tea::UploadPieceStatus::kConflict) {
+          json error = json::object();
+          error["code"] = "upload_conflict";
+          error["message"] = err.empty() ? "the piece does not follow what is stored" : err;
+          out["error"] = error;
+          send_json(res, out, 409);
+          return;
+        }
+        if (state.committed) {
+          tea::upload_drop_stale_parts(dir, name, upload_id);
+          LOG_INFO("term: uploaded ", name,
+                   " (", tea::human_size(static_cast<long long>(state.bytes)), ") to ", target);
+        }
+        out["ok"] = true;
+        out["path"] = target;
+        out["name"] = name;
+        out["dir"] = dir;
+        send_json(res, out);
+      },
+      tea::upload_chunk_limit());
+
+  // The client gave up on an upload: throw its staging file away.
+  svr.Post(R"(/api/term/session/([^/]+)/upload/cancel)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             const std::string id = req.matches[1].str();
+             std::shared_ptr<tea::ShellSession> session = shells.find(id);
+             if (!session) {
+               send_error(res, 404, "not_found", "no such session: " + id);
+               return;
+             }
+             std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+             name = tea::path_filename(name);
+             if (name.empty() || name == "." || name == "..") {
+               send_error(res, 400, "bad_request", "'name' is required");
+               return;
+             }
+             const std::string upload_id =
+                 req.has_param("upload_id") ? req.get_param_value("upload_id") : "";
+             std::string dir = session->cwd();
+             if (dir.empty()) dir = base_dir;
+             const std::string want = req.has_param("dir") ? tea::trim(req.get_param_value("dir")) : "";
+             if (!want.empty()) {
+               dir = tea::path_is_absolute(want) ? tea::path_absolute(want)
+                                                 : tea::path_absolute(tea::path_join(dir, want));
+             }
+             tea::upload_cancel(tea::path_join(dir, name), upload_id);
+             json out = json::object();
+             out["ok"] = true;
+             send_json(res, out);
+           });
 
   // The download: the file the path names, sent as an attachment. A relative
   // path is resolved against the session's directory.

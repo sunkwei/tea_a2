@@ -9299,6 +9299,17 @@
     }
   }
 
+  function shellUploadId() {
+    var s = '';
+    var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    for (var i = 0; i < 16; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+    return s;
+  }
+
+  // 分块上传：每块是 File.slice() 出来的 Blob，整个文件不进浏览器内存。
+  // 进度条只认服务端每块应答里的 bytes（真正落盘的字节数），不认
+  // xhr.upload.onprogress——经过隧道时后者数的是写给本地 socket 的字节，
+  // 会瞬间到 100%，而远端还在慢慢收。
   function shellUpload(file) {
     if (!file || !shell.id) {
       toast('先开一个 shell 会话');
@@ -9311,48 +9322,86 @@
       toast('上传失败：文件超过 ' + maxText + ' 的上限');
       return;
     }
+    var chunk = cap.upload_chunk_bytes || 1048576;
     var dir = shellPathValue();
-    var url = apiUrl('api/shell/session/' + encodeURIComponent(shell.id) + '/upload?name=' +
-                     encodeURIComponent(file.name) +
-                     (dir ? '&dir=' + encodeURIComponent(dir) : ''));
-    // 直传 File 而不是 file.arrayBuffer()：100 MB 的文件不该先整个复制进浏览器
-    // 内存再发；XHR 还能给出上传进度（fetch 没有上传进度事件）。
-    var big = file.size > 1024 * 1024;
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    var total = file.size;
+    var offset = 0;
+    var uploadId = shellUploadId();
+    var base = apiUrl('api/shell/session/' + encodeURIComponent(shell.id) + '/upload/chunk?name=' +
+                      encodeURIComponent(file.name) +
+                      '&upload_id=' + encodeURIComponent(uploadId) +
+                      '&total=' + total +
+                      (dir ? '&dir=' + encodeURIComponent(dir) : ''));
+    var cancelUrl = apiUrl('api/shell/session/' + encodeURIComponent(shell.id) + '/upload/cancel?name=' +
+                           encodeURIComponent(file.name) +
+                           '&upload_id=' + encodeURIComponent(uploadId) +
+                           (dir ? '&dir=' + encodeURIComponent(dir) : ''));
+    var big = total > 1024 * 1024;
     if (big) shellProgress(true, 0);
-    if (xhr.upload) {
-      xhr.upload.onprogress = function (ev) {
-        if (!big || !ev.lengthComputable) return;
-        shellProgress(true, ev.loaded / ev.total);
-      };
-    }
-    xhr.onload = function () {
-      if (big) shellProgress(false, 0);
-      var data = null;
-      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { data = null; }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        var msg = (data && data.error && (data.error.message || data.error.code)) ||
-                  ('HTTP ' + xhr.status);
-        toast('上传失败：' + msg);
-        shellNote('上传失败：' + msg, true);
-        return;
-      }
-      toast('已上传 ' + fmtBytes(data.bytes) + ' → ' + data.path);
-      shellNote('已上传：' + data.path + '（' + fmtBytes(data.bytes) + '）');
-    };
-    xhr.onerror = function () {
-      if (big) shellProgress(false, 0);
-      toast('上传失败：连接中断');
-      shellNote('上传失败：连接中断', true);
-    };
-    xhr.onabort = function () {
-      if (big) shellProgress(false, 0);
-    };
-    xhr.send(file);
-  }
 
+    function fail(msg) {
+      if (big) shellProgress(false, 0);
+      toast('上传失败：' + msg);
+      shellNote('上传失败：' + msg, true);
+      try { fetch(cancelUrl, { method: 'POST', keepalive: true }); } catch (e) { /* ignore */ }
+    }
+
+    function sendPiece() {
+      var end = Math.min(offset + chunk, total);
+      var blob = file.slice(offset, end);
+      var retries = 0;
+
+      function attempt() {
+        fetch(base + '&offset=' + offset, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: blob
+        }).then(function (r) {
+          return r.text().then(function (t) {
+            var d = null;
+            try { d = t ? JSON.parse(t) : null; } catch (e) { d = null; }
+            if (r.status === 409 && d && typeof d.bytes === 'number') {
+              // 远端存的比我们以为的少：从它说的位置续传
+              offset = d.bytes;
+              if (big) shellProgress(true, total ? offset / total : 0);
+              sendPiece();
+              return;
+            }
+            if (r.status < 200 || r.status >= 300) {
+              var msg = (d && d.error && (d.error.message || d.error.code)) ||
+                        ('HTTP ' + r.status);
+              fail(msg);
+              return;
+            }
+            var acked = Number(d && d.bytes);
+            if (!isFinite(acked) || acked < 0) acked = end;
+            offset = acked;
+            if (big) shellProgress(true, total ? Math.min(1, offset / total) : 1);
+            if (d && d.committed) {
+              if (big) shellProgress(false, 0);
+              toast('已上传 ' + fmtBytes(d.bytes) + ' → ' + d.path);
+              shellNote('已上传：' + d.path + '（' + fmtBytes(d.bytes) + '）');
+              return;
+            }
+            if (offset >= total) {
+              fail('服务端没有确认完成');
+              return;
+            }
+            sendPiece();
+          });
+        }).catch(function () {
+          if (retries < 3) {
+            retries++;
+            setTimeout(attempt, 500 * retries);
+            return;
+          }
+          fail('连接中断');
+        });
+      }
+      attempt();
+    }
+    sendPiece();
+  }
 
   function shellDownload() {
     if (!shell.id) {

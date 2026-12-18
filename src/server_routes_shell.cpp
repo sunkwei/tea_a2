@@ -152,6 +152,143 @@ void ApiServer::Impl::install_shell_routes(httplib::Server& svr) {
       },
       upload_max_bytes());
 
+  // Upload in pieces: the body is one piece of the file, `offset` says where
+  // it starts and `total` is the size of the whole file. The answer carries
+  // the number of bytes this machine really stored - the progress bar is
+  // drawn from that, not from what the browser wrote to its own socket.
+  // The pieces wait in a staging file next to the target and the last piece
+  // renames it into place, so a reader never sees half a file.
+  svr.Post(
+      R"(/api/shell/session/([^/]+)/upload/chunk)",
+      [this](const httplib::Request& req, httplib::Response& res,
+             const httplib::ContentReader& reader) {
+        const std::string id = req.matches[1].str();
+        std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+        if (!session) return;
+        const std::size_t limit = upload_chunk_limit();
+        if (req.get_header_value_u64("Content-Length") > limit) {
+          send_error(res, 413, "too_large",
+                     "one piece is larger than " + human_size(limit));
+          return;
+        }
+        std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+        name = path_filename(name);
+        if (name.empty() || name == "." || name == "..") {
+          send_error(res, 400, "bad_request", "'name' is required");
+          return;
+        }
+        const std::string upload_id =
+            req.has_param("upload_id") ? req.get_param_value("upload_id") : "";
+        uint64_t offset = 0;
+        uint64_t total = 0;
+        if (!req.has_param("offset") || !req.has_param("total") ||
+            !parse_uint64(req.get_param_value("offset"), &offset) ||
+            !parse_uint64(req.get_param_value("total"), &total)) {
+          send_error(res, 400, "bad_request", "'offset' and 'total' must be whole numbers");
+          return;
+        }
+        if (total > upload_max_bytes()) {
+          send_error(res, 413, "too_large",
+                     "the file is larger than " + upload_max_text() +
+                         " (raise TEA_AGENT_UPLOAD_MB to allow more)");
+          return;
+        }
+        std::string dir = session->cwd();
+        if (dir.empty()) dir = path_absolute(".");
+        const std::string want = req.has_param("dir") ? trim(req.get_param_value("dir")) : "";
+        if (!want.empty()) {
+          dir =
+              path_is_absolute(want) ? path_absolute(want) : path_absolute(path_join(dir, want));
+        }
+        if (!make_dirs(dir)) {
+          send_error(res, 500, "io_error", "cannot create " + dir);
+          return;
+        }
+        const std::string target = path_join(dir, name);
+        std::string piece;
+        if (req.has_header("Content-Length")) {
+          const uint64_t declared = req.get_header_value_u64("Content-Length");
+          if (declared <= limit) piece.reserve(static_cast<std::size_t>(declared));
+        }
+        const bool read_ok = reader([&piece, limit](const char* data, std::size_t len) {
+          if (piece.size() + len > limit) return false;
+          piece.append(data, len);
+          return true;
+        });
+        if (!read_ok) {
+          // httplib answers 413 itself when the route limit is hit and clears
+          // what we put in the response; a plain disconnect still gets a body.
+          if (res.status != 413) {
+            send_error(res, 500, "io_error", "the piece stopped before it was whole");
+          }
+          return;
+        }
+        if (offset == 0) upload_drop_stale_parts(dir, name, upload_id);
+        UploadState state;
+        std::string err;
+        const UploadPieceStatus st = upload_take_piece(
+            target, upload_id, offset, total, piece.data(), piece.size(), &state, &err);
+        if (st == UploadPieceStatus::kInvalid) {
+          send_error(res, 400, "bad_request", err.empty() ? "bad upload piece" : err);
+          return;
+        }
+        if (st == UploadPieceStatus::kIoError) {
+          send_error(res, 500, "io_error", err.empty() ? "cannot write " + target : err);
+          return;
+        }
+        if (st == UploadPieceStatus::kConflict) {
+          // The answer still carries the far end's own count, so the client
+          // can resync and send what is missing.
+          nlohmann::json extra = nlohmann::json::object();
+          extra["bytes"] = static_cast<long long>(state.bytes);
+          extra["total"] = static_cast<long long>(total);
+          extra["committed"] = state.committed;
+          send_error(res, 409, "upload_conflict",
+                     err.empty() ? "the piece does not follow what is stored" : err, extra);
+          return;
+        }
+        nlohmann::json j = nlohmann::json::object();
+        j["bytes"] = static_cast<long long>(state.bytes);
+        j["total"] = static_cast<long long>(total);
+        j["committed"] = state.committed;
+        if (state.committed) {
+          upload_drop_stale_parts(dir, name, upload_id);
+          LOG_INFO("shell: uploaded ", name, " (", human_size(static_cast<long long>(state.bytes)),
+                   ") to ", target);
+        }
+        j["ok"] = true;
+        j["path"] = target;
+        j["name"] = name;
+        j["dir"] = dir;
+        send_json(res, j);
+      },
+      upload_chunk_limit());
+
+  // The client gave up on an upload: throw its staging file away.
+  svr.Post(R"(/api/shell/session/([^/]+)/upload/cancel)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             const std::string id = req.matches[1].str();
+             std::shared_ptr<ShellSession> session = shell_session_or_404(id, res);
+             if (!session) return;
+             std::string name = req.has_param("name") ? req.get_param_value("name") : "";
+             name = path_filename(name);
+             if (name.empty() || name == "." || name == "..") {
+               send_error(res, 400, "bad_request", "'name' is required");
+               return;
+             }
+             const std::string upload_id =
+                 req.has_param("upload_id") ? req.get_param_value("upload_id") : "";
+             std::string dir = session->cwd();
+             if (dir.empty()) dir = path_absolute(".");
+             const std::string want = req.has_param("dir") ? trim(req.get_param_value("dir")) : "";
+             if (!want.empty()) {
+               dir = path_is_absolute(want) ? path_absolute(want)
+                                            : path_absolute(path_join(dir, want));
+             }
+             upload_cancel(path_join(dir, name), upload_id);
+             send_ok(res);
+           });
+
   // Download: the file the path names, sent as an attachment. A relative path
   // is resolved against the session's directory. The shell sees the whole
   // machine, so the download does too - it is the same privilege the session
@@ -364,6 +501,7 @@ void ApiServer::Impl::handle_shell_shell(const httplib::Request& req, httplib::R
   // number the upload route enforces, from the one place that defines it.
   j["upload_max_bytes"] = static_cast<long long>(upload_max_bytes());
   j["upload_max_text"] = upload_max_text();
+  j["upload_chunk_bytes"] = static_cast<long long>(upload_chunk_bytes());
   send_json(res, j);
 }
 
