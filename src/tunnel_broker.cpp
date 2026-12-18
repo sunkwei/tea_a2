@@ -156,14 +156,19 @@ void send_line(const std::shared_ptr<Peer>& p, const json& j) {
   if (!p || !p->alive) return;
   std::string line = j.dump() + "\n";
   std::lock_guard<std::mutex> lock(p->out);
-  int n = 0;
+  bool whole = false;
   if (p->conn->tls) {
-    n = mbedtls_ssl_write(&p->conn->ssl, reinterpret_cast<const unsigned char*>(line.data()),
-                           line.size());
+    const int n = mbedtls_ssl_write(&p->conn->ssl,
+                                    reinterpret_cast<const unsigned char*>(line.data()),
+                                    line.size());
+    whole = n == static_cast<int>(line.size());
   } else {
-    n = tea_net_send(p->conn->fd, line.data(), line.size());
+    // A line that goes out in pieces is a line the peer cannot parse: it
+    // would cut the JSON in half and the answer would never come. Write it
+    // all, or give the peer up.
+    whole = tea_net_send_all(p->conn->fd, line.data(), line.size());
   }
-  if (n != static_cast<int>(line.size())) p->alive = false;
+  if (!whole) p->alive = false;
 }
 
 std::vector<std::shared_ptr<Peer>> room_peers(const std::string& room) {

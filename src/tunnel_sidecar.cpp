@@ -373,7 +373,9 @@ class Link {
       const int rc = mbedtls_ssl_write(&ssl_, reinterpret_cast<const unsigned char*>(buf), len);
       return rc < 0 ? -1 : rc;
     }
-    return tea_net_send(fd_, buf, len);
+    // A line that goes out in pieces is a line the other end cannot parse.
+    if (!tea_net_send_all(fd_, buf, len)) return -1;
+    return static_cast<ssize_t>(len);
   }
 
  private:
@@ -381,10 +383,13 @@ class Link {
   // Windows socket handle is not squeezed into an int.
   static int bio_send(void* ctx, const unsigned char* buf, size_t len) {
     tea_socket_t fd = *static_cast<tea_socket_t*>(ctx);
-    const int n = tea_net_send(fd, buf, len);
-    if (n >= 0) return n;
-    if (tea_net_would_block(tea_net_errno())) return MBEDTLS_ERR_SSL_WANT_WRITE;
-    return MBEDTLS_ERR_NET_SEND_FAILED;
+    // mbedTLS wants the whole buffer or nothing: a short write would be
+    // read as a broken record, not as "come back later".
+    if (!tea_net_send_all(fd, buf, len)) {
+      if (tea_net_would_block(tea_net_errno())) return MBEDTLS_ERR_SSL_WANT_WRITE;
+      return MBEDTLS_ERR_NET_SEND_FAILED;
+    }
+    return static_cast<int>(len);
   }
 
   static int bio_recv(void* ctx, unsigned char* buf, size_t len) {
@@ -1243,7 +1248,14 @@ int main(int argc, char** argv) {
         continue;
       }
       ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-      if (n <= 0) break;
+      if (n < 0) {
+        // A signal cut the read short: the stream is fine, the call just
+        // stopped half way. Reading again is the whole difference between
+        // a file that arrives whole and one that stops in the middle.
+        if (tea_net_interrupted(tea_net_errno())) continue;
+        break;
+      }
+      if (n == 0) break;
       std::string payload;
       put_u32(payload, id);
       payload.append(buf, static_cast<size_t>(n));
@@ -1548,8 +1560,13 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(mu);
         auto it = conns.find(id);
         if (it == conns.end()) return;
-        const ssize_t n = ::send(it->second, payload + 4, static_cast<int>(len - 4), kTeaNoSignal);
-        (void)n;
+        // Write every byte: a socket may take only part of what it was
+        // given, and the rest has to go too. Dropping it would hand the
+        // far end a file that stops in the wrong place - with nothing in
+        // the answer to say so.
+        if (!tea_net_send_all(it->second, payload + 4, len - 4)) {
+          log_line("sidecar: cannot hand the bytes to the far end\n");
+        }
         return;
       }
 

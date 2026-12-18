@@ -49,6 +49,15 @@ inline bool tea_net_would_block(int err) {
   return err == WSAEWOULDBLOCK;
 }
 
+/// Would this error mean "a signal cut the call short"?
+///
+/// A read or write that a signal interrupted has to be tried again: the
+/// data is not lost, the call just stopped half way. Windows reports it as
+/// WSAEINTR, POSIX as EINTR.
+inline bool tea_net_interrupted(int err) {
+  return err == WSAEINTR;
+}
+
 /// Send bytes. Returns the number sent or -1.
 inline int tea_net_send(tea_socket_t s, const void* data, std::size_t len) {
   return ::send(s, static_cast<const char*>(data), static_cast<int>(len), 0);
@@ -95,6 +104,14 @@ inline bool tea_net_would_block(int err) {
   return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
 }
 
+/// Would this error mean "a signal cut the call short"?
+///
+/// A read or write that a signal interrupted has to be tried again: the
+/// data is not lost, the call just stopped half way.
+inline bool tea_net_interrupted(int err) {
+  return err == EINTR;
+}
+
 /// Send bytes. Returns the number sent or -1.
 inline int tea_net_send(tea_socket_t s, const void* data, std::size_t len) {
   return static_cast<int>(::send(s, data, len, kTeaNoSignal));
@@ -107,6 +124,31 @@ inline int tea_net_recv(tea_socket_t s, void* data, std::size_t len) {
 
 
 #endif
+
+/// Write every byte, even if the socket takes them in pieces.
+///
+/// A socket may accept less than it was given: the buffer was full, or a
+/// signal cut the call short after it had already moved some bytes. The
+/// rest has to go too - a stream that silently drops bytes in the middle
+/// hands the far end a file that stops in the wrong place, and nothing
+/// says so. Returns false when the socket gave up for good.
+inline bool tea_net_send_all(tea_socket_t s, const void* data, std::size_t len) {
+  const char* p = static_cast<const char*>(data);
+  std::size_t left = len;
+  while (left > 0) {
+    const int n = tea_net_send(s, p, left);
+    if (n > 0) {
+      p += n;
+      left -= static_cast<std::size_t>(n);
+      continue;
+    }
+    // A signal cut the call short: the bytes are not lost, the call just
+    // stopped half way. Try again.
+    if (n < 0 && tea_net_interrupted(tea_net_errno())) continue;
+    return false;
+  }
+  return true;
+}
 
 /// Shut down the writing side only: the reader drains what is still in the
 /// buffer and then sees the end of the stream.
