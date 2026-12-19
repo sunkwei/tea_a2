@@ -4,6 +4,10 @@
 > 凡是推断而非实测的，一律写成「假设」并落到第 8 节的待确认项里。
 > 范围：诊断「为什么 tea_a2 的 provider 前缀缓存命中率低于 opencode / deepseek harness」，
 > 并给出可验收的修复需求。本文件不含代码改动。
+>
+> **已拍板（2026-12-19）**：Q3 = **(d) 不给模型看磁盘余量**（直接从 head 删掉该行，不移位、不冻结）；
+> Q5 = **不做**跨 session 共享缓存；Q8 = **不需要**写成对外文档（只在本文档内保留验收方法）。
+> Q6 由 MiniMax 官方文档关闭（§1.9）。据此，**D1 的修法确定为「整行删除」**，不再讨论移位方案。
 
 ---
 
@@ -15,11 +19,11 @@
 | **C2** | head 里有一行 **per-session** 的 `- Session started (UTC):`（第 1989 字节） | 高（代码 + 字段级实测） | 新 session 首轮 0%（属正常，非缺陷） |
 | **C3** | **压缩重写历史**（1931 条 → 摘要），历史不是 append-only | 高（12-06 实测） | 压缩后轮首缓存归零，需两次请求重新填 |
 | **C4** | **尾块**（摘要 + agent.md + 记忆 + 目录 + 日记）是请求的**最后一条** system 消息，下一轮它前面插进新消息 → 尾块**永远不在公共前缀里** | 高（12-06 实测 + 本次字段级实测） | 每请求固定重读尾块（本次 11047 字节 ≈ 3.1k token） |
-| **C5** | **tools 列表**可能在轮内变化（web 预算耗尽后换副本） | 中（代码确证；缓存语义见 §1.7） | 可能导致该轮剩余请求的前缀重算 |
+| **C5** | **tools 列表参与缓存前缀**（官方口径：前缀按「工具列表 → 系统提示词 → 用户消息」构建）。web 预算耗尽后换副本 → 该轮剩余请求的前缀从 tools 处断掉 | **高**（官方文档 + 决定性探针，见 §1.7/§1.9） | 轮内换 tools → 实测复用从 100% 掉到 15.3% |
 | ~~C6~~ | ~~请求体形状（`thinking`/`reasoning_split`）压制命中~~ | **已推翻**（见 §1.6） | 无 |
 
-**一句话根因**：tea_a2 把「会变的事实」放进了**前缀的头部**；opencode / deepseek harness 的做法相反——
-易变内容一律排到末尾或**整个移出提示词**，且历史只追加不重写。
+**一句话根因**：tea_a2 把「会变的事实」放进了**前缀的头部**（磁盘余量），而**会变的工具列表**也在前缀里；
+opencode / deepseek harness 的做法相反——易变内容一律排到末尾或**整个移出提示词**，且历史只追加不重写。
 
 ---
 
@@ -133,6 +137,8 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 **结论**：
 1. **形状标记（`thinking` / `reasoning_split` / `reasoning_effort` / `tools`）不决定命中与否**——
    四种形状第二次发送都命中 99%+。12-06 那条 128 vs 9664 的记录**不成立**，据此写的需求会指错方向。
+   （上表里 `effort` / `effort+split` / `tools` 三行第二次没命中，是**写入传播延迟**——隔离实验里
+   同样的形状第二次就 99%+；不是形状本身的问题。注意：**tools 的「内容」变了是另一回事**，见 §1.9。）
 2. **新发现：缓存写入有传播延迟**。刚写入的前缀**不一定立刻可复用**——`plain-again` 连发两次都没命中，
    第三次才 98.6%。这意味着「改了 head 之后紧接着的那一次请求」本来就是该丢的一次，
    也意味着**不能用「改完后的第一个请求」判断修复是否生效**（见 AC-5 的判定窗口）。
@@ -150,13 +156,17 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 | `Current role:` 行 | 0 / 6463 = **0%** | 破坏点更早：role 块在第 485 字节 |
 | `- This instance is ...` 行 | 384 / 6476 = **5.9%** | |
 | `- Free space ...` 行 | 896 / 6480 = **13.8%** | 断点落在 free-space 行附近（896 ≈ head 到该行） |
-| 追加 `tools` 声明（messages 不变） | 6400 / 6480 = **98.8%** | **tools 不在 messages 前缀里**，加 tools 不破坏已有前缀 |
+| 追加 `tools` 声明（messages 不变） | 128 / 6687 = **1.9%** | **tools 参与前缀**：加了 tools 之后整段前缀失效 |
+
+> ⚠️ **本行第一次读反了，已纠正**：上一版这里写的是「6400 / 6480 = 98.8% → tools 不破坏前缀」。
+> 错因是那次探针的第一次调用**漏传了 tools 参数**（打的是不带 tools 的重复请求），读数属于另一个 body。
+> 同一批输出里**真正带 tools 的那次请求是 128 / 6687 = 1.9%**——结论当时就在数据里，被我读反了。
+> 下面的决定性探针独立复现了这个方向（§1.9 的 `probe_tools_prefix.py`）。
 
 **读法（谨慎）**：这些「冷」请求的单次读数**不单调**（共享账号的 provider 缓存里有别的条目），
 所以只能作**指示性**证据，不能当精确的断点坐标。**可靠**的是两条：
-- 改**尾块**几乎不花钱（99.8%）；
-- 追加 **tools** 不破坏 messages 前缀（98.8%）→ **C5 的实际风险大幅下降**（tools 与 messages 是两套东西，
-  轮内换 tools 列表大概率**不**导致历史失效；这一点在 12-06 的笔记里被怀疑过，现在有反证）。
+- 改**尾块**几乎不花钱（99.8%）——尾块是最后一条消息，前面的 head+history 原样复用；
+- **改 tools 会毁掉前缀**（1.9%）——官方口径也是这么说的（§1.9）。
 
 而 C1 的地位不依赖这些单点读数——它由 §1.3 的生产形状 A/B 独立确立。
 
@@ -168,11 +178,36 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 | 时间戳 | 锚定到 session 创建时间（PR #32644/#32677） | 提示词冻结；压缩才触发重建 | 明确声明不注入墙钟 | 已达标 |
 | 系统提示词变更 | 重建但保证字节一致 | system 是 surface node 0；支持 **in-history 替换**（追加新 system 节点，而非重写 node 0） | role/checklist 变了就重写 head | **D2：缺 in-history 追加语义** |
 | 历史写入方式 | append-only | append-only；压缩是独立触发条件，明确**不是**序列标记的结果 | 压缩**重写**历史 | **D3：压缩破坏 append-only** |
-| 工具声明 | 冻结 head 时一并冻结 | 声明与请求序列处理**相互独立** | web 预算耗尽后轮内换 tools 列表 | **D4**：§1.7 实测 tools 不在 messages 前缀里 → 风险低 |
+| 工具声明 | 冻结 head 时一并冻结 | 声明与请求序列处理**相互独立** | web 预算耗尽后轮内换 tools 列表 | **D4**：tools **参与**缓存前缀（§1.9）→ 风险高 |
 | 请求体形状 | — | 请求头折叠 + 冻结（`canonicalHeader`、`callConfigEquals`） | 形状标记**实测不影响命中**（§1.6） | **D5：已消解** |
 | 缓存写入可见性 | — | — | provider 侧**写入有传播延迟**（§1.6） | **D6：影响验收方法，非缺陷** |
 
 两份资料一致的原则：**稳定在前、易变在后、只追加不重写**。
+
+### 1.9 MiniMax 官方口径与决定性 tools 探针（本次新增）
+
+**官方文档**（<https://platform.minimax.net.cn/docs/api-reference/text-prompt-caching>，2026-12-19 取）明文写着：
+
+- 缓存适用于**输入 token >= 512** 的请求（低于门槛的请求永远不缓存）。
+- 缓存用**前缀匹配**，前缀按 **「工具列表 → 系统提示词 → 用户消息」**的顺序构建，
+  「任何模块内容的更改都可能影响缓存效果」。
+- tea_a2 用的 `MiniMax-M3.1-Flash` 属**被动缓存**（自动识别，无需改 API 调用方式）；
+  **显式 `cache_control` 只支持 M2.7 / M2.5 / M2.1 / M2 系列，M3 不支持** → **Q6 关闭**：
+  没有「加个标记就行」这条路，也不必改布局。
+- 命中 token 按 10% 计价（M3.1-Flash）；命中 token 仍计入输入总量，长上下文计价档按完整输入量算。
+
+**决定性探针**（`.tea_agent_run/tmp/probe_tools_prefix.py`，唯一内容，messages 逐字节相同）：
+
+| 请求 | prompt tokens | cached | 命中 |
+| --- | --- | --- | --- |
+| r1：messages + tools T1（冷） | 9067 | 128 | 1.4% |
+| r2：messages + tools T1（完全相同） | 9067 | 9066 | **100.0%** |
+| r3：messages + tools **T2**（只有 tools 变） | 9155 | 1400 | **15.3%** |
+
+→ **tools 参与缓存前缀**：只改 tools，复用就从 100% 塌到 15.3%。
+这与官方口径一致，也**推翻了**本文档上一版「tools 不在 messages 前缀里」的说法（错因见 §1.7 的提示框）。
+→ **D4 的风险从「低」升为「高」**：轮内换 tools 列表会让该轮剩余请求整体重算。
+r3 里仍复用的 1400 token 从何而来（块粒度？账号内其它条目？）**未确证**，列入 Q2。
 
 ---
 
@@ -180,15 +215,18 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 
 - **G1**：让 tea_a2 的**轮首请求**前缀命中率从 51.9% / 0.1% 提升到 **>= 95%**，且**不依赖预热**。
 - **G2**：head 的**易变字节归零**——head 在一个 session 内**逐字节不变**，任何一轮、任何时刻取值都相同。
-- **G3**：把「事实的时效性」与「提示词的前缀稳定性」解耦：会变的事实（磁盘占用、剩余预算、当前时间）
-  要么给模型看但**放在最后**，要么**冻结在 session 起点**。
+  适用范围（AC-1 的判定前提）：同一 session、**同一 role**、**同一 `allow_paths`**、非排队任务轮，
+  且 `system_prompt.md` / `instructions.md` 未被编辑。用户主动改提示词文件、或换 role / 换授权路径，
+  属**预期变更**（harness 也把这类变更当作重建前缀的理由）。
+- **G3**：把「事实的时效性」与「提示词的前缀稳定性」解耦：会变的事实要么**整个移出提示词**
+  （本次对磁盘余量的决定，Q3=d），要么**放在最后**，要么**冻结在 session 起点**。
 - **G4**：给出**可回归**的验收断言，让「前缀被破坏」以后在 CI 里就能发现，而不是靠查账单发现。
 
 **非目标（这次明确不做）**
 
-- 不改 provider 协议、不引入 `cache_control` 之类的显式缓存标记（除非 Q7 证明必要）。
+- 不改 provider 协议、不引入 `cache_control` 之类的显式缓存标记——**M3 本就不支持**（§1.9，Q6 已关）。
 - 不改压缩算法的摘要质量、不重做记忆/目录/日记的内容设计（只改它们的**装配位置**）。
-- 不追求「跨 session 共享缓存」（C2 属正常现象，见 Q6）。
+- 不追求「跨 session 共享缓存」（C2 属正常现象；**Q5 已拍板不做**）。
 - 不在本机做发版、版本号 bump、全量回归（分工：发版与正式测试是另一台机器）。
 - 不做架构重构、不引入新的缓存层。
 
@@ -217,17 +255,17 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 
 | AC | 场景 | 动作 | 期望结果 |
 | --- | --- | --- | --- |
-| **AC-1** | head 稳定性 | 取 head → 往 workspace 写入 **120 MB** → 再取 head | 两次 head **逐字节相同**；head 中**不再出现** `- Free space on the workspace volume` |
+| **AC-1** | head 稳定性 | 同 session / 同 role / 同 `allow_paths` 下，取 head → 往 workspace 写入 **120 MB** → 再取 head | 两次 head **逐字节相同**；head 中**不再出现** `- Free space on the workspace volume`（Q3=d：整行删除） |
 | **AC-2** | 轮首命中（密集轮次） | 同 session 连做 2 轮，中间**不写盘**；读第 2 轮首请求 | `cached/prompt >= 0.95`（现状 0.519） |
 | **AC-3** | 轮首命中（写盘后） | 同上，但两轮之间写入 **120 MB** | `cached/prompt >= 0.95`（现状 0.092）；与 AC-2 差值 **<= 2 个百分点** |
 | **AC-4** | 轮首命中（长间隔） | 同 session，上一轮结束后**间隔 >= 5 分钟**再开一轮 | `cached/prompt >= 0.95`（现状 0.001） |
 | **AC-5** | 断点可观测 | 任意一次命中下降 | 轨迹/日志给出**断点位置**（字节偏移或行号）与断点前的 token 数，且与 provider 的 `cached` 对得上（误差 <= 一个块） |
-| **AC-6** | tools 稳定性 | 一轮内把 web 工具预算用尽，再发下一个请求 | `tools` 数组与本轮第一个请求**完全相同**；该请求命中不低于本轮第一个请求的 90%（§1.7 实测 tools 不在 messages 前缀里） |
+| **AC-6** | tools 稳定性 | 一轮内把 web 工具预算用尽，再发下一个请求 | `tools` 数组与本轮第一个请求**完全相同**；该请求命中不低于本轮第一个请求的 90%（§1.9 实测 tools 参与前缀，换列表 → 15.3%） |
 | **AC-7** | 尾块改动不伤历史 | 改一行 `agent.md`（或加一条记忆）后再发一轮 | 历史部分命中**不掉**（相对改动前下降 <= 3 个百分点）；尾块本身允许重新计费（§1.7 实测改尾块几乎免费） |
 | **AC-8** | 压缩后恢复 | 触发一次压缩后连发两轮 | 第 2 轮 `cached/prompt >= 0.95`（现状需两次请求预热） |
 | **AC-9** | 回归护栏 | 在 `tests/` 增加前缀稳定性用例 | 断言：head 在写入 120 MB 前后相同；head 中不含任何「本轮/本次/剩余/占用」类易变字段。**挂在 e2e 流程里，失败即红** |
 | **AC-10** | 既有回归不破 | 跑 `tests/e2e.ps1` | 158 项全过（含 `tests/smoke_head_stable.py` 的 7 项，扩展后仍过） |
-| **AC-11** | 信息不丢 | 对照修复前后 head+tail 的**有效信息量** | 模型仍能拿到磁盘剩余量、剩余 token/时间预算、session 起点时间（可改放 tail 或冻结值）；**不得**为了稳定前缀直接删掉这些事实（除非 Q4 拍板） |
+| **AC-11** | 信息取舍 | 对照修复前后 head+tail 的**有效信息量** | 按 Q3=d：**磁盘余量不再进提示词**（模型看不到；运维侧仍可从 `GET /api/workspaces` 的 `disk_free_bytes` 看到）。其余事实（剩余 token/时间预算、session 起点时间）**不得**因稳定前缀而丢失——只能移位或冻结 |
 
 ---
 
@@ -248,11 +286,12 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 
 | # | 差距 | 落在哪 | 触及内核？ | 对应 AC |
 | --- | --- | --- | --- | --- |
-| **D1** | free-space 行在 head 中段 | `src/agent_prompt.cpp:143-145` + `src/workspace_core.cpp:479` + `src/server.cpp:545` | 是 | AC-1..AC-4 |
+| **D1** | free-space 行在 head 中段 | `src/agent_prompt.cpp:143-145` + `src/workspace_core.cpp:479` + `src/server.cpp:545` | 是（**修法已定：整行删除**，Q3=d） | AC-1..AC-4 |
 | **D2** | 缺 in-history 的系统提示词追加语义（role/checklist 变化即重写 head） | `src/agent_prompt.cpp`（role 块） | 是 | AC-1, AC-9 |
 | **D3** | 压缩重写历史（非 append-only） | `src/agent_context.cpp: compact_history()` | 是 | AC-8 |
-| **D4** | tools 列表轮内可变 | `src/agent_turn_run.cpp:314` `tools_for_request()` | 是（但 §1.7 实测风险低） | AC-6 |
+| **D4** | tools 列表轮内可变，且**参与缓存前缀** | `src/agent_turn_run.cpp:314` `tools_for_request()` | 是（§1.9：只改 tools → 复用 100%→15.3%） | AC-6 |
 | **D5** | ~~请求体形状压制命中~~ | — | — | **已消解**（§1.6） |
+| **D9** | head 里另有**随轮次参数变化**的字段：`File tools may also access these directories in this turn:` 行（每轮 `allow_paths` 不同就变）、排队任务上下文块（`This turn works on a QUEUED TASK:`） | `src/agent_prompt.cpp`（`allowed_roots_line` / task_context 段）、`src/agent_turn_run.cpp:57` | 是 | AC-1 |
 | **D6** | 尾块恒定重读（结构性） | `src/agent_prompt.cpp: build_tail_block()` | 是（可选优化） | AC-7 |
 | **D7** | 断点不可观测（只有 `cached=186`） | 轨迹/日志 | 是 | AC-5 |
 | **D8** | provider 缓存写入有传播延迟 | provider 侧 | 否 | 影响 AC-5 判定窗口 |
@@ -267,29 +306,34 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 - **R2**：`cached` 是 provider 的**块粒度**数字，head 只改 1 个字符也可能整块失效（12-06 实测：改头部
   一个字 → 命中掉到 3.5%）。因此「head 逐字节稳定」必须作为**硬约束**，不能靠「变化很小」。
 - **R3**：AC-9 的回归用例若依赖真实 provider，会让 CI 变慢/变贵 → 必须在离线层面判定（字节比对）。
-- **R4**：head 变短后模型少看到「磁盘快满了」，可能在磁盘将满时更晚察觉 → 需要替代信号（见 Q4）。
+- **R4**：Q3=d 之后模型**看不到磁盘余量**，磁盘将满时不会提前收敛（已知取舍，用户已拍板）。
+  运维侧不受影响：`GET /api/workspaces` 仍返回 `disk_free_bytes`。
 - **R5**：压缩改造（D3）触及核心路径，风险最高，建议**独立成一次变更**，不要和 D1/D4 混在一起。
 - **R6**：本机不是发版机，所有实测结论需要在**发版机**上复测一次。
 - **R7**：provider 缓存写入有传播延迟（D8）→ 「修复后第一个请求仍低命中」**不代表修复无效**。
   验收必须按 AC-5 的判定窗口取连续 3 次的中位数，否则会误判为「改了没用」而返工。
+- **R8**：D4 的风险比原先估计的高（tools 参与前缀）。web 预算耗尽后换 tools 列表，会让该轮
+  剩余请求的前缀从 tools 处断掉 → 一次工具预算耗尽，可能把整轮后半段的缓存打光。
+  修法方向：**整轮内 tools 列表冻结**（预算用完就报错，不换列表），与「不重写历史」同一原则。
 
 ---
 
 ## 8. 待确认问题（Q1-Q8）
 
-> 需要**用户/运维拍板**或需要在**发版机上复测**的问题。Q1/Q2/Q5 已能由本机进一步实测；
-> Q3/Q4/Q6/Q7/Q8 需要业务或运维决策。
+> **已关闭**：Q3（= d，整行删除）、Q5（不做跨 session 共享缓存）、Q6（官方文档：M3 只支持被动缓存，
+> 没有显式标记这条路）、Q8（不写对外文档；只在本文档内保留验收口径）。
+> 仍待确认：Q1（发版机复测）、Q2（provider 计数粒度）、Q4（in-history 追加）、Q7（尾块优化）。
 
-| # | 问题 | 为什么必须先问 | 影响 |
-| --- | --- | --- | --- |
-| **Q1** | free-space 行的**刷新时机**确认为「每轮 turn 重新 open workspace → 重新采样」？请在发版机上用日志确认（`Workspace::open` 调用频次 vs turn 数） | 决定修法是「采样一次冻结」还是「换位置」 | D1 |
-| **Q2** | provider 的 `cached_tokens` 是**什么粒度**？已知切在 free-space 行之前得 187（与生产指纹吻合），但各切点非单调 | 决定 AC-5 怎么写、断点怎么算 | D7, AC-5 |
-| **Q3** | free-space 这类事实**给不给模型看**？选项：(a) 移到 tail 末尾；(b) 冻结为 session 起点值；(c) 只在低于阈值时才说；(d) 不给 | 业务取舍，不是技术取舍 | D1, AC-11, R1, R4 |
-| **Q4** | 角色/checklist 变化时是否需要 **in-history system 追加**（保留旧 head、末尾追加新 system 消息）？provider 是否接受一条请求里出现多条 system 消息？ | 决定 D2 是「重写 head」还是「追加」 | D2 |
-| **Q5** | **跨 session 共享缓存**（把 `Session started` 这类 per-session 行也做成跨 session 稳定）值不值得？ | 决定 head 能共享到多广；也决定 `Session started` / `This instance` 两行的去留 | C2, 非目标 |
-| **Q6** | MiniMax 是否支持**显式缓存标记**（如 `cache_control`）或最小缓存 token 阈值配置？ | 若支持，可能不必大改布局 | 非目标 |
-| **Q7** | 尾块（本次 11047 字节 ≈ 3.1k token）**要不要做**（把不变子块冻结、只把变的部分增量下发）？ | 12-06 已确认尾块每请求恒定重读；这是第二大固定成本，但改造面大 | D6, AC-7 |
-| **Q8** | 是否把「provider 缓存写入有传播延迟」写成**对外文档**（运维排查时会遇到「改完第一个请求还是低命中」）？ | 影响 AC-5 的判定方法与后续排障口径 | D8, R7 |
+| # | 状态 | 问题 | 为什么必须先问 | 影响 |
+| --- | --- | --- | --- | --- |
+| **Q1** | 待发版机复测 | free-space 行的**刷新时机**：代码确证是「每轮 turn 重新 open workspace → 重新采样」（`src/server.cpp:545` → `src/workspace_core.cpp:479`），请在发版机上用日志确认 `Workspace::open` 调用频次 vs turn 数 | 决定删行之外是否还要动采样逻辑 | D1 |
+| **Q2** | 待实测 | provider 的 `cached_tokens` 是**什么粒度**？已知切在 free-space 行之前得 187（与生产指纹吻合），但各切点非单调；tools 变了之后仍复用 1400 token 的来源也没确证 | 决定 AC-5 怎么写、断点怎么算 | D7, AC-5, D4 |
+| **Q3** | **已决 = (d)** | free-space 这类事实给不给模型看 → **不给**：直接从 head 删掉该行，不移位、不冻结 | 已拍板 | D1, AC-11, R4 |
+| **Q4** | 待拍板 | 角色/checklist 变化时是否需要 **in-history system 追加**（保留旧 head、末尾追加新 system 消息）？provider 是否接受一条请求里出现多条 system 消息？ | 决定 D2 是「重写 head」还是「追加」 | D2 |
+| **Q5** | **已决 = 不做** | 跨 session 共享缓存 → 不做。`Session started` 等 per-session 行保持原样 | 已拍板 | C2, 非目标 |
+| **Q6** | **已关（官方文档）** | 显式缓存标记 → M3 不支持，只有被动缓存自动生效；输入需 >= 512 token | 官方文档已答 | 非目标 |
+| **Q7** | 待拍板 | 尾块（本次 11047 字节 ≈ 3.1k token）**要不要做**（把不变子块冻结、只把变的部分增量下发）？ | 12-06 已确认尾块每请求恒定重读；这是第二大固定成本，但改造面大 | D6, AC-7 |
+| **Q8** | **已决 = 不需要** | 「provider 缓存写入有传播延迟」不写对外文档；判定口径只保留在本文档 AC-5 | 已拍板 | D8, R7 |
 
 ---
 
@@ -302,9 +346,11 @@ persona → role 块 → `Environment (probed...)` 段（含 free-space 行）�
 | `.tea_agent_run/tmp/probe_shape_unique.py` | **本次新增**：唯一内容下各请求形状的命中（推翻 12-06 的形状结论） | 否 |
 | `.tea_agent_run/tmp/probe_shape_isolate.py` | **本次新增**：小体量、每形状连发 3 次，隔离形状因素与写入传播延迟 | 否 |
 | `.tea_agent_run/tmp/probe_which_field.py` | **本次新增**：只改 head 一个字段，看复用了多少 token | 否 |
+| `.tea_agent_run/tmp/probe_tools_prefix.py` | **本次新增**：决定性 tools 前缀探针（messages 相同、只改 tools）——C5/D4 的依据 | 否 |
 | `.tea_agent_run/tmp/offset_check.py` | 生产指纹 `cached=186` 与 head 偏移的对照 | 否 |
 | `.tea_agent_run/tmp/final_attrib.py` | 轮首未命中归因（压缩 / 空闲间隔 / 其余） | 否 |
 
 **数据出处**：live agent `http://127.0.0.1:8383`，workspace `ws_2fb59648dfea`（tea_a2），
 provider `minimax` / `MiniMax-M3.1-Flash`；head 字节偏移取自 2026-12-19 的
-`GET /api/workspaces/ws_2fb59648dfea/prompt`。
+`GET /api/workspaces/ws_2fb59648dfea/prompt`；官方口径取自
+<https://platform.minimax.net.cn/docs/api-reference/text-prompt-caching>（2026-12-19）。
