@@ -572,11 +572,6 @@ curl -s "$B/api/workspaces/ws_xxx/system-prompt"
 curl -s -X PUT "$B/api/workspaces/ws_xxx/system-prompt" -H 'Content-Type: application/json' \
   -d '{"content":"你是一个只说中文的助手"}'
 
-# 工作区经验（.tea_agent_run/agent.md）
-curl -s "$B/api/workspaces/ws_xxx/agent-doc"
-curl -s -X PUT "$B/api/workspaces/ws_xxx/agent-doc" -H 'Content-Type: application/json' \
-  -d '{"content":"这个仓库用 pnpm，不要用 npm"}'
-
 # 运行日志
 curl -s "$B/api/workspaces/ws_xxx/logs?tail=300"
 

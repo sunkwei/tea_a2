@@ -77,11 +77,25 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
   system.created_at = now_iso8601();
   out->push_back(system);
 
-  // The blocks that change while the conversation goes on (the experience
-  // log, the memory notes, the catalog of the knowledge pages, the task
-  // list) are **not** part of the system prompt. They go to the end of the
-  // context as one message: a change to any of them then costs the tail of
-  // the prompt cache instead of the whole conversation.
+  // The stable region: the memory of the day and the compaction summary.
+  // It is the second system message, right behind the head, so the provider
+  // keeps it in the cache prefix (byte-identical -> 99.4% hit, measured
+  // against the live provider on 2026-12-19). It used to be part of the tail,
+  // where it was re-read on every single request.
+  const std::string stable_region = build_stable_region(workspace, session);
+  if (!stable_region.empty()) {
+    Message stable;
+    stable.role = "system";
+    stable.content = stable_region;
+    stable.created_at = now_iso8601();
+    out->push_back(stable);
+  }
+
+  // The blocks that change while the conversation goes on (the catalog of the
+  // knowledge pages, the journal pointer, the turns of the other sessions,
+  // the task list) are **not** part of the system prompt. They go to the end
+  // of the context as one message: a change to any of them then costs the
+  // tail of the prompt cache instead of the whole conversation.
   const std::string tail_block = build_tail_block(workspace, session, task_context, repeat_notice);
   if (tail_out) *tail_out = tail_block;
 
@@ -99,15 +113,15 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
   const long long output_cap = max_context / 3;
   if (max_output > output_cap) max_output = output_cap;
 
-  // dsh compacts at a ratio of the window rather than at the hard boundary:
-  // threshold 0.65 of the message budget, verbatim tail down to 0.16.
-  // Compacting exactly "just enough" would re-trigger on the very next turn.
-  // 4 core tool schemas (exec/file/memory/agent_doc); measured from the JSON that
+  // Compacting exactly "just enough" would re-trigger on the very next turn:
+  // the trigger is 65% of the model's window, the target is 10% of it.
+  // 4 core tool schemas (exec/file/memory/todo); measured from the JSON that
   // /api/tools serves, ~4 bytes per token. Provider-scoped web tools add more,
   // which the callers cover by keeping this reserve on the generous side.
   const long long tool_schema_cost = 960;
-  const long long fixed =
-      estimate_tokens(system.content) + estimate_tokens(tail_block) + tool_schema_cost + 64;
+  const long long fixed = estimate_tokens(system.content) +
+                           estimate_tokens(stable_region) + estimate_tokens(tail_block) +
+                           tool_schema_cost + 64;
   long long budget = max_context - max_output - fixed;
   const long long floor_budget = max_context / 5;
   if (budget < floor_budget) budget = floor_budget;
@@ -191,10 +205,17 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
     }
     stats->kept = tail.size();
     stats->total = session.messages.size();
+    stats->summary_tokens = estimate_tokens(session.summary);
     stats->budget = budget;
     stats->used = used;
     stats->live_used = live_cost;
-    stats->trigger = static_cast<long long>(static_cast<double>(budget) * st.compaction_trigger_ratio);
+    // The pressure is measured against the **model's window**, not against the
+    // message budget: the contract is "the accumulated history reaches 65% of
+    // the max context -> summarise -> the history fits into 10% of it".
+    stats->trigger = static_cast<long long>(static_cast<double>(max_context) *
+                                            st.compaction_trigger_ratio);
+    stats->target = static_cast<long long>(static_cast<double>(max_context) *
+                                            st.compaction_target_ratio);
     stats->trimmed = tail.size() < (session.messages.size() - first);
   }
   for (std::size_t i = 0; i < tail.size(); ++i) out->push_back(tail[i]);
@@ -285,7 +306,8 @@ std::size_t Agent::fold_split(const Workspace& workspace, const Session& session
 
 bool Agent::compact_history(Workspace& workspace, Session* session, const std::string& provider,
                             const std::string& model, const ModelInfo* model_info,
-                            std::atomic<bool>* cancel, long long retain_tokens) {
+                            std::atomic<bool>* cancel, long long retain_tokens,
+                            long long summary_budget_in) {
   if (!session) return false;
   const Settings& st = workspace.settings();
   const std::size_t total = session->messages.size();
@@ -385,8 +407,15 @@ bool Agent::compact_history(Workspace& workspace, Session* session, const std::s
   // budget it answers with 4 KB of thoughts and an *empty* content, and the
   // compaction looks like it failed. So the budget is big enough for the
   // thinking, and an empty answer is asked again with more room.
-  long long summary_budget =
-      st.compaction_summary_max_tokens > 0 ? st.compaction_summary_max_tokens : 4096;
+  //
+  // It is also a share of the target: the summary is part of the compressed
+  // context, so it has to fit into the target together with the verbatim
+  // tail. The floor (1536) is what a thinking model needs to say anything at
+  // all; above that the ceiling is the configured cap.
+  long long summary_budget = summary_budget_in;
+  if (summary_budget <= 0) {
+    summary_budget = st.compaction_summary_max_tokens > 0 ? st.compaction_summary_max_tokens : 4096;
+  }
   request.max_tokens = summary_budget;
   request.has_temperature = true;
   request.temperature = 0.0;
@@ -483,36 +512,64 @@ bool Agent::maybe_compact(Workspace& workspace, Session* session, const std::str
   build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context,
                 role);
 
-  // Trigger on pressure, not on the hard boundary: compacting at 100% of the
-  // budget means the next turn is immediately over it again.
-  if (!force && stats.live_used < stats.trigger) return false;
+  // The accumulated history: the summary (what the older turns cost now)
+  // plus the unsummarised tail. The trigger is 65% of the model's window -
+  // compacting at the hard boundary means the next turn is over it again.
+  const long long pressure = stats.live_used + stats.summary_tokens;
+  if (!force && pressure < stats.trigger) return false;
   if (stats.trigger <= 0) return false;
 
-  const long long retain =
-      static_cast<long long>(static_cast<double>(stats.budget) * st.compaction_retain_ratio);
+  // What the history may occupy after the compaction: the target (a fraction
+  // of the model's window) minus the room the summary itself needs - the
+  // summary is part of the compressed context, so it counts towards the
+  // target just like the verbatim tail does.
+  //
+  // The summary budget is half the target, with a floor of 1536 tokens (what a
+  // thinking model needs before it answers with thoughts only) and the
+  // configured cap as the ceiling.
+  const long long configured_cap =
+      st.compaction_summary_max_tokens > 0 ? st.compaction_summary_max_tokens : 4096;
+  long long summary_room = stats.target / 2;
+  if (summary_room < 1536) summary_room = 1536;
+  if (summary_room > configured_cap) summary_room = configured_cap;
+  long long retain = stats.target > summary_room ? stats.target - summary_room : stats.target / 2;
+  if (retain < 1024) retain = 1024;
   // INFO, not DEBUG: "the context reached 87% and nothing was compacted" is
   // exactly the question an operator asks, and the answer is in this line.
-  LOG_INFO("compaction: pressure live=", stats.live_used, " trigger=", stats.trigger,
-           " budget=", stats.budget, " retain=", retain, " force=", force ? 1 : 0);
+  LOG_INFO("compaction: pressure live=", stats.live_used, " summary=", stats.summary_tokens,
+           " trigger=", stats.trigger, " target=", stats.target, " budget=", stats.budget,
+           " retain=", retain, " force=", force ? 1 : 0);
 
-  // dsh retries once and reports a real failure if it still does not fit, rather
-  // than pretending a partial compaction was enough.
+  // The compaction is retried: the summary that comes back may be bigger (or
+  // smaller) than the room it was given, and the target has to be met either
+  // way. A real failure is reported instead of pretending a partial
+  // compaction was enough.
   const int max_attempts = force ? 1 : (st.compaction_retries > 0 ? st.compaction_retries + 1 : 1);
   bool changed = false;
   for (int attempt = 0; attempt < max_attempts; ++attempt) {
     if (cancel && cancel->load()) break;
-    if (!compact_history(workspace, session, provider, model, model_info, cancel, retain)) break;
+    if (!compact_history(workspace, session, provider, model, model_info, cancel, retain,
+                         summary_room)) {
+      break;
+    }
     changed = true;
     probe.clear();
     build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context);
-    if (stats.live_used < stats.trigger) break;
+    // What the target is about: the compressed context - the summary and the
+    // verbatim tail together. The summary is what the older turns cost now.
+    const long long total = stats.live_used + stats.summary_tokens;
+    if (total <= stats.target) break;
+    // Still too big: fold more of it away. The summary grows a little with
+    // every round, so the verbatim tail has to give up the difference.
+    const long long over = total - stats.target;
+    retain = retain > over ? retain - over : 1024;
     if (attempt + 1 < max_attempts) {
-      LOG_INFO("compaction: still above threshold (", stats.live_used, " >= ", stats.trigger,
-               "); retrying");
+      LOG_INFO("compaction: still above the target (", total, " > ", stats.target,
+               "); folding further, retain=", retain);
     } else {
-      LOG_WARN("compaction: still above threshold after ", attempt + 1,
-               " attempt(s) (", stats.live_used, " >= ", stats.trigger,
-               "); the retained tail alone may exceed it");
+      LOG_WARN("compaction: still above the target after ", attempt + 1,
+               " attempt(s) (", total, " > ", stats.target,
+               "); the last turn alone may exceed it");
     }
   }
 
@@ -542,7 +599,10 @@ bool Agent::maybe_compact(Workspace& workspace, Session* session, const std::str
     event["total_messages"] = session->messages.size();
     event["summary_bytes"] = session->summary.size();
     event["live_tokens"] = static_cast<long long>(stats.live_used);
+    event["summary_tokens"] = static_cast<long long>(stats.summary_tokens);
+    event["context_tokens"] = static_cast<long long>(stats.live_used + stats.summary_tokens);
     event["trigger_tokens"] = static_cast<long long>(stats.trigger);
+    event["target_tokens"] = static_cast<long long>(stats.target);
     // true => the summary failed and the oldest turns were dropped instead.
     event["dropped"] = dropped;
     emit(event);

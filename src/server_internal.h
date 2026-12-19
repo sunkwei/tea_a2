@@ -2049,8 +2049,6 @@ struct ApiServer::Impl {
   void handle_memory_root(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_2(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_3(const httplib::Request& req, httplib::Response& res);
-  void handle_memory_root_4(const httplib::Request& req, httplib::Response& res);
-  void handle_memory_root_5(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_6(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_7(const httplib::Request& req, httplib::Response& res);
   void handle_memory_root_8(const httplib::Request& req, httplib::Response& res);
@@ -2764,7 +2762,7 @@ struct ApiServer::Impl {
   /// What a wipe would delete, in the order it deletes them: the tea home
   /// (provider.yaml, tea_agent.yaml, workspaces.json, the global log) and each
   /// registered workspace's `.tea_agent_run` (sessions, trajectories, memory,
-  /// agent.md, per-workspace log). Project directories are never touched.
+  /// per-workspace log). Project directories are never touched.
   nlohmann::json destroy_targets() {
     nlohmann::json list = nlohmann::json::array();
     list.push_back({{"kind", "tea_home"},

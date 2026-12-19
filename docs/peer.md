@@ -55,12 +55,12 @@ tea_agent --host 0.0.0.0 --port 19318
 ## 二、控制端：模型怎么知道对端在哪
 
 没有 `peers:` 配置了（工具没了，配置也就没必要了）。对端的地址**由使用者告诉
-模型**——一句话、工作区的 `instructions.md`、或者 `agent.md`，都可以：
+模型**——一句话、工作区的 `instructions.md`，都可以：
 
 > 「另一台 a2 在 `http://172.16.1.46:19318`，你去问它投影仪服务是不是在跑。」
 
 如果这条链路是固定的一台机器，把它写进工作区的 `.tea_agent_run/instructions.md`
-（每次对话都会带进系统提示），或者写进 `agent.md`（长期经验）：
+（每次对话都会带进系统提示），或者写进长期记忆：
 
 ```markdown
 ## 另一台机器
@@ -252,7 +252,7 @@ tail -f ~/.tea_agent/logs/tea_agent.log
 |  | **跨设备（本文）** | **机群** |
 | --- | --- | --- |
 | 场景 | A 想让 B 干一件事 | 一台服务器管 40 台设备 |
-| 配置 | 地址写在提示词 / `instructions.md` / `agent.md` 里 | 台账 `devices.json` + 机群服务 |
+| 配置 | 地址写在提示词 / `instructions.md` 里 | 台账 `devices.json` + 机群服务 |
 | 中间件 | **没有**：A 直接说 HTTP | `sched/fleet_server.py`（台账 / 批量 / 审计） |
 | 工具 | `toolkit_exec` + curl | `toolkit_fleet` |
 | 适合 | 两台机器、临时搭一条链路 | 批量运维、灰度升级、每日巡检 |

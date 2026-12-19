@@ -217,7 +217,7 @@ class WorkspaceRegistry {
   bool remove(const std::string& id, std::string* err);
 
   /// Point a workspace's runtime directory somewhere else. The runtime data
-  /// (sessions, log, memory, agent.md) normally lives inside the project, but
+  /// (sessions, log, memory) normally lives inside the project, but
   /// a project the process may not write to is still worth using as a
   /// workspace - then the data lives in the tea home instead. The choice is
   /// written to the index, so it survives a restart.
@@ -472,18 +472,11 @@ class Workspace {
   /// the override (the file is truncated), which falls back to settings.yaml's
   /// `system_prompt` and then to the built-in default.
   bool save_system_prompt(const std::string& content, std::string* err) const;
-  /// Contents of `<run_dir>/agent.md`: the workspace's accumulated experience,
-  /// written by the agent itself (pitfalls, reusable commands/scripts, project
-  /// conventions). Read fresh on every call - unlike instructions() it changes
-  /// while the process runs, because the agent appends to it mid-turn - and
-  /// capped at `max_bytes` (0 => the on-disk limit).
-  std::string load_agent_doc(bool* truncated = nullptr) const;
   /// Free bytes on the workspace volume, sampled when the workspace was opened.
   uint64_t free_bytes() const { return free_bytes_; }
   std::string settings_file() const;
   std::string instructions_file() const;
   std::string system_prompt_file() const;
-  std::string agent_doc_file() const;
   std::string scripts_dir() const;
   /// The directory the workspace's roles live in: <run_dir>/roles.
   std::string roles_dir() const;
@@ -694,19 +687,6 @@ class Workspace {
   bool fork_session(const std::string& id, long long message_index, const std::string& title,
                     Session* out, std::string* err) const;
 
-  /// Is agent.md still the untouched template?
-  ///
-  /// A fresh workspace gets one, and it says nothing - so a restore may put
-  /// the other device's experience in its place without losing anything. A
-  /// file with content of its own is not pristine.
-  bool agent_doc_is_pristine() const;
-  /// Replace agent.md wholesale. The caller is expected to have compacted it;
-  /// a hard byte cap keeps a runaway append from bloating every later prompt.
-  bool save_agent_doc(const std::string& content, std::string* err) const;
-  /// Append one entry to agent.md, stamped with the current UTC time. Creates
-  /// the file (and its template header) when it does not exist yet.
-  bool append_agent_doc(const std::string& text, std::string* err) const;
-
   /// Record a file this session produced (the tools call this). Internal paths
   /// (`.tea_agent_run/...`), uninteresting extensions and empty files are
   /// ignored; a path already listed keeps its first turn and gets the new size.
@@ -765,6 +745,17 @@ class Workspace {
   /// sample and the prompt prefix does not churn every turn.
   MemoryPrompt select_memory_for_prompt(const std::string& focus,
                                         const std::string& seed) const;
+  /// The memory block as the prompt sees it: **one frozen version per local
+  /// day**.
+  ///
+  /// The block used to be picked per turn, against the question of the
+  /// moment, and it rode in the tail - so it was re-read on every request and
+  /// it changed whenever a note was written. Now it is chosen once a day (no
+  /// focus: the tiers are ranked by weight alone), written to
+  /// `<run_dir>/memory/daily.md` and read back byte for byte afterwards. The
+  /// day is the unit of change: a note written today shows up in tomorrow's
+  /// block, and the nightly journal is what moves the day forward.
+  std::string daily_memory_block() const;
   /// The newest eviction-audit entries, oldest first (max `max`).
   std::vector<nlohmann::json> recent_evictions(std::size_t max) const;
 

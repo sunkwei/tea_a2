@@ -116,7 +116,7 @@ providers:
               [n for n in names if not n.startswith(".tea_agent_run/")][:3])
         check("the leading dot survives (it is part of the real name)",
               any(n.startswith(".tea_agent_run/") for n in names), names[:2])
-        for expected in (".tea_agent_run/agent.md", ".tea_agent_run/memory/memory.json",
+        for expected in (".tea_agent_run/memory/memory.json",
                          ".tea_agent_run/logs/agent.log", ".tea_agent_run/scripts/hello.py",
                          ".tea_agent_run/note.txt"):
             check("contains %s" % expected, expected in names, expected)

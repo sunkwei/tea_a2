@@ -4,7 +4,7 @@
 //
 // The runtime runs one worker thread per in-flight turn, so several sessions of
 // one workspace can rewrite the same files at the same time. memory.json,
-// sessions/index.json, agent.md, settings.yaml and the task files are all
+// sessions/index.json, settings.yaml and the task files are all
 // "read the file, change one thing, write the whole thing back"; without a lock
 // the last writer wins and the other turn's change disappears (measured before
 // this existed: 24 concurrent memory adds were all answered 200 and left exactly

@@ -83,7 +83,8 @@ void TurnRunner::loop() {
     // the turn starts is too late: the provider rejects the request and the
     // turn dies with "context window exceeds limit" (verified 2026-10-26: a
     // 23-iteration turn reached 918k of a 1M window and was killed by a 400).
-    if (st.enable_compaction && ctx_stats.trigger > 0 && ctx_stats.live_used >= ctx_stats.trigger) {
+    if (st.enable_compaction && ctx_stats.trigger > 0 &&
+        ctx_stats.live_used + ctx_stats.summary_tokens >= ctx_stats.trigger) {
       if (agent.maybe_compact(workspace, session, provider, model, model_info, cancel, emit_all, false,
                         options.system_prompt, options.task_context, role)) {
         // The history was folded: the request has to be built again.

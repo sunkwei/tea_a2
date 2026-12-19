@@ -9,7 +9,6 @@
 //     trajectories/<id>.jsonl    每个主题的轨迹（这一轮调了什么工具、输出是什么）
 //     images/<topic>/<name>      贴进对话里的图片（消息里只存路径，字节在这里）
 //     memory.json                记忆条目
-//     agent.md                   这个工作区的经验（agent 自己写的）
 //
 // 导入的规矩只有一条：**本地的数据说了算**。本地已经有的主题不动它（导入报告
 // 里说清哪些留了下来），没有的才写进去。所以同一个包导入两次，第二次什么也
@@ -57,14 +56,11 @@ struct BundleImport {
   int images = 0;                 // 还原的图片数
   int notes = 0;                   // 并入的记忆条目数
   int notes_conflict = 0;          // 本地已有、保留本地的记忆条目数
-  bool agent_doc = false;          // agent.md 被还原了
-  bool agent_doc_conflict = false;  // 本地已有 agent.md，保留了本地那份
   std::vector<std::string> conflicts;  // 留了什么下来（人话）
   std::vector<std::string> warnings;   // 哪里没对上（人话）
   nlohmann::json to_json() const;
 };
 
-/// 把工作区打成一个包。会话、轨迹、图片、记忆、agent.md 都进去。
 BundleExport export_workspace_bundle(const Workspace& ws,
                                      const BundleLimits& limits = BundleLimits());
 

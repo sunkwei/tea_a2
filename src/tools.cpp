@@ -47,7 +47,6 @@ ToolRegistry::ToolRegistry() {
   add_all(todo_tool_defs());
   add_all(task_tool_defs());
   add_all(image_tool_defs());
-  add_all(agent_doc_tool_defs());
   add_all(web_tool_defs());
   add_all(remote_tool_defs());
   // The subagent and the phone tool are implemented elsewhere, so
@@ -311,7 +310,6 @@ ToolResult ToolRegistry::execute(const std::string& name, const nlohmann::json& 
     else if (name == "toolkit_todo") result = tool_todo(arguments, ctx);
     else if (name == "toolkit_load_image") result = tool_load_image(arguments, ctx);
     else if (name == "toolkit_task") result = tool_task(arguments, ctx);
-    else if (name == "toolkit_agent_doc") result = tool_agent_doc(arguments, ctx);
     else if (name == "toolkit_search") result = tool_search(arguments, ctx);
     else if (name == "toolkit_fetch") result = tool_fetch(arguments, ctx);
     else if (name == "toolkit_fleet") result = tool_fleet(arguments, ctx);

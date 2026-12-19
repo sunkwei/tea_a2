@@ -303,7 +303,12 @@ providers:
               "STRONG-24" not in system and "STRONG-25" not in system)
         check("the medium note the conversation is about is in",
               system.count("ZXQ 导出 HTML 标题") == 2, system.count("ZXQ 导出 HTML 标题"))
-        check("an unrelated medium note is not in", "MEDIUM-OTHER" not in system)
+        # The day's block is frozen byte for byte (2026-12-19), so it cannot
+        # be picked against the question of the moment: the medium tier is
+        # chosen by weight, and the block is the same for every question of
+        # the day.
+        check("the medium tier is chosen by weight, not by the question",
+              system.count("MEDIUM-OTHER") > 0, system.count("MEDIUM-OTHER"))
         check("the weak tier contributes exactly 2 notes", system.count("WEAK-") == 2,
               system.count("WEAK-"))
         order = [system.find("MANUAL 回答"), system.find("STRONG-00"),

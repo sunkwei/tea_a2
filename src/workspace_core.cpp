@@ -31,65 +31,12 @@ const int kIndexVersion = 2;
 
 const char* const kMemoryFileName = "memory.json";
 
-/// Hard ceiling for `<run_dir>/agent.md`. The file is injected into the system
-/// prompt of every turn, so an unbounded append would silently eat the context
-/// window (and invalidate the prompt cache with every byte). 32 KB is far more
-/// experience than a single project needs; past it the tool tells the model to
-/// compact the file with op=replace.
-constexpr std::size_t kAgentDocMaxBytes = 32u * 1024u;
-
 /// Hard ceiling for `<run_dir>/system_prompt.md`. The file replaces the built-in
 /// persona in every request, so a runaway paste would inflate every turn (and
 /// swallow the context budget) instead of failing once. 64 KB is far more than
 /// a real persona needs.
 constexpr std::size_t kSystemPromptMaxBytes = 64u * 1024u;
 
-/// What a brand-new agent.md starts as. The headings are a suggestion for both
-/// the model and the human editing it; the guidance block above them explains
-/// what belongs here (and what belongs in memory.json instead).
-const char* const kAgentDocTemplate =
-    "# agent.md - workspace experience (an index)\n"
-    "\n"
-    "Maintained with `toolkit_agent_doc`; edited by hand is fine too.\n"
-    "\n"
-    "It is an INDEX, not a document: one line per topic - a short description and\n"
-    "**where the detail lives** (a file, a section, a memory note). This file is\n"
-    "injected into the system prompt of every turn, so a paragraph written here is\n"
-    "paid for on every turn - the detail belongs in the place the line points at:\n"
-    "  * project-level (code, build, release, design) -> the repo's dev notes (in git)\n"
-    "  * this machine / deployment / channel facts -> workspace memory\n"
-    "  * what happened on a given day -> journal/YYYY-MM-DD.md\n"
-    "  * reusable scripts -> .tea_agent_run/scripts/ (record the path, not the code)\n"
-    "\n"
-    "Keep it short: one line per entry, delete what is no longer true instead of piling\n"
-    "up history.\n"
-    "\n"
-    "## Overview\n"
-    "\n"
-    "## Commands & scripts worth reusing\n"
-    "\n"
-    "## Pitfalls\n"
-    "\n"
-    "## Conventions\n";
-
-/// The template as it was before 2026-12-08. A workspace opened with an
-/// older binary still carries this text; it says just as little as the new
-/// one, so it must still count as pristine (otherwise importing a workspace
-/// bundle would report a conflict over a file that holds nothing).
-const char* const kAgentDocTemplateLegacy =
-    "# agent.md - workspace experience\n"
-    "\n"
-    "Accumulated by the agent for THIS workspace. Maintained with `toolkit_agent_doc`;\n"
-    "edited by hand is fine too. Keep it short: one line per entry, delete what is no\n"
-    "longer true instead of piling up history. Reusable scripts live in `.tea_agent_run/scripts/`.\n"
-    "\n"
-    "## Overview\n"
-    "\n"
-    "## Commands & scripts worth reusing\n"
-    "\n"
-    "## Pitfalls\n"
-    "\n"
-    "## Conventions\n";
 }  // namespace
 // ---------------------------------------------------------------------------
 // WorkspaceEntry
@@ -442,13 +389,6 @@ bool Workspace::open(const WorkspaceEntry& entry, const Settings& base_settings,
     mem["notes"] = nlohmann::json::array();
     write_file_atomic(memory_file(), dump_json(mem, 2) + "\n");
   }
-  // agent.md is the workspace's experience log (see load_agent_doc). Seeded so
-  // the file is discoverable - by the model (it is injected into the prompt)
-  // and by whoever opens .tea_agent_run/ - instead of appearing only after the
-  // first append.
-  if (!path_exists(agent_doc_file())) {
-    write_file_atomic(agent_doc_file(), kAgentDocTemplate);
-  }
   // Per-workspace overrides land on top of the machine-level settings, so a
   // project can pin its own shell/timeouts/system prompt. Loaded once here and
   // kept for the process lifetime to keep the prompt prefix stable.
@@ -492,10 +432,6 @@ std::string Workspace::instructions_file() const {
 
 std::string Workspace::system_prompt_file() const {
   return path_join(run_dir_, "system_prompt.md");
-}
-
-std::string Workspace::agent_doc_file() const {
-  return path_join(run_dir_, "agent.md");
 }
 
 std::size_t Workspace::system_prompt_max_bytes() const {
@@ -812,76 +748,6 @@ bool Workspace::save_system_prompt(const std::string& content, std::string* err)
 
 std::string Workspace::scripts_dir() const {
   return path_join(run_dir_, "scripts");
-}
-
-std::string Workspace::load_agent_doc(bool* truncated) const {
-  if (truncated) *truncated = false;
-  std::string text;
-  bool cut = false;
-  if (!read_file(agent_doc_file(), &text, kAgentDocMaxBytes, &cut)) return std::string();
-  if (truncated) *truncated = cut;
-  return text;
-}
-
-bool Workspace::agent_doc_is_pristine() const {
-  std::string text;
-  if (!read_file(agent_doc_file(), &text)) return true;  // no file at all
-  const std::string body = trim(text);
-  return body == trim(kAgentDocTemplate) || body == trim(kAgentDocTemplateLegacy);
-}
-
-bool Workspace::save_agent_doc(const std::string& content, std::string* err) const {
-  StateLock lock(state_mutex());
-  if (content.size() > kAgentDocMaxBytes) {
-    if (err) {
-      *err = "agent.md would be " + std::to_string(content.size()) + " bytes; the limit is " +
-             std::to_string(kAgentDocMaxBytes) + ". Compact it (merge or drop stale entries) " +
-             "and write it again.";
-    }
-    return false;
-  }
-  // Normalise the tail: exactly one trailing newline, and a whitespace-only
-  // document becomes an empty file instead of a lone blank line.
-  std::string body = content;
-  while (!body.empty() && (body.back() == '\n' || body.back() == '\r' || body.back() == ' ' ||
-                           body.back() == '\t')) {
-    body.pop_back();
-  }
-  if (!body.empty()) body += "\n";
-  return write_file_atomic(agent_doc_file(), body, err);
-}
-
-bool Workspace::append_agent_doc(const std::string& text, std::string* err) const {
-  // Read-modify-write on a file the model appends to from several turns at once.
-  StateLock lock(state_mutex());
-  const std::string body = trim(text);
-  if (body.empty()) {
-    if (err) *err = "text is empty";
-    return false;
-  }
-  std::string current;
-  bool existing = path_exists(agent_doc_file());
-  if (existing) {
-    bool cut = false;
-    if (!read_file(agent_doc_file(), &current, 0, &cut)) {
-      if (err) *err = "cannot read " + agent_doc_file();
-      return false;
-    }
-  } else {
-    current = std::string(kAgentDocTemplate);
-  }
-  if (!current.empty() && current.back() != '\n') current += "\n";
-  // A dated bullet, not a heading: entries stay one glance apart and the file
-  // does not grow a new section for every single observation.
-  current += "- " + now_iso8601() + " " + replace_all(body, "\n", "\n  ") + "\n";
-  if (current.size() > kAgentDocMaxBytes) {
-    if (err) {
-      *err = "agent.md is at its " + std::to_string(kAgentDocMaxBytes) + " byte limit; read it, " +
-             "merge or drop stale entries, and rewrite it with toolkit_agent_doc op=replace";
-    }
-    return false;
-  }
-  return write_file_atomic(agent_doc_file(), current, err);
 }
 
 void Workspace::set_allowed_roots(const std::vector<std::string>& roots) {

@@ -190,14 +190,6 @@ def build_source(root):
                json.dumps(turn("t_three", "s_bbbb2222", "2026-01-02T00:01:00Z"),
                           ensure_ascii=False, sort_keys=True) + "\n")
 
-    write_text(os.path.join(run, "agent.md"),
-               "# agent.md - workspace experience\n\n"
-               "## Pitfalls\n\n"
-               "- 2026-01-01 源工作区的坑：合并时别把索引写坏\n"
-               "- 2026-01-01 两边都有的坑\n"
-               "\n## Commands & scripts worth reusing\n\n"
-               "- 2026-01-01 源工作区的脚本：.tea_agent_run/scripts/hello.ps1\n")
-
     write_text(os.path.join(run, "artifacts", "img_a.png"), "PNG-BYTES-FROM-SOURCE")
     write_text(os.path.join(run, "audit", "audit-20260101.jsonl"),
                json.dumps({"event": "tool/call", "tool": "toolkit_exec", "ts": "2026-01-01T00:00:00Z",
@@ -230,11 +222,6 @@ def build_target(root):
         ],
         "updated_at": "2026-02-01T01:00:00Z",
     })
-    write_text(os.path.join(run, "agent.md"),
-               "# agent.md - workspace experience\n\n"
-               "## Pitfalls\n\n"
-               "- 2026-02-01 目标工作区的坑\n"
-               "- 2026-01-01 两边都有的坑\n")
     write_text(os.path.join(run, "logs", "agent.log"), "2026-02-01 00:00:00 [INFO] 目标工作区启动\n")
     write_text(os.path.join(run, "meta.json"), json.dumps(
         {"schema": 1, "id": "ws_target", "name": "target", "path": "target",
@@ -308,15 +295,6 @@ def check_merge(root):
     check("the trajectory points at the target's workspace",
           record.get("workspace_id") == "ws_target", record.get("workspace_id"))
 
-    # -- agent.md ---------------------------------------------------------
-    doc = read_text(os.path.join(dst, "agent.md"))
-    check("the experience of both sides is in agent.md",
-          "源工作区的坑" in doc and "目标工作区的坑" in doc, doc)
-    check("a line that is already there is not duplicated",
-          doc.count("两边都有的坑") == 1, doc)
-    check("the sections of the source are kept",
-          "## Commands & scripts worth reusing" in doc, doc)
-
     # -- artifacts --------------------------------------------------------
     check("the image of the merged conversation is copied",
           os.path.isfile(os.path.join(dst, "artifacts", "img_a.png")))
@@ -359,9 +337,6 @@ def check_idempotent(src, dst):
     log = read_text(os.path.join(dst, "logs", "agent.log"))
     check("the second run appends no log line",
           log.count("源工作区跑了一轮") == 1, log)
-    doc = read_text(os.path.join(dst, "agent.md"))
-    check("the second run adds no line to agent.md",
-          doc.count("源工作区的坑") == 1, doc)
     report = {}
     try:
         report = json.loads(out)

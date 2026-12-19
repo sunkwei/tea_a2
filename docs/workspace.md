@@ -14,7 +14,6 @@
 ├── memory/memory.json        # 长期记忆（结构化条目）
 ├── journal/YYYY-MM-DD.md      # 日记层：一天一页（见 [memory-design.md](memory-design.md)）
 ├── knowledge/<slug>.md        # 主题层：一主题一页；knowledge/index.md 是它们的目录
-├── agent.md                  # 本工作区的经验（注入 prompt，见下）
 ├── system_prompt.md          # 工作区级 system prompt 覆盖（空 = 用默认，见下）
 ├── roles/<id>.yaml           # 角色（阶段档案）：人设 + 规矩 + 边界，见下
 ├── scripts/                  # 可复用脚本，跨会话保留
@@ -38,7 +37,7 @@ std::recursive_mutex& state_mutex();      // 进程级；recursive 是因为入�
 using StateLock = std::lock_guard<std::recursive_mutex>;
 ```
 
-`memory.json`、`sessions/index.json`、`settings.yaml`、`agent.md`、会话文件、workspaces.json
+`memory.json`、`sessions/index.json`、`settings.yaml`、会话文件、workspaces.json
 的写入点全部进这把锁。为什么是一把全局锁而不是每个 `Workspace` 一把：`Workspace` 对象很便宜、
 每个请求都会新建，而且两个对象完全可能指向同一个目录——per-object 锁等于没锁。临界区只碰几 KB
 JSON，相对一次模型请求可以忽略。
@@ -101,37 +100,11 @@ bool write_file_atomic(const std::string& path, const std::string& data, std::st
   不改写磁盘；下一次写入才把这些字段固化下来。
 - 回归：`python tests/smoke_memory_weights.py`（见文件头的清单）。
 
-### agent.md：工作区的「经验」，而不只是「事实」
-
-`memory.json` 记的是**事实与偏好**（「这个项目用 yarn，不用 npm」）；`agent.md` 记的是
-**怎么在这个工作区干活**，由 agent 自己维护：
-
-- 踩过的坑：`- 2026-… cargo test 需要先导出 TEA_ARCH，否则链接失败`
-- 可复用的命令/脚本：临时写的一次性验证脚本放进 `.tea_agent_run/scripts/`，把路径记在这里
-- 项目约定：生成代码的位置、测试怎么跑、哪些目录别碰
-
-它和 `instructions.md` 的区别是**谁写**：instructions 是人写给 agent 的硬规则，进程生命周期内
-只读一次（保证 prompt 前缀稳定）；agent.md 是 agent 写给下一个会话的，每轮读取，所以同一轮里
-`toolkit_agent_doc op=append` 之后，后续那次模型请求就已经能看到新条目。
-
-默认模板给出四个小节（Overview / Commands & scripts worth reusing / Pitfalls / Conventions）。
-两条硬约束：
-
-- **有上限**：文件 32 KB，注入 prompt 的那部分再截到 6 KB。超过上限时 `op=append` 直接报错并
-  要求用 `op=replace` 合并/删除过期条目，绝不静默把 prompt 撑大。
-- **截断留头也留尾**：注入副本超预算时，头部（索引）与尾部（最新的条目）都保留，中段省略——
-  `op=append` 写在文件末尾，只留头的话新写的条目反而第一条就消失。
-- **它是索引，不是文档**：一行一条，写清「是什么」+「细节在哪」（文件、小节、记忆条目）。
-  细节写在被指向的地方；写在这里的段落每轮都要付钱。
-- **可人工维护**：内置 UI 的「记忆」页上方就是它的编辑框（带未保存提示与还原），
-  `GET/PUT /api/workspaces/{id}/agent-doc` 也能直接读写；文件本身就是纯 Markdown，
-  用编辑器改也行。
-
 ### system prompt：工作区可编辑的人设
 
 `<workspace>/.tea_agent_run/system_prompt.md` 是该工作区的 system prompt 覆盖，和
 `instructions.md` 分开：instructions 是**追加**的硬规则，这个文件则**整体替换**默认人设
-（「You are tea_agent…」那一段）。环境探测、工作区指令、agent.md、记忆等小节仍然自动追加在
+（「You are tea_agent…」那一段）。环境探测、工作区指令、记忆等小节仍然自动追加在
 后面，所以它只决定「你是谁、按什么风格工作」。
 
 优先级从具体到通用：
@@ -225,9 +198,6 @@ reasoning_effort: low          # 这一阶段钉死思考档位（省略 = 用�
 3. **角色只收紧，不放宽**。工具是「角色允许的」∩「调用方允许的」，命令要同时过了角色
    的围栏和这一轮自己的围栏，预算取更小的那个，模型是调用方没点名时才用角色指定的。
    工作区的设置永远压得住角色。
-4. **agent.md 不按角色拆**。经验（构建命令、目录约定、路径陷阱）大部分与阶段无关，
-   拆开就变成几份互相看不见的碎片。经验的**归属**记在角色上（谁在哪个阶段踩的坑），
-   但文件只有一份。
 
 一层角色块的顺序（拼在 persona 之后）：
 
@@ -275,7 +245,7 @@ agent 自带六个角色，**它们是程序里的模板，不是工作区里的
 每个角色的「工具/能力」清单是按 a2 **真实存在**的工具写的
 （`toolkit_exec` / `toolkit_file` / `toolkit_workspace_search` /
 `toolkit_history_search` / `toolkit_memory` / `toolkit_todo` / `toolkit_task` /
-`toolkit_agent_doc` / `toolkit_load_image` / `toolkit_search` / `toolkit_fetch` /
+`toolkit_load_image` / `toolkit_search` / `toolkit_fetch` /
 `toolkit_exec` / `toolkit_fleet`），写一个 a2 没有的工具，模型是没法照做的。
 
 > 围栏是**前缀匹配**：模式 `"git push *"` 匹配 `git push origin main`，但**不**匹配
@@ -336,7 +306,7 @@ warning: the tea home is not writable: C:\Users\Hetin\.tea_agent
 ### 写不进去的项目，照样能当工作区用
 
 项目目录写不进去（沙箱、只读挂载、ACL 拒绝项）时，**运行数据不必跟着项目走**：
-会话、日志、记忆、`agent.md` 会搬到 tea home 里的 `<tea_home>/workspaces/<工作区 id>/`，
+会话、日志、记忆会搬到 tea home 里的 `<tea_home>/workspaces/<工作区 id>/`，
 这个工作区照常能开对话、能搜索、能记笔记。列表里那一行的悬停提示会写明运行数据在哪儿，
 `GET /api/workspaces` 的 `run_dir` 字段也指向它（索引里记着，重启后不变）。
 
@@ -388,7 +358,6 @@ python tools/merge_work_area.py /old/project/.tea_agent_run ./.tea_agent_run
 | `sessions/` | 会话文件拷过去，`index.json` 用两边的会话重建；**目标里已有的会话 id 会改名**（`--conflict skip` / `overwrite` 可换策略），分叉会话的 `forked_from` 跟着改成新 id，它的轨迹文件也一起改名 |
 | `memory/memory.json` | 记忆条目追加；**同 id 或同文本的条目不重复**。同文本的两条取更强的 `weight_base`，但**不续期**（拷贝一份存档不等于用户又确认了一次）；合并后超过 20/100 条只报告、不删除 |
 | `trajectories/<sid>.jsonl` | 轨迹按轮合并（同一个 `turn_id` 取新的一条），记录里的 `session_id` / `workspace_id` 改成目标工作区的 |
-| `agent.md` | 按小节合并，**已有的行不重复**；超过 32 KB 上限时保持目标原样并报错 |
 | `artifacts/` | 把合并进来的对话引用的图片拷过去（`--copy-all-artifacts` 拷整个目录） |
 | `audit/` | 哈希链文件**换个名字整份拷过去**——每份文件是一条独立的链，拼链会断 |
 | `logs/agent.log` | 追加到目标日志后面（带一行标记，重复跑不会追加两次） |
@@ -450,7 +419,7 @@ curl -X POST http://127.0.0.1:8383/api/workspaces \
 - 该工作区从索引（tea home 里的 `workspaces.json`）里删掉，下拉列表和侧栏同步刷新；
 - 删的是当前工作区时，页面自动落到剩下的第一个工作区；一个都不剩就回到「还没有工作区」
   的空态；
-- **项目目录和其中的 `.tea_agent_run` 一个字节都不动**：会话、记忆、`agent.md` 都还在，
+- **项目目录和其中的 `.tea_agent_run` 一个字节都不动**：会话、记忆都还在，
   以后重新添加同一个路径就能接着用。
 
 真要把文件也删干净，用设置页的「危险操作 → 销毁…」（见下）。
@@ -467,7 +436,7 @@ curl -X DELETE http://127.0.0.1:8383/api/workspaces/<id>
 
 - tea home（`$HOME/.tea_agent` 或 `--tea-home`）：`provider.yaml`、`tea_agent.yaml`、
   `workspaces.json`、全局日志；
-- 索引里每个工作区的 `.tea_agent_run`：会话、轨迹、记忆、`agent.md`、`system_prompt.md`、
+- 索引里每个工作区的 `.tea_agent_run`：会话、轨迹、记忆、`system_prompt.md`、
   `scripts/`、该工作区日志。
 
 **项目目录本身不会被删**，只删其中的 `.tea_agent_run`。删除后进程回到「没有 provider.yaml」

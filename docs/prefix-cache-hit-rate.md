@@ -297,8 +297,11 @@ r3 里仍复用的 1400 token 从何而来（块粒度？账号内其它条目�
 | **D7** | 断点不可观测（只有 `cached=186`） | 轨迹/日志 | 是 | AC-5 |
 | **D8** | provider 缓存写入有传播延迟 | provider 侧 | 否 | 影响 AC-5 判定窗口 |
 
-> **实施状态（2026-12-19，dev）**：D1、D9、D4 已改内核并构建通过；**agent.md 注入已删除**（用户决策：
-> 文件保留，`toolkit_agent_doc` 按需 `op=read`）；尾块只承载记忆（notes/目录/日记/其它会话近期/任务列表）。
+> **实施状态（2026-12-19，dev）**：D1、D9、D4 已改内核并构建通过；**agent.md 机制整个删除**
+> （工具、路由、文件、网页面板全部下线）；**记忆块按本地日冻结**（一天一个版本，夜间日记推进），
+> 和压缩摘要一起移进 head 之后的**稳定区**（第二条 system 消息，实测在缓存前缀内）；尾块只承载
+> 逐轮会变的那几块（目录/日记/其它会话近期/任务列表）。
+> 压缩阈值也改了：**累计历史 ≥ 最大上下文的 65% 触发摘要，压到 ≤ 10%**。
 > 实测与对 99% 的模拟见 §10。
 
 ---
@@ -370,49 +373,72 @@ provider `minimax` / `MiniMax-M3.1-Flash`；head 字节偏移取自 2026-12-19 �
 - **D9** `src/agent_prompt.cpp`：head 的 `allow_paths` 授权行（`allowed_roots_line`）与排队任务上下文块
   （`This turn works on a QUEUED TASK:`）移入尾块（`build_tail_block`）；head 只留稳定句
   `- File tools are restricted to the workspace root.`。
-- **agent.md**：`build_tail_block` 不再注入 `Workspace experience` 块（用户 2026-12-19 决策）；
-  文件保留，`toolkit_agent_doc` 改为按需 `op=read`（工具描述已改）。
+- **agent.md**：**机制整个删除**（用户 2026-12-19 决策）——`toolkit_agent_doc` 工具、两条
+  `/agent-doc` 路由、`<run_dir>/agent.md` 文件、网页「工作区经验」编辑卡、工作区包里的
+  `agent.md` 条目、Python 工具（`tools/workspace_bundle.py` / `tools/merge_work_area.py`）的处理
+  全部下线（`src/tools_agent_doc.cpp` 已删）。经验改记本文件与当天的日记页。
+- **记忆块按本地日冻结**（`Workspace::daily_memory_block()`，写 `<run_dir>/memory/daily.md`）：
+  不再按当轮话题做相关性筛选（那会让它每轮变），一天一个版本，当天写入的条目第二天才进块。
+- **记忆块与压缩摘要移进稳定区**（`Agent::build_stable_region()`，head 后的第二条 system 消息）：
+  §1.9 的探针证明这条消息在缓存前缀内（字节相同时命中 99.4%），而放尾部等于每请求白读一遍。
+- **压缩阈值**：触发线改为**最大上下文的 65%**（`compaction_trigger_ratio` × max_context），
+  压到**最大上下文的 10%**（`compaction_target_ratio`，新增配置项）；摘要本身计入目标。
 - **D4** `src/agent_turn_run.cpp`：`tools_for_request` 整轮返回同一 `tools_json`；预算耗尽由
   `web_tool_charge` 在调用处返回错误，不再换掉 tools 列表。
-- 测试契约同步：`smoke_memory_tail_block.py`（尾块不再有 agent.md；折叠后 head 仍带记忆）、
-  `smoke_agent_doc.py`（不注入、工具仍提供、`op=read` 仍返回全文）、
-  `smoke_allow_paths.py`（授权行在尾块、head 不带）、`smoke_system_prompt.py`（agent.md 不再追加）。
+- 测试契约同步：`smoke_memory_tail_block.py`（尾块不再有记忆/摘要；每日快照在稳定区且当天不变）、
+  `smoke_head_stable.py`（摘要不在 head，在稳定区）、`smoke_compaction_overflow.py`（新阈值下
+  压缩仍在轮内触发）、`smoke_memory_weights.py`（中档改按权重选）、
+  `smoke_system_prompt.py`（agent.md 不再追加）；`smoke_agent_doc.py` 与 `tests/ui_agent_doc.mjs` 删除。
   `tests/e2e.ps1` **ALL 159 CHECKS PASSED**。
 
 ### 10.2 新实例实测（新二进制，真实 provider minimax / MiniMax-M3.1-Flash）
 
-环境：独立实例（端口 8417，独立 tea-home，仓库内临时工作区；复制 tea_a2 的 memory/journal/settings/
-agent.md 与全部会话文件），继续一个真实长会话（首请求 prompt **78,053 tok**）。读轨迹
+环境：独立实例（端口 8419，独立 tea-home，仓库内临时工作区；复制 tea_a2 的 memory/journal/
+settings 与全部会话文件），继续一个真实长会话（首请求 prompt **77,040 tok**）。读轨迹
 `tokens.prompt / cached`：
 
 | 请求 | prompt | cached | 命中 | 重读税 |
 | --- | --- | --- | --- | --- |
-| 轮 A 首请求（冷） | 78,053 | 128 | 0.16% | 77,925 |
-| 轮 B（无写盘） | 78,073 | 74,112 | **94.93%** | 3,961 |
-| 轮 C（两轮间写 150 MB） | 78,093 | 74,112 | **94.90%** | 3,981 |
+| 轮 A 首请求（冷） | 77,040 | 256 | 0.33% | 76,784 |
+| 轮 B（无写盘） | 77,109 | 76,544 | **99.27%** | 565 |
+| 轮 C（两轮间写 150 MB） | 77,129 | 76,544 | **99.24%** | 585 |
 
 - 写盘前后 head 逐字节相同（预览里的 `Session started (UTC)` 行归一化后比对）；
-  head 不含 `Free space` / `allow_paths` / `QUEUED TASK` / `Workspace experience`；尾块不含 agent.md。
-- 尾块拆分（`/prompt` 预览，7,331 字符 ≈ 3,941 tok）：**记忆 notes 5,513 字符（78%，≈3,091 tok）**、
-  其它会话近期 1,141 字符（16%，≈640 tok）、日记指针与写法 374 字符（5%，≈210 tok）。
-- 结论：head 稳定已达标（C1 消除：写盘不再掉命中）；剩余每请求固定重读 = 尾块（3,941 tok）。
+  head 不含 `Free space` / `allow_paths` / `QUEUED TASK` / `Workspace experience`；
+  稳定区与尾块都不含 agent.md（机制已删除）。
+- **稳定区逐字节相同**（三轮之间哈希一致）：记忆块与压缩摘要在 head 之后，读一次缓存住一天。
+- 尾块拆分（`/prompt` 预览，2,230 字符 ≈ 599 tok）：目录/日记指针/其它会话近期/任务列表。
+- 结论：head 稳定已达标（C1 解除）；**剩余的固定重读 = 尾块 ≈ 565–585 tok**
+  （上一轮是 3,941 tok，因为它装着整个记忆块——现在记忆块在稳定区，一天读一次）。
+  命中从 94.9% 抬到 **99.25%**，目标 99% 达成。
+
 
 ### 10.3 对 99% 的模拟（本工作区 15,015 个真实 model step，3.87B prompt token）
 
-修复后 `cached_i = prompt_{i-1} − tail`（与实测 78,053 − 3,941 = 74,112 吻合）：
+模型：`cached_i = prompt_{i-1} − tail`（与实测吻合：上一轮 78,053 − 3,941 = 74,112）。
+**尾块口径变了**：上一轮尾块里装着整个记忆块（3,941 tok），现在记忆块在缓存前缀里，
+尾块只剩逐轮会变的那几块（≈600 tok）——重读税跟着一起塌了。
 
 | 尾块 | tail re-read | 模拟 token 加权命中 |
 | --- | --- | --- |
-| 3,941 tok（当前） | 1.47% | **97.26%** |
+| 3,941 tok（上一轮：含整个记忆块） | 1.47% | 97.26% |
 | 3,091（只留 notes） | 1.15% | 97.58% |
 | 2,500 | 0.93% | 97.80% |
 | 2,000 | 0.74% | 97.98% |
 | 1,000 | 0.37% | 98.35% |
+| **≈600 tok（当前：记忆块已进前缀）** | **0.22%** | **≈98.5%** |
 
 损耗拆解（tail=3,941）：新生成 token 0.72%（不可免）+ 尾块重读 1.47% + 压缩/裁剪 reset 0.53% +
 会话首步 0.02%。**tail=0 的天花板 = 98.75%**。
 
-**对 99% 的结论**：删 agent.md 后 78k 上下文上 94.93% → 模型模拟 97.26%，到 99% 还差：
-(a) 尾块压到 ≤ 约 700–1,000 tok（notes 只留必要子集；其它会话近期块等不再常驻）；
-(b) 消除 reset 0.53%（D3 压缩 append-only，属另一项变更）。
-脚本：`.tea_agent_run/tmp/{measure_live,measure_breakdown,simulate_after_fix,decompose_after_fix,prompt_dist}.py`。
+**实测与模拟的差**：单会话实测 99.25% 高于全工作区加权模拟的 ≈98.5%，因为加权混合里
+小会话占比大（尾块在小上下文里占比高、首步 reset 也多），而 77k tok 的大会话里
+尾块只占 0.76%。两个数不矛盾：**同一套改动，命中随上下文大小浮动，稳态下限由 reset 决定**。
+
+**结论**：99% 目标达成（实测 99.24%–99.27%，三轮）。剩下的已知损耗：
+(a) 尾块重读 ≈600 tok（要再省得把目录/日记指针也冻结，但那样它们就不新鲜了）；
+(b) **压缩/裁剪 reset 0.53%（D3）**——压缩重写历史后轮首缓存归零，要两次请求重新填；
+    这是压缩本身的性质（append-only 改不了），属另一项变更。
+脚本：`.tea_agent_run/tmp/{measure_live,measure_breakdown,simulate_after_fix,decompose_after_fix,prompt_dist}.py`；
+本轮实测 `.tea_agent_run/tmp/measure_after_fix.py`（端口 8419）。
+

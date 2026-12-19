@@ -91,7 +91,6 @@ ToolResult tool_memory_read(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_memory_image(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_knowledge_open(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_memory(const nlohmann::json& args, const ToolContext& ctx);
-ToolResult tool_agent_doc(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_todo(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_task(const nlohmann::json& args, const ToolContext& ctx);
 ToolResult tool_load_image(const nlohmann::json& args, const ToolContext& ctx);
@@ -111,7 +110,6 @@ std::vector<ToolDef> memory_tool_defs();
 std::vector<ToolDef> todo_tool_defs();
 std::vector<ToolDef> task_tool_defs();
 std::vector<ToolDef> image_tool_defs();
-std::vector<ToolDef> agent_doc_tool_defs();
 std::vector<ToolDef> web_tool_defs();
 std::vector<ToolDef> remote_tool_defs();
 

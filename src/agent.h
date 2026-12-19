@@ -46,7 +46,7 @@ struct TurnOptions {
   /// question.
   std::string task_context;
   /// Replaces the persona (the system prompt's first block). The device facts,
-  /// the workspace instructions and agent.md stay: they are what makes the agent
+  /// the workspace instructions stay: they are what makes the agent
   /// work *here* rather than in a vacuum.
   std::string system_prompt;
   /// Extra directories the file tools may touch in this turn, on top of the
@@ -113,10 +113,17 @@ struct ContextStats {
   std::size_t total = 0;
   long long budget = 0;
   long long used = 0;
-  /// Tokens of the whole unsummarised history (what pressure is measured on).
+  /// Tokens of the whole unsummarised history.
   long long live_used = 0;
-  /// Compact once live_used reaches this (budget * compaction_trigger_ratio).
+  /// Tokens of the compaction summary: what the older turns cost now. It is
+  /// part of the accumulated history, so the pressure counts it.
+  long long summary_tokens = 0;
+  /// Compact once the accumulated history reaches this many tokens: a
+  /// fraction of the model's max context window, not of the message budget.
   long long trigger = 0;
+  /// What the history must fit into after the compaction: a fraction of the
+  /// model's max context window (summary included).
+  long long target = 0;
   bool trimmed = false;
 };
 
@@ -197,11 +204,24 @@ class Agent {
                                const std::string& task_context = std::string(),
                                const Role* role = nullptr) const;
 
-  /// The blocks that change while the conversation goes on: the experience
-  /// log, the memory notes, the catalog of the knowledge pages and the task
-  /// list. They are **not** part of the system prompt: they are sent as one
-  /// message at the end of the context, so a change to any of them costs the
-  /// tail of the prompt cache and not the whole conversation.
+  /// The stable region: the memory of the day and the summary of the
+  /// compacted history.
+  ///
+  /// It is a **second system message**, right behind the head - the probe
+  /// against the live provider showed that such a message sits inside the
+  /// cache prefix (byte-identical -> 99.4% hit, changing only that message ->
+  /// 19.6%). So the two blocks that used to sit in the tail (and were
+  /// therefore re-read on every single request) are read once a day and once
+  /// per compaction instead.
+  std::string build_stable_region(const Workspace& workspace,
+                                  const Session& session) const;
+
+  /// The blocks that change while the conversation goes on: the catalog of
+  /// the knowledge pages, the journal pointer, the turns of the other
+  /// sessions and the task list. They are **not** part of the system prompt:
+  /// they are sent as one message at the end of the context, so a change to
+  /// any of them costs the tail of the prompt cache and not the whole
+  /// conversation.
   /// `repeat_notice` is the agent's own nudge to the model: it repeated the
   /// same call with the same result. The harness cannot tell waiting from
   /// going in circles, the model can - so it is told, in the one place it
@@ -222,7 +242,8 @@ class Agent {
                      const std::string& repeat_notice = std::string()) const;
   bool compact_history(Workspace& workspace, Session* session, const std::string& provider,
                        const std::string& model, const ModelInfo* model_info,
-                       std::atomic<bool>* cancel, long long retain_tokens);
+                       std::atomic<bool>* cancel, long long retain_tokens,
+                       long long summary_budget);
   /// The index of the first message that stays verbatim: everything before it
   /// is folded into the summary. The kept window starts at a user message, so
   /// whole turns stay together. 0 => there is nothing to fold.

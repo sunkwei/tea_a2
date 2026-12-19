@@ -226,29 +226,47 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
   return out.str();
 }
 
-std::string Agent::build_tail_block(const Workspace& workspace, const Session& session,
-                                     const std::string& task_context,
-                                     const std::string& repeat_notice) const {
+std::string Agent::build_stable_region(const Workspace& workspace,
+                                      const Session& session) const {
   std::ostringstream out;
 
-  // The compact history travels with the other blocks that change while the
-  // conversation goes on - NOT in the head.  The head has to stay
-  // byte-identical, or the provider throws the whole prefix cache away: one
-  // changed character in the head system message drops the hit rate from
-  // 98.9% to 3.5% (measured against api.minimax.cn, 2026-12-05).  The tail
-  // block is the LAST message of the request, so a summary that changes on
-  // every compaction costs the tail of the cache and not the conversation.
+  // The compact history: what the older turns were folded into. It changes
+  // only when a compaction runs - and a compaction rewrites the history
+  // anyway, so nothing is lost by keeping it in the prefix.
   if (!session.summary.empty()) {
     out << "\nCompact history (older turns were summarised to save context; treat "
            "these as established facts)\n";
     out << session.summary << "\n";
   }
 
-  // agent.md (the workspace experience log) is deliberately NOT injected: it
-  // is the most volatile block of the tail and was measured at 1133 tokens
-  // (39% of the tail block, rewritten in 34% of turns) on the 2026-12-19
-  // production sample. The durable memory notes below are the only memory
-  // that rides in the tail (user decision, docs/prefix-cache-hit-rate.md).
+  // The memory of the day: one frozen version per local day, chosen without
+  // a focus (the tiers are ranked by weight alone) and written to
+  // <run_dir>/memory/daily.md. A note written today shows up in tomorrow's
+  // block; the nightly journal is what moves the day forward. It used to sit
+  // in the tail, where it was re-read on every request.
+  const std::string daily = workspace.daily_memory_block();
+  if (!daily.empty()) {
+    out << daily;
+  }
+  return out.str();
+}
+
+std::string Agent::build_tail_block(const Workspace& workspace, const Session& session,
+                                     const std::string& task_context,
+                                     const std::string& repeat_notice) const {
+  std::ostringstream out;
+
+  // Everything below changes while the conversation goes on, so it belongs in
+  // the tail: the head has to stay byte-identical, or the provider throws the
+  // whole prefix cache away (one changed character in the head system
+  // message dropped the hit rate from 98.9% to 3.5%, measured against
+  // api.minimax.cn, 2026-12-05). The tail block is the LAST message of the
+  // request, so a change to it costs the tail of the cache and not the
+  // conversation.
+  //
+  // The head has to stay byte-identical, and everything that is stable for
+  // longer than a turn (the memory of the day, the compaction summary) rides
+  // in the stable region behind it - see build_stable_region.
 
   // The focus of this turn: the question that was asked. It decides which
   // notes are relevant and which pages come first in the catalog.
@@ -265,22 +283,6 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
     focus += task_context;
   }
   if (focus.size() > 8192) focus = truncate_utf8(focus, 8192);
-
-  // The memory block. What a person wrote down comes first (always in force),
-  // then what the agent has reason to trust, then what looks relevant to this
-  // conversation, then a deterministic sample of the fading notes. The order is
-  // fixed by the workspace (see select_memory_for_prompt) so the block stays
-  // cacheable; the tier of a note, not its position in the file, decides where
-  // it goes.
-  const MemoryPrompt memory = workspace.select_memory_for_prompt(
-      focus, workspace.id() + "|" + now_iso8601().substr(0, 10));
-  out << memory.text;
-  if (memory.truncated_strong > 0) {
-    workspace.log("warn", "memory: " + std::to_string(memory.strong_total) +
-                              " strong notes, " + std::to_string(memory.strong) +
-                              " fit the prompt budget (truncated " +
-                              std::to_string(memory.truncated_strong) + ")");
-  }
 
   // Per-turn facts that used to ride in the head: a granted extra directory
   // (allow_paths) and the queued-task context. Both change from turn to turn,

@@ -708,7 +708,8 @@ settings:
   command_timeout_ms: 600000
   keep_turns: 6
   enable_compaction: true
-  compaction_trigger_ratio: 0.65   # 历史到预算的 65% 就开始做摘要
+  compaction_trigger_ratio: 0.65   # 历史到模型最大上下文的 65% 就开始做摘要
+  compaction_target_ratio: 0.10    # 摘要之后历史压到最大上下文的 10%
   compaction_keep_recent: 4
   compaction_summary_max_tokens: 4096   # 摘要请求的预算：思考模型先花 reasoning 的钱
   tool_output_max_lines: 400

@@ -13,7 +13,7 @@ src/
   provider_yaml.{h,cpp}     原地改写 provider.yaml 里某个 provider 的 models: 块
   agent.{h,cpp}             多轮工具调用主循环、预算与滚动摘要、system prompt
   prompt_queue.h            轮次进行中的排队消息（线程安全 FIFO，每轮采纳一条）
-  tools.{h,cpp}             工具注册表与内置工具（exec/file/memory/agent_doc/load_image/todo/task/
+  tools.{h,cpp}             工具注册表与内置工具（exec/file/memory/load_image/todo/task/
                             search/fetch/fleet/peer——peer 是级联：问另一台 tea_a2 自己的 agent）
   mcp.{h,cpp}               MCP 客户端：起一个 MCP 服务器进程、stdio 上的 JSON-RPC
                             （initialize / tools/list / tools/call）、把它的工具并进工具表
@@ -24,7 +24,7 @@ src/
                             历史搜索见 [api.md](api.md#历史搜索get-ap-workspacesidsessionssearch)；
                             并发写用进程级锁 + 原子替换（见 [并发](workspace.md#并发同一个工作区可以同时跑好几轮)）
   workspace_bundle.{h,cpp}   工作区包：把一个工作区导成一个 zip（主题 + 轨迹 + 图片 + 记忆 +
-                             agent.md），导入时本地优先（冲突保留本地），
+                             ），导入时本地优先（冲突保留本地），
                              见 [api.md](api.md#工作区包把一个工作区搬到另一台设备)
   html_export.{h,cpp}       会话 → 自包含 HTML（内联 CSS/图片、可导入的 JSON 区块）
   server.{h,cpp}            HTTP 路由、SSE 泵、内置资源；pre_route() 管请求 id、

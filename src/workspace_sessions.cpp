@@ -621,7 +621,7 @@ bool Workspace::gc_history(const HistoryGcLimits& limits, HistoryGcReport* repor
   // ---- 3. over budget: the oldest sessions go --------------------------
   if (limits.max_bytes > 0) {
     // The budget is about the *history*: the roles are the user's own files
-    // (like agent.md and settings.yaml), the cleaner never removes them, so
+    // (like settings.yaml), the cleaner never removes them, so
     // counting them here would only make it delete sessions it cannot make
     // room for.
     int64_t size = tree_size(run_dir_);

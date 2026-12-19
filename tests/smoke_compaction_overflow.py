@@ -60,9 +60,10 @@ except ImportError:  # Python 3.6
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The mock's own limit, in characters of conversation. The agent's window is
-# 20000 tokens, so its budget is ~39k characters and its pressure trigger
-# ~31k: a limit of 30k is "the provider is stricter than we think", which is
-# exactly the situation the recovery path exists for.
+# 20000 tokens (~60k characters at three characters per token) and its
+# pressure trigger is 65% of that (~39k characters): a limit of 30k is "the
+# provider is stricter than we think", which is exactly the situation the
+# recovery path exists for.
 OVERFLOW_LIMIT = 30000
 # The limit of the "grow" provider: above the agent's trigger, so a long turn
 # has to compact *before* the request goes out.
@@ -382,7 +383,7 @@ providers:
         session2 = call(port, "POST", "/api/workspaces/%s/sessions" % wid,
                         {"title": "grow"})[1]["id"]
         for i in range(3):
-            turn(port, wid, session2, "grow", "history %d %s" % (i, "h" * 6000))
+            turn(port, wid, session2, "grow", "history %d %s" % (i, "h" * 8000))
         types2 = turn(port, wid, session2, "grow", "WORK now do some work")
         check("the long turn finished", "done" in types2 and "error" not in types2, types2)
         check("the compaction happened during the turn, not only before it",

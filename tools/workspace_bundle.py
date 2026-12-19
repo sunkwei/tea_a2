@@ -11,7 +11,6 @@
     trajectories/<id>.jsonl    每轮的轨迹（工具名、原始参数、输出）
     images/<topic>/<name>      贴进对话里的图片（消息里只存路径，字节在这里）
     memory.json                记忆条目
-    agent.md                   这个工作区的经验
 
 **这个包与服务端那份是同一个格式**：`GET /api/workspaces/{id}/bundle` 导出的包，
 本工具能导入；本工具导出的包，`POST /api/workspaces/{id}/bundle/import` 也能导入。
@@ -49,9 +48,6 @@ RUN_DIR_NAME = ".tea_agent_run"
 BUNDLE_KIND = "tea_a2.workspace.bundle"
 BUNDLE_SCHEMA = 1
 
-# The agent's cap for agent.md (it is injected into the prompt of every turn).
-AGENT_DOC_MAX_BYTES = 32 * 1024
-
 # The memory caps, the same ones the agent enforces (see src/workspace.cpp:
 # kMemoryManualCap / kMemoryAgentCap). The note that is confirmed longest ago
 # goes first; among the agent's notes the weakest goes first.
@@ -63,26 +59,6 @@ MEMORY_EVICTED_KEEP = 200
 # The id of a session may only hold these characters (the C++ side enforces the
 # same, see trajectory_id_is_safe()).
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-
-# What a brand-new agent.md starts as. Keep in sync with kAgentDocTemplate in
-# src/workspace.cpp: a file that is still this template says nothing, so a
-# restore may replace it without losing anything.
-AGENT_DOC_TEMPLATE = (
-    "# agent.md - workspace experience\n"
-    "\n"
-    "Accumulated by the agent for THIS workspace. Maintained with `toolkit_agent_doc`;\n"
-    "edited by hand is fine too. Keep it short: one line per entry, delete what is no\n"
-    "longer true instead of piling up history. Reusable scripts live in `.tea_agent_run/scripts/`.\n"
-    "\n"
-    "## Overview\n"
-    "\n"
-    "## Commands & scripts worth reusing\n"
-    "\n"
-    "## Pitfalls\n"
-    "\n"
-    "## Conventions\n"
-)
-
 
 # ---------------------------------------------------------------------------
 # small helpers
@@ -402,7 +378,7 @@ def export_workspace(workspace_path, out_path):
     run_dir = resolve_run_dir(workspace_path)
     workspace_root = workspace_root_of(run_dir)
     report = {"sessions": 0, "trajectories": 0, "images": 0, "notes": 0,
-              "agent_doc": False, "skipped": []}
+              "skipped": []}
     topics = []
 
     if not os.path.isdir(run_dir):
@@ -463,15 +439,6 @@ def export_workspace(workspace_path, out_path):
                             dump_json({"notes": notes, "updated_at": now_iso8601()}))
             report["notes"] = len(notes)
 
-        # The workspace's own experience.
-        agent_doc = os.path.join(run_dir, "agent.md")
-        if os.path.isfile(agent_doc):
-            with io.open(agent_doc, "r", encoding="utf-8", newline="") as handle:
-                text = handle.read()
-            if text.strip():
-                bundle.writestr("agent.md", text)
-                report["agent_doc"] = True
-
         manifest = {
             "schema": BUNDLE_SCHEMA,
             "kind": BUNDLE_KIND,
@@ -490,7 +457,6 @@ def export_workspace(workspace_path, out_path):
             },
             "sessions": topics,
             "notes": report["notes"],
-            "agent_doc": report["agent_doc"],
         }
         bundle.writestr("manifest.json", dump_json(manifest))
     return report
@@ -506,9 +472,8 @@ class Importer(object):
         self.run_dir = resolve_run_dir(workspace_path)
         self.workspace_root = workspace_root_of(self.run_dir)
         self.dry_run = dry_run
-        self.restored = {"sessions": 0, "trajectories": 0, "images": 0, "notes": 0,
-                         "agent_doc": False}
-        self.conflicts = {"sessions": 0, "trajectories": 0, "notes": 0, "agent_doc": False}
+        self.restored = {"sessions": 0, "trajectories": 0, "images": 0, "notes": 0}
+        self.conflicts = {"sessions": 0, "trajectories": 0, "notes": 0}
         self.notes = []
         self.warnings = []
 
@@ -735,31 +700,6 @@ class Importer(object):
         write_text_atomic(memory_path, dump_json({"notes": kept, "updated_at": now_iso8601()}))
         append_eviction_audit(self.run_dir, evicted)
 
-    # -- agent.md -----------------------------------------------------------
-    def restore_agent_doc(self, bundle):
-        if "agent.md" not in bundle.namelist():
-            return
-        try:
-            with io.open(os.path.join(self.run_dir, "agent.md"), "r", encoding="utf-8",
-                         newline="") as handle:
-                local = handle.read()
-        except (IOError, OSError):
-            local = ""
-        pristine = local.strip() == AGENT_DOC_TEMPLATE.strip() or not local.strip()
-        if local.strip() and not pristine:
-            # A file with content of its own is a real conflict - the local one
-            # wins.
-            self.conflicts["agent_doc"] = True
-            self.notes.append("agent.md is already here; the local one was kept")
-            return
-        text = bundle.read("agent.md").decode("utf-8", "replace")
-        if len(text.encode("utf-8")) > AGENT_DOC_MAX_BYTES:
-            self.warnings.append("agent.md is bigger than %d bytes; it was left out"
-                                 % AGENT_DOC_MAX_BYTES)
-            return
-        self.write(os.path.join(self.run_dir, "agent.md"), text.encode("utf-8"))
-        self.restored["agent_doc"] = True
-
     # -- the whole thing ---------------------------------------------------
     def run(self, bundle_path):
         if not zipfile.is_zipfile(bundle_path):
@@ -783,7 +723,6 @@ class Importer(object):
             self.restore_sessions(bundle, images)
             self.restore_trajectories(bundle)
             self.restore_memory(bundle)
-            self.restore_agent_doc(bundle)
         return self.report()
 
     def report(self):
@@ -797,8 +736,6 @@ class Importer(object):
             "images": self.restored["images"],
             "notes": self.restored["notes"],
             "notes_conflict": self.conflicts["notes"],
-            "agent_doc": self.restored["agent_doc"],
-            "agent_doc_conflict": self.conflicts["agent_doc"],
             "conflicts": self.notes,
             "warnings": self.warnings,
         }
@@ -814,13 +751,13 @@ def print_report(report, as_json):
     if "skipped" in report:
         print("导出了 %d 个主题、%d 条轨迹、%d 张图片、%d 条记忆%s"
               % (report["sessions"], report["trajectories"], report["images"],
-                 report["notes"], "、agent.md" if report.get("agent_doc") else ""))
+                 report["notes"]))
         for item in report.get("skipped") or []:
             print("  跳过：%s" % item)
         return
     print("还原了 %d 个主题、%d 条轨迹、%d 张图片、%d 条记忆%s"
           % (report["sessions"], report["trajectories"], report["images"],
-             report["notes"], "、agent.md" if report.get("agent_doc") else ""))
+             report["notes"]))
     if report.get("sessions_conflict") or report.get("notes_conflict") or \
             report.get("trajectories_conflict"):
         print("保留本地：%d 个主题、%d 条轨迹、%d 条记忆"

@@ -10,7 +10,6 @@
     sessions/index.json       the sidebar index (title / time / counts)
     memory/memory.json        the long-term notes
     trajectories/<sid>.jsonl  one line per agent turn (the audit trail)
-    agent.md                  the experience the agent accumulated
     artifacts/                the images and files the sessions point at
     audit/audit-<date>.jsonl  the hash-chained tool-call audit
     logs/agent.log            the workspace log
@@ -33,7 +32,6 @@ This tool merges `from_run_path` into `to_run_path`:
                     id or same text) is not duplicated.
   * trajectories  - the per-turn records are copied, or merged turn by turn
                     when both sides have a file for the same session.
-  * agent.md      - the sections are merged and a line that is already there is
                     not duplicated. The 32 KB cap of the file is respected.
   * artifacts     - the images the merged sessions point at are copied, so the
                     conversations still show them.
@@ -66,12 +64,8 @@ import sys
 import time
 
 RUN_DIR_NAME = ".tea_agent_run"
-CATEGORIES = ("sessions", "memory", "trajectories", "agent-doc", "artifacts",
+CATEGORIES = ("sessions", "memory", "trajectories", "artifacts",
               "audit", "logs", "scripts")
-
-# The agent refuses to write an agent.md bigger than this (it is injected into
-# the prompt of every turn), so the merge respects the same cap.
-AGENT_DOC_MAX_BYTES = 32 * 1024
 
 # The id of a session may only hold these characters (the C++ side enforces
 # the same, see trajectory_id_is_safe()).
@@ -621,84 +615,6 @@ class Merger(object):
             return None
         records.sort(key=lambda item: item[0])
         return "\n".join(line for _key, line in records) + "\n"
-
-    # -- agent.md ---------------------------------------------------------
-    def split_sections(self, text):
-        """The document as (preamble, [(heading, [lines])])."""
-        preamble = []
-        sections = []
-        current = None
-        for line in text.split("\n"):
-            if line.startswith("## "):
-                current = (line.rstrip(), [])
-                sections.append(current)
-                continue
-            if current is None:
-                preamble.append(line)
-            else:
-                current[1].append(line)
-        return preamble, sections
-
-    def merge_agent_doc(self):
-        src_path = os.path.join(self.src, "agent.md")
-        dst_path = os.path.join(self.dst, "agent.md")
-        if not os.path.isfile(src_path):
-            return
-        src_text = read_text(src_path)
-        if src_text is None:
-            self.fail("agent-doc", src_path, "cannot read the file")
-            return
-        if not os.path.exists(dst_path):
-            if self.write_text(dst_path, src_text):
-                self.act("agent-doc", "copied", "agent.md", "the document is new here")
-            return
-
-        dst_text = read_text(dst_path) or ""
-        _preamble, dst_sections = self.split_sections(dst_text)
-        _src_preamble, src_sections = self.split_sections(src_text)
-
-        added = 0
-        for heading, lines in src_sections:
-            body = [l for l in lines if l.strip()]
-            if not body:
-                continue
-            target = None
-            for h, l in dst_sections:
-                if h == heading:
-                    target = l
-                    break
-            if target is None:
-                # A section the target does not have: take it over as it is.
-                dst_sections.append((heading, list(lines)))
-                added += len(body)
-                continue
-            known = set(l.strip() for l in target)
-            for line in body:
-                if line.strip() in known:
-                    continue
-                target.append(line)
-                known.add(line.strip())
-                added += 1
-
-        out = []
-        for heading, lines in dst_sections:
-            out.append(heading)
-            out.extend(lines)
-        text = "\n".join(out).rstrip("\n")
-        if text:
-            text += "\n"
-        if len(text.encode("utf-8")) > AGENT_DOC_MAX_BYTES:
-            # The agent refuses to write a bigger file; keep the target's
-            # document and say so instead of writing something it will reject.
-            self.fail("agent-doc", dst_path,
-                      "the merged document would be %d bytes; the limit is %d - "
-                      "the target's document was left as it is"
-                      % (len(text.encode("utf-8")), AGENT_DOC_MAX_BYTES))
-            return
-        if added:
-            if self.write_text(dst_path, text):
-                self.act("agent-doc", "merged", "agent.md",
-                         "%d line(s) added" % added)
 
     # -- artifacts --------------------------------------------------------
     def referenced_artifacts(self, src_dir):

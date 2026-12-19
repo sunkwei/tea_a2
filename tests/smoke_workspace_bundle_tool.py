@@ -145,8 +145,6 @@ def make_workspace(root, session_id, title):
                                "source": "user", "weight_base": 1.0,
                                "created_at": "2026-11-25T00:00:00Z"}]},
                   f, ensure_ascii=False, sort_keys=True)
-    with io.open(os.path.join(run, "agent.md"), "w", encoding="utf-8") as f:
-        f.write("# experience\n\n- the tool carries this\n")
     with open(os.path.join(run, "artifacts", "images", "img_tool.png"), "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\ntool-picture")
     return run
@@ -194,8 +192,6 @@ def main():
     check("the picture is in the bundle",
           "images/s_tool000001/img_tool.png" in names, names)
     check("the memory is in the bundle", "memory.json" in names, names)
-    check("agent.md is in the bundle", "agent.md" in names, names)
-
     # ---- inspect ---------------------------------------------------------
     code, report, err = run_tool("inspect", bundle)
     check("the tool inspects a bundle", code == 0, (code, err))
@@ -225,7 +221,6 @@ def main():
           os.path.exists(os.path.join(run_dst, "artifacts", "images", "img_tool.png")))
     check("the memory came along",
           os.path.exists(os.path.join(run_dst, "memory", "memory.json")))
-    check("agent.md came along", os.path.exists(os.path.join(run_dst, "agent.md")))
     index_path = os.path.join(run_dst, "sessions", "index.json")
     check("the sidebar index knows the topic",
           os.path.exists(index_path) and

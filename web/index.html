@@ -281,11 +281,11 @@
               <span class="hint" id="files-note"></span>
               <!-- 把这台设备上、这个工作区的 .tea_agent_run 打成 zip 下载 -->
               <button class="btn" id="files-download" type="button"
-                      title="下载该设备上这个工作区的 .tea_agent_run（会话 / 轨迹 / 日志 / 记忆 / agent.md，zip 打包）">下载 .tea_agent_run</button>
-              <!-- 工作区包：这个工作区的全部内容（主题 / 轨迹 / 图片 / 记忆 / agent.md）打成
+                      title="下载该设备上这个工作区的 .tea_agent_run（会话 / 轨迹 / 日志 / 记忆，zip 打包）">下载 .tea_agent_run</button>
+              <!-- 工作区包：这个工作区的全部内容（主题 / 轨迹 / 图片 / 记忆）打成
                    一个 zip。拿到另一台设备上导入，那边的会话列表就多出这些主题。 -->
               <button class="btn" id="bundle-download" type="button"
-                      title="导出这个工作区的全部内容（主题 / 轨迹 / 图片 / 记忆 / agent.md，zip 打包）">导出工作区包</button>
+                      title="导出这个工作区的全部内容（主题 / 轨迹 / 图片 / 记忆，zip 打包）">导出工作区包</button>
               <!-- 导入别处导出的工作区包。本地已有的主题不会被覆盖（本地说了算）。 -->
               <button class="btn" id="bundle-import" type="button"
                       title="导入别处导出的工作区包（本地已有的主题不会被覆盖）">导入工作区包</button>
@@ -379,22 +379,6 @@
           <div class="page-head"><h2 class="page-title">记忆</h2>
             <div class="page-actions"><button class="btn" id="memory-refresh" type="button">刷新</button></div>
           </div>
-          <!-- 工作区经验：agent 自己维护的 agent.md（踩过的坑、可复用命令/脚本、约定），
-               每轮都会注入 system prompt。这里可以人工查看和改写。 -->
-          <div class="doc-card">
-            <div class="doc-head">
-              <span class="doc-title">工作区经验（agent.md）</span>
-              <span class="doc-path" id="agent-doc-path"></span>
-              <span class="doc-actions">
-                <span class="doc-meta" id="agent-doc-meta"></span>
-                <button class="btn" id="agent-doc-revert" type="button" title="放弃未保存的修改">还原</button>
-                <button class="btn primary" id="agent-doc-save" type="button">保存</button>
-              </span>
-            </div>
-            <textarea class="ta doc-editor" id="agent-doc-editor" rows="12"
-                      placeholder="agent.md 会在每一轮注入 system prompt：记录这个工作区特有的坑、可复用的命令与脚本。"></textarea>
-            <div class="doc-scripts" id="agent-doc-scripts"></div>
-          </div>
           <!-- 主题页：这个工作区对人、对事、对系统的当前理解，一页一个主题。
                agent 用文件工具写，人在这里也能读、改、删。 -->
           <div class="doc-card">
@@ -455,7 +439,7 @@
           <!-- 工作区级 system prompt：编辑框里始终是**当前真正生效**的人设（没有
                覆盖时就是默认提示词），一眼就能看出模型现在拿到的是什么。改动保存
                后，下一轮请求就用新的；恢复默认会把编辑框换回默认文本，保存即删除
-               工作区覆盖。环境探测、工作区指令、agent.md、记忆等小节仍会自动追加
+               工作区覆盖。环境探测、工作区指令、记忆等小节仍会自动追加
                在后面（点「预览」看整段）。 -->
           <h3 class="sec-title">系统提示词</h3>
           <div class="doc-card">
@@ -638,7 +622,7 @@
             <div class="doc-scripts">
               删除 tea home（<span class="mono" id="destroy-home">$HOME/.tea_agent</span>：provider.yaml、
               workspaces.json、日志）以及所有已索引工作区的 <span class="mono">.tea_agent_run</span>
-              （会话、轨迹、记忆、agent.md）。项目目录本身不动，但删除后无法恢复。
+              （会话、轨迹、记忆）。项目目录本身不动，但删除后无法恢复。
             </div>
           </div>
         </div>

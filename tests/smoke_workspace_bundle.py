@@ -201,11 +201,6 @@ providers:
                                     "source": "user"})
         check("a memory note is written", status == 200, (status, notes))
 
-        status, _, doc = request(agent_port, "PUT",
-                                 "/api/workspaces/%s/agent-doc" % ws_a_id,
-                                 {"content": "# experience\n\n- the bundle carries this\n"})
-        check("agent.md is written", status == 200, (status, doc))
-
         # ---- a topic with a picture --------------------------------------
         # The picture of a message is stored as a path; the bytes live in the
         # runtime directory. The path here points at another device (that is
@@ -270,7 +265,6 @@ providers:
             check("the trajectory is in the bundle",
                   "trajectories/%s.jsonl" % session_id in names, names[:8])
             check("the memory is in the bundle", "memory.json" in names, names[:8])
-            check("agent.md is in the bundle", "agent.md" in names, names[:8])
             check("the picture is in the bundle",
                   "images/%s/%s" % (img_session_id, img_name) in names, names[:10])
             exported = json.loads(zf.read(session_entry).decode("utf-8"))
@@ -330,12 +324,6 @@ providers:
         texts = [n.get("text") for n in (memory or {}).get("notes") or []]
         check("the memory note came along",
               any("cmake --build build-mingw" in (t or "") for t in texts), texts)
-
-        _, _, agent_doc = request(agent_port, "GET",
-                                  "/api/workspaces/%s/agent-doc" % ws_b_id)
-        check("agent.md came along",
-              "the bundle carries this" in ((agent_doc or {}).get("content") or ""),
-              agent_doc)
 
         # The picture landed here, and the topic points at it now.
         local_img = os.path.join(run_b, "artifacts", "images", img_name)

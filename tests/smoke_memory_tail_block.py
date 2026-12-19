@@ -4,10 +4,13 @@
 docs/memory-design.md §4.2 sets three rules for the prompt shape:
 
   1. the head carries only the stable parts (persona, role, environment);
-  2. everything that changes during a session (the notes, the catalog of the
-     knowledge pages, the task list) travels in ONE trailing message, so
-     changing it invalidates the tail of the cache and not the whole
-     conversation; agent.md is not injected at all any more (2026-12-19);
+  2. the memory of the day and the compaction summary travel in a SECOND
+     system message right behind the head - the stable region, which the
+     provider keeps in the cache prefix (byte-identical -> 99.4% hit);
+  3. everything that changes during a session (the catalog of the knowledge
+     pages, the journal pointer, the task list) travels in ONE trailing
+     message, so changing it invalidates the tail of the cache and not the
+     whole conversation;
   3. a gateway that refuses a system message after the history gets the
      block folded back into the head, and the turn still finishes.
 
@@ -134,12 +137,26 @@ def user_text(messages):
 
 
 def first_system(messages):
+    """The head: the first system message."""
     for m in messages:
         if m.get("role") == "system":
             c = m.get("content")
             if isinstance(c, str):
                 return c
             return ""
+    return ""
+
+
+def stable_region(messages):
+    """The second system message: the memory of the day and the summary."""
+    seen = 0
+    for m in messages:
+        if m.get("role") != "system":
+            continue
+        seen += 1
+        if seen == 2:
+            c = m.get("content")
+            return c if isinstance(c, str) else ""
     return ""
 
 
@@ -265,40 +282,46 @@ providers:
         tail = "\n".join(trailing_system(messages))
         check("there is a trailing block", bool(tail),
               [m.get("role") for m in messages])
-        check("the trailing block no longer carries agent.md",
-              "Workspace experience" not in tail and "Pitfalls" not in tail, tail[:200])
+        check("the trailing block carries no memory notes",
+              "Workspace memory" not in tail, tail[:200])
         check("the trailing block carries the catalog of the pages",
               "Knowledge pages" in tail and "MQTT Broker" in tail, tail[:300])
         check("the trailing block carries the journal rule",
               "journal/YYYY-MM-DD.md" in tail, tail[:300])
-        check("the head no longer carries agent.md",
-              "Workspace experience" not in head and "Pitfalls" not in head,
-              head[-300:])
-        check("the head no longer carries the catalog of the pages",
+        check("the head carries no memory notes",
+              "Workspace memory" not in head, head[-300:])
+        check("the head carries no catalog of the pages",
               "Knowledge pages" not in head, head[-300:])
+        check("the head carries no compact history",
+              "Compact history" not in head, head[-300:])
         check("the last message is the trailing block, not the user",
               messages and messages[-1].get("role") == "system",
               messages[-1].get("role") if messages else None)
         check("the user's message is still there",
               "what do you know?" in user_text(messages), user_text(messages)[:80])
 
-        # ---- 2. the head is stable when a note changes --------------------
-        # This is the point of the whole exercise: the head must hash the
-        # same before and after, or the whole conversation is re-billed.
-        before_hash = hashlib.sha256(head_prefix(messages).encode("utf-8")).hexdigest()
+        # ---- 2. the memory of the day is frozen --------------------------
+        # A note written in the middle of the day does not change the
+        # request: the day's block was frozen when the day started, and the
+        # nightly journal is what moves it forward. The whole point of the
+        # freeze is that the prefix stays byte-identical.
         write_note(notes_path, "the broker is the one that talks to the devices")
+        before_hash = hashlib.sha256(head_prefix(messages).encode("utf-8")).hexdigest()
         del records[:]
         call(agent_port, "POST", "/api/chat",
              {"workspace_id": wid, "message": "and the zones?", "session_id": "s_tail"})
         messages2 = (records[0].get("messages") or []) if records else []
         after_hash = hashlib.sha256(
             head_prefix(messages2).encode("utf-8")).hexdigest()
-        check("the head did not change when a note was added",
+        check("the prefix did not change when a note was added",
               before_hash == after_hash,
               "before=%s after=%s" % (before_hash[:12], after_hash[:12]))
-        tail2 = "\n".join(trailing_system(messages2))
-        check("the new note is in the trailing block",
-              "the broker is the one" in tail2, tail2[:400])
+        stable2 = stable_region(messages2)
+        check("the note of today is not in the request yet",
+              "the broker is the one" not in stable2, stable2[:300])
+        check("the day's block is on disk",
+              os.path.isfile(os.path.join(run_dir, "memory", "daily.md")),
+              os.path.join(run_dir, "memory", "daily.md"))
 
         # ---- 3. a gateway that refuses a trailing system message ---------
         # The turn must still finish: the block is folded into the head and
@@ -318,8 +341,8 @@ providers:
             check("the folded request has no system message after the history",
                   not trailing_system(folded),
                   [m.get("role") for m in folded])
-            check("the folded head still carries the tail block (the memory notes)",
-                  "the broker is the one" in first_system(folded),
+            check("the folded head still carries the tail block",
+                  "Knowledge pages" in first_system(folded),
                   first_system(folded)[-200:])
 
     finally:

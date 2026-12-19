@@ -381,16 +381,17 @@ struct Settings {
   // ---- context management ----------------------------------------------
   /// Summarise the oldest part of the history instead of dropping it silently.
   bool enable_compaction = true;
-  /// Compact when the live history reaches this fraction of the message budget.
-  /// Compacting exactly at the hard boundary would re-trigger on the very next
-  /// turn, so the trigger sits well below it: 0.65 leaves enough room for the
-  /// next few turns, which is also what keeps the request inside the provider's
-  /// real window when the estimate is a little optimistic.
+  /// Compact when the accumulated history reaches this fraction of the model's
+  /// **max context window**. Compacting exactly at the hard boundary would
+  /// re-trigger on the very next turn, so the trigger sits well below it:
+  /// 0.65 leaves a third of the window for the answer and for the blocks that
+  /// are not history.
   double compaction_trigger_ratio = 0.65;
-  /// Fold history until the verbatim tail is at most this fraction of the budget.
-  /// dsh uses 0.16: compacting "just enough" makes every following turn compact
-  /// again, so we aim for a small tail instead.
-  double compaction_retain_ratio = 0.16;
+  /// What the history must fit into **after** the compaction, as a fraction of
+  /// the same window (the summary counts towards it). A compaction that leaves
+  /// 90% of the window full would compact again on the very next turn; 0.10
+  /// buys a long stretch of turns before the next one.
+  double compaction_target_ratio = 0.10;
   /// Extra verbatim messages kept regardless of the token target.
   int compaction_retries = 1;
   /// Token budget for the generated summary. A thinking model spends the

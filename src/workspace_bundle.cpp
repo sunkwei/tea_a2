@@ -44,7 +44,6 @@ const char* const kSessionsDir = "sessions/";
 const char* const kTrajectoriesDir = "trajectories/";
 const char* const kImagesDir = "images/";
 const char* const kMemoryName = "memory.json";
-const char* const kAgentDocName = "agent.md";
 
 /// Read a JSON file. A file that is missing or broken is not an error here:
 /// the caller decides what an empty result means.
@@ -345,8 +344,6 @@ nlohmann::json BundleImport::to_json() const {
   j["images"] = images;
   j["notes"] = notes;
   j["notes_conflict"] = notes_conflict;
-  j["agent_doc"] = agent_doc;
-  j["agent_doc_conflict"] = agent_doc_conflict;
   nlohmann::json c = nlohmann::json::array();
   for (std::size_t i = 0; i < conflicts.size(); ++i) c.push_back(conflicts[i]);
   j["conflicts"] = c;
@@ -508,15 +505,6 @@ BundleExport export_workspace_bundle(const Workspace& ws, const BundleLimits& li
     }
   }
   manifest["notes"] = notes;
-
-  bool has_agent_doc = false;
-  {
-    std::string doc;
-    if (read_file(ws.agent_doc_file(), &doc) && !doc.empty()) {
-      has_agent_doc = writer.add(kAgentDocName, doc, true);
-    }
-  }
-  manifest["agent_doc"] = has_agent_doc;
 
   nlohmann::json counts = nlohmann::json::object();
   counts["sessions"] = out.sessions;
@@ -786,26 +774,6 @@ bool import_workspace_bundle(Workspace& ws, const std::string& zip_bytes,
                                      " is already here; the local one was kept");
         }
         if (!memory_err.empty()) result.warnings.push_back(memory_err);
-      }
-    }
-  }
-
-  // ---- the workspace's own notes ----------------------------------------
-  {
-    std::string doc;
-    if (zip_read(&zip, kAgentDocName, &doc) && !doc.empty()) {
-      // A fresh workspace has an agent.md, but it is the empty template: it
-      // says nothing, so replacing it loses nothing. A file with content of
-      // its own is a real conflict - the local one wins.
-      if (path_exists(ws.agent_doc_file()) && !ws.agent_doc_is_pristine()) {
-        result.agent_doc_conflict = true;
-        result.conflicts.push_back("agent.md is already here; the local one was kept");
-      } else {
-        if (!ws.save_agent_doc(doc, err)) {
-          mz_zip_reader_end(&zip);
-          return false;
-        }
-        result.agent_doc = true;
       }
     }
   }

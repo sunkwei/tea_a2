@@ -15,7 +15,6 @@
 | `toolkit_memory_read` | 按 `ref` 读**原文**（不是摘要）：`offset` 从哪开始、`limit` 读多少（默认 2000，最多 16000），返回 `nextOffset` 表示还有后文 |
 | `toolkit_knowledge_open` | 按页名打开一页主题页（`小林` / `[[小林]]` / `小林.md` 都行），并给出它的关系：`links`（它链到的页）、`linkedFrom`（链到它的页）、`missing`（链到了但还没写的页） |
 | `toolkit_memory_image` | 把**记忆里的图片**取回来重新看：`sha256` 是 `toolkit_memory_find` 命中里那行 `[图片 sha256:… image/png 800x600 12345 字节]` 的指纹（可传前缀）。图片是文件不是文本，所以检索只给一行指纹；这个工具按指纹找到文件并把图片附到对话里。仅在模型声明 `supports_vision: true` 时出现在工具表里 |
-| `toolkit_agent_doc` | `read` `append` `replace` `scripts`：维护 `.tea_agent_run/agent.md`（本工作区的经验：坑、可复用命令与脚本）。2026-12-19 起不再注入 system prompt，按需 `op=read` |
 | `toolkit_load_image` | 从磁盘加载图片（PNG / JPEG / GIF / WebP）并让模型真正看见它。仅在模型声明 `supports_vision: true` 时出现在工具表里 |
 | `toolkit_todo` | 把复杂任务分解成阶段列表并维护进度：`list` `set`/`replace` `add` `update` `clear`。列表存在会话里、每轮注入 system prompt、每次变更通过 SSE 的 `todo` 事件推给 UI |
 | `toolkit_task` | 汇报**排队任务**的进度：`op=update progress=0-100 note=…`，需要人确认时 `needs_confirmation=true question=…`。任务队列在 Python 侧（`sched/task_server.py`），agent 这边只报数：任务服务从这一轮的事件流里读走这些参数 |

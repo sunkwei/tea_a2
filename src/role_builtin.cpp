@@ -18,7 +18,6 @@
 //
 // The text is deliberately written against the tools a2 actually has
 // (toolkit_exec, toolkit_file, toolkit_workspace_search, toolkit_history_search,
-// toolkit_memory, toolkit_todo, toolkit_task, toolkit_agent_doc,
 // toolkit_load_image, toolkit_search/toolkit_fetch, toolkit_fleet, MCP tools): a checklist that names a tool a2 does not have is
 // a checklist the model cannot follow.
 //
@@ -68,7 +67,6 @@ checklist: |
   - toolkit_memory：把已确认的结论记成长期记忆
   - toolkit_todo：把「待确认问题」列成这一轮的清单
   - toolkit_task：这一轮是在做某个排队任务时，汇报进度
-  - toolkit_agent_doc：把这个工作区的坑记进 agent.md
   - toolkit_search / toolkit_fetch：查外部资料（provider 声明了才有）
   行为限制：
   - 不臆造用户未提供的业务规则
@@ -86,7 +84,6 @@ tools:
   - toolkit_memory
   - toolkit_todo
   - toolkit_task
-  - toolkit_agent_doc
   - toolkit_search
   - toolkit_fetch
 exec:
@@ -121,7 +118,6 @@ checklist: |
   - toolkit_memory：把已确认的设计决策记成长期记忆
   - toolkit_todo：把设计任务拆成清单并保持更新
   - toolkit_task：这一轮是在做某个排队任务时，汇报进度
-  - toolkit_agent_doc：把这个工作区的坑记进 agent.md
   - toolkit_search / toolkit_fetch：查外部资料（provider 声明了才有）
   行为限制：
   - 不在需求未确认时强行给出最终设计（先把待确认项列出来）
@@ -138,7 +134,6 @@ tools:
   - toolkit_memory
   - toolkit_todo
   - toolkit_task
-  - toolkit_agent_doc
   - toolkit_search
   - toolkit_fetch
 exec:
@@ -171,7 +166,6 @@ checklist: |
   - toolkit_memory：记下项目事实与用户偏好
   - toolkit_todo：把实现拆成清单并保持更新（用户看得见进度）
   - toolkit_task：这一轮是在做某个排队任务时，汇报进度
-  - toolkit_agent_doc：把新发现的坑记进 agent.md（下一个会话直接能用）
   - toolkit_load_image：看截图或图片（模型要支持视觉）
   - toolkit_search / toolkit_fetch：查文档与外部资料（provider 声明了才有）
   - mcp__*：装了的 MCP 服务器提供的工具（扩展层：截图/鼠标/键盘等）
@@ -192,7 +186,6 @@ tools:
   - toolkit_memory
   - toolkit_todo
   - toolkit_task
-  - toolkit_agent_doc
   - toolkit_load_image
   - toolkit_search
   - toolkit_fetch
@@ -226,7 +219,6 @@ checklist: |
   - toolkit_memory：记下已知的失败原因与环境差异
   - toolkit_todo：把测试任务拆成清单并保持更新
   - toolkit_task：这一轮是在做某个排队任务时，汇报进度
-  - toolkit_agent_doc：把测试环境的坑记进 agent.md
   - toolkit_search / toolkit_fetch：查缺陷记录与外部资料（provider 声明了才有）
   行为限制：
   - 不直接修改业务代码来规避缺陷（发现了就报告）
@@ -243,7 +235,6 @@ tools:
   - toolkit_memory
   - toolkit_todo
   - toolkit_task
-  - toolkit_agent_doc
   - toolkit_load_image
   - toolkit_search
   - toolkit_fetch
@@ -268,7 +259,7 @@ system_prompt: |
   要上线的新代码由发布流程给到你（换二进制、换包），不要自己去改仓库。
   你不直接修改业务代码，不执行未经审批的高风险变更。
   你不擅自 bump 版本、打包或发布（除非明确要求）——那是另一条流程、另一台机器的活。
-  故障处理先止损和恢复，再定位根因；根因写进 agent.md 或长期记忆。
+  故障处理先止损和恢复，再定位根因；根因写进长期记忆或当天的日记。
 checklist: |
   工具/能力（a2 里真实存在的工具）：
   - toolkit_exec：部署、看日志、查状态、跑健康检查
@@ -281,7 +272,6 @@ checklist: |
   - toolkit_memory：记下环境差异与运维约定
   - toolkit_todo：把发布步骤拆成清单并保持更新
   - toolkit_task：这一轮是在做某个排队任务时，汇报进度
-  - toolkit_agent_doc：把运维环境的坑记进 agent.md
   - toolkit_search / toolkit_fetch：查厂商文档与公告（provider 声明了才有）
   行为限制：
   - 不直接修改业务代码
@@ -298,7 +288,6 @@ tools:
   - toolkit_memory
   - toolkit_todo
   - toolkit_task
-  - toolkit_agent_doc
   - toolkit_load_image
   - toolkit_fleet
   - toolkit_search

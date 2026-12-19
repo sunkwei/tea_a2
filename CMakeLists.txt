@@ -455,7 +455,6 @@ set(TEA_SOURCES
   src/tools_todo.cpp
   src/tools_task.cpp
   src/tools_image.cpp
-  src/tools_agent_doc.cpp
   src/tools_web.cpp
   src/tools_remote.cpp
   src/subagent.cpp

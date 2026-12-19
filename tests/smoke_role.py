@@ -327,7 +327,7 @@ providers:
         # model cannot follow: every name must be a real tool (or a family).
         known = {"toolkit_exec", "toolkit_file", "toolkit_workspace_search",
                  "toolkit_history_search", "toolkit_memory", "toolkit_todo",
-                 "toolkit_task", "toolkit_load_image", "toolkit_agent_doc",
+                 "toolkit_task", "toolkit_load_image",
                  "toolkit_search", "toolkit_fetch", "toolkit_fleet", "toolkit_phone"}
         unknown = []
         for role in (info.get("roles") or []):

@@ -122,7 +122,7 @@ ro 子任务 = 角色 `readonly`（`sched/planning.py` 里的 `READ_ONLY_ROLE_YA
 - 工具白名单：`toolkit_file`（读/列）、`toolkit_workspace_search`（搜源码）、
   `toolkit_history_search`、`toolkit_search` / `toolkit_fetch`（搜网络）、
   `toolkit_load_image`、`toolkit_todo`、`toolkit_task`
-- **不含** `toolkit_exec`（会改东西）、`toolkit_memory` / `toolkit_agent_doc`
+- **不含** `toolkit_exec`（会改东西）、`toolkit_memory`
   （写的是**共享**状态，多个子任务并发会互相覆盖）、`mcp__a2ext__toolkit_plan`
   （只读不该有「发起并发」的权力）
 
@@ -132,7 +132,7 @@ ro 子任务 = 角色 `readonly`（`sched/planning.py` 里的 `READ_ONLY_ROLE_YA
 **角色要按内容校验，不是按名字**（`planning.role_is_read_only()`）：工作区里已经有一个
 叫 `readonly` 的角色时，先看它是不是真的只读——`read_only` 为真、**有**工具清单
 （a2 里空清单 = 全部工具）、且清单里没有 `toolkit_exec` / `toolkit_memory` /
-`toolkit_agent_doc` / 编排工具本身。任何一条不满足就**拒绝使用，也不覆盖它**（操作者可能
+编排工具本身。任何一条不满足就**拒绝使用，也不覆盖它**（操作者可能
 是特意那么写的）。装不上或不合规时只读任务**不跑**：队列直接判失败
 （`stop_reason: read_only_role_missing`），编排器连计划都不起——不会退化成「没有角色、
 但记录里还写着 ro」。
@@ -388,7 +388,7 @@ prompt 写清楚做什么/在哪儿做/做成什么样，不依赖对话上下�
 - 预算：每个子任务 `subagent_task_max_iterations`（默认 60）次迭代，墙钟取**父轮次剩余的
   时间盒**（父轮次到点，子任务跟着停）；父轮次被取消（`cancel`）时子任务立刻停。
 - `ro` 子任务跑在**只读角色**下：`read_only = true`（文件工具的写/删/移被工具层拒绝）+ 显式
-  工具清单（不含 `toolkit_exec`、`toolkit_memory`、`toolkit_agent_doc`——命令能写任何东西，
+  工具清单（不含 `toolkit_exec`、`toolkit_memory`——命令能写任何东西，
   那两个会改共享状态）。`rw` 子任务继承父轮次的角色（可能更严，永远不会更松）。
 
 ### 12.4 收集与合并

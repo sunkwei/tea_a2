@@ -115,7 +115,6 @@ python3 tests/smoke_utf8_truncation.py                    # 文件被截断在�
 python3 tests/smoke_invalid_utf8.py                       # 内容不是 UTF-8 的文件与命令输出：轮次不崩/字节被替换
 python3 tests/smoke_utf8_roundtrip.py                     # 往返：模型的坏字节不丢事件、压缩不切坏字符、落盘合法
 bash scripts/test-all.sh                                  # 整套测试：并行 + 共用一个浏览器（~100 s）
-python3 tests/smoke_agent_doc.py                          # 工作区经验 agent.md：注入/写入/上限
 python3 tests/smoke_system_prompt.py                      # 工作区 system prompt：读写/下一轮生效/上限
 python3 tests/smoke_workspace_search.py                 # 工作区搜索：文件名/内容/完全匹配/不越界/工具那一半
 python3 tests/smoke_workspace_writable.py               # 只读工作区：列表里说得出「写不进去」和原因
@@ -148,10 +147,9 @@ node tests/ui_stream_guard.mjs                            # 生成期间切换/�
 node tests/ui_queue.mjs                                   # 生成中 Enter 排队、取消、采纳（需 google-chrome）
 node tests/ui_sidebar.mjs                                 # 侧栏隐藏/显示与正文宽度自适应（需 google-chrome）
 node tests/ui_reasoning_follow.mjs                        # 「深度思考」展开时贴着最新输出走（需 google-chrome）
-node tests/ui_agent_doc.mjs                               # 记忆页的 agent.md 编辑框（需 google-chrome）
 node tests/ui_system_prompt.mjs                           # 设置页的系统提示词编辑/预览/恢复默认（需 google-chrome）
 python3 tests/smoke_destroy.py                            # 销毁：预览/确认/删除 tea home 与各 .tea_agent_run
-python3 tests/smoke_merge_work_area.py                     # 合并两个工作区的 .tea_agent_run：会话/记忆/轨迹/agent.md/产物/审计/日志/脚本
+python3 tests/smoke_merge_work_area.py                     # 合并两个工作区的 .tea_agent_run：会话/记忆/轨迹/产物/审计/日志/脚本
 node tests/ui_destroy.mjs                                 # 设置页「销毁」确认框与删除后回到首次运行（需 google-chrome）
 node tests/ui_render_perf.mjs                             # 流式渲染不重建气泡（需 google-chrome）
 node tests/ui_crumbs.mjs                                  # 顶栏显示工作区与会话标题（需 google-chrome）
@@ -266,11 +264,6 @@ workspaces.json、拉取只写白名单里的文件（名单外的跳过并报�
 预上传、**问上传域名（locateupload —— 上传域名是动态的）**、分片上传（multipart，
 分片参数 path/uploadid/partseq/type 在查询串里、体里只有 file）、合并、下载地址（dlink）、下载。
 
-`tests/smoke_agent_doc.py` 覆盖工作区经验文件：打开工作区即生成带模板的 `agent.md` 与
-`scripts/`；每次模型请求的 system prompt 都带着它；`op=append` 落盘带日期并立刻出现在同一轮的
-下一次请求里；`op=read/replace/scripts` 各自生效；**超过 6 KB 的注入预算时，头部与尾部都进得去、
-只丢中段**（`op=append` 写在文件末尾，只留头的话新写的条目第一条就消失）；超过 32 KB 的
-append 报错并提示压缩且不改动文件；`GET/PUT /api/workspaces/{id}/agent-doc` 能读、能改、超限报 400。
 
 `tests/smoke_history_search.py` 覆盖历史搜索：跑两轮真对话（一个让模型答出 `MAGICTOKEN`，
 一个让它跑一条 `echo`），然后确认——说过的话能被搜到（并带出片段）、**命令的输出
@@ -293,8 +286,8 @@ Esc 回到普通会话列表，搜索框同时清空。
 确实出现在给模型的工具表里。
 
 `tests/smoke_workspace_bundle.py` 覆盖「把这个工作区搬到另一台设备」：导出的 zip 里有清单、
-主题文件、轨迹、记忆与 `agent.md`（用 Python 的 `zipfile` 当场拆开看）；导入到**另一个工作区**
-之后，那个主题**逐字节**还原（消息在、id 不变、轨迹文件在、记忆与 `agent.md` 也搬过去了）；
+主题文件、轨迹与记忆（用 Python 的 `zipfile` 当场拆开看）；导入到**另一个工作区**
+之后，那个主题**逐字节**还原（消息在、id 不变、轨迹文件在、记忆也搬过去了）；
 贴过图片的主题，图片的字节搬过去了，主题里的路径也改写成本机的位置；本地已经有的主题
 **不被覆盖**（第二次导入报告 `sessions_conflict`，本地那份一个字没动）；不是工作区包的
 文件被 400 `bad_bundle` 挡下。
@@ -305,7 +298,7 @@ Esc 回到普通会话列表，搜索框同时清空。
 toast 说「导入完成」并说清**保留本地**了几个主题。
 
 `tests/smoke_workspace_bundle_tool.py` 覆盖独立工具 `tools/workspace_bundle.py`：导出的包里有
-清单、主题、轨迹、图片、记忆与 `agent.md`；导入到另一个工作区后主题**逐字节**还原、侧栏
+清单、主题、轨迹、图片与记忆；导入到另一个工作区后主题**逐字节**还原、侧栏
 索引也更新了；本地已有的主题**不被覆盖**（第二次导入报告冲突，本地那份没动）；最后还
 **两边互通**——工具导出的包服务端能导入（服务端那边的主题列表里出现了它），服务端导出的
 包工具也能导入。
@@ -353,7 +346,7 @@ toast 说「导入完成」并说清**保留本地**了几个主题。
 
 `tests/smoke_merge_work_area.py` 覆盖 `tools/merge_work_area.py`（把一份 `.tea_agent_run`
 合并进另一份）：会话文件与侧栏索引两边都在、目标自己的会话不丢、id 撞了改名且分叉会话的
-`forked_from` 跟着改、记忆条目不重复、`agent.md` 按小节合并不重复行、对话引用的图片被拷过去、
+`forked_from` 跟着改、记忆条目不重复、对话引用的图片被拷过去、
 审计链换名整份拷（不拼链）、日志按标记追加、脚本只补没有的；**源目录一个字节都不动**；
 第二遍是空操作（幂等）；`--dry-run` 不碰文件；目标索引坏了也按会话文件重建，自己的会话不消失。
 
@@ -409,14 +402,8 @@ toast 说「导入完成」并说清**保留本地**了几个主题。
 （旧实现 320 条 delta → 324 次重建），现在必须是个位数。同时给已完成的段落和工具行打标记，
 断言它们在后续流式过程中没有被重建；结束后的最终渲染仍然完整（正文、工具行、光标消失）。
 
-`tests/ui_agent_doc.mjs` 在浏览器里操作「记忆」页的 agent.md 卡片：内容来自服务端、路径显示为
-`.tea_agent_run/agent.md`、脚本列在下面；改动后提示「未保存」、还原按钮恢复服务端副本、保存后
-磁盘与 API 都拿到新内容；切到另一个工作区时加载的是它自己的那份（不串内容、不串脚本）。
 
 `tests/ui_workspace_add.mjs` 覆盖「添加工作区」这唯一一条入口：`/api/health` 不再有
-`dir_picker`、`/api/dialog/directory` 返回 404、点菜单直接出表单（表单里**没有 native 对话框按钮**，
-但**有网页自己画的目录浏览器**）；目录浏览器列的是**服务端**那份文件系统（`GET /api/dirs`），
-所以它给出的路径后端一定打得开（WSL2 上是 `/mnt/c/...`，不是浏览器那台 Windows 的 `C:\...`）；
 选目录**只填路径框、不建工作区**，还要再点「添加」才登记；空路径和
 相对路径在表单里就地报错（且不产生目录、不发请求）；完整路径能添加并切换（标签页标题跟着变）；
 **加完工作区对话框会关掉**（以前工作区建好了框还杵在屏幕上）；目录不存在时给出创建提示并在确认后

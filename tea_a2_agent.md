@@ -468,19 +468,19 @@ turn ended」）。
 | 层 | 放什么 | 怎么进来 |
 | --- | --- | --- |
 | 工作区记忆 | 本机特有、跨会话要用的结论 | 按权重注入 |
-| `agent.md` | 一份**索引**：每轮都要用的（命令、坑）+ 细节在哪 | 每轮注入，**上限 6000 字节**，超出时头尾都留 |
+| ~~`agent.md`~~ | **已删除**（2026-12-19）：工具/路由/文件/面板全部下线 | 经验改记本文件与当日日记页 |
 | 本文件 | 项目级约定（跨机器共享） | 在 git 里，按需读 |
 | `journal/` | 过程记录（今天做了什么） | 按天一页，按需读 |
 
 - **agent.md 是一份索引，不是一份文档**：一行一条，写清「是什么」+「**细节在哪**」（文件、小节标题、记忆条目）。细节写在被指向的地方；写进 `agent.md` 的段落每轮都要注入一次，等于每轮付钱。指针指向的落点就那几处：本文件（项目级）、workspace memory（本机/部署/通道的事实）、`.tea_agent_run/journal/YYYY-MM-DD.md`（今天做了什么）、`.tea_agent_run/scripts/`（脚本，只记路径）。
-- **注入预算是 6000 字节**（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出时**头尾都留、中段省略**（2026-12-08 改的）。以前只留头，而 `op=append` 写在文件末尾 ⇒ 新写的条目第一条就消失：本机 2026-12-05 之前 `agent.md` 26 KB，实际只有 23% 进过上下文，当天上午写下的「多行 commit message 会被 cmd 截断」在字节 25986 处，模型根本没看见。索引化之后文件停在 6 KB 以内，全文都进得去。
-- **磁盘上限 32 KB**（`src/workspace.cpp` 的 `kAgentDocMaxBytes`），超了 `op=append` 直接报错并要求 `op=replace` 合并，别静默把 prompt 撑大。
-- **项目级约定只存一份**，就在本文件；各工作区的 `agent.md` 只留指针，别各存一份。
+- ~~**注入预算是 6000 字节**~~：2026-12-19 起 `agent.md` **不再注入**（整个机制删除）。留着这段是因为它记着一件事：**每轮都注入的东西，每轮都付钱**——26 KB 的文件只有 23% 进过上下文，新写的条目在文件末尾、模型根本没看见。教训搬到本文件和日记页上。
+- ~~**磁盘上限 32 KB**~~（同机制删除）。
+- **项目级约定只存一份**，就在本文件；各工作区不再留副本。
 - **本文件的目录要覆盖全部章节**：以前目录只列了 75 节里的 15 节，80% 的内容从目录进不去。
 
 ### 工作区约定汇总（各机器 agent.md 里的项目级部分）
 
-这些条目原本每台机器各存一份在自己的 `.tea_agent_run/agent.md` 里 —— 那是每轮都注入上下文的地方，预算只有 6000 字节（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出就从**尾部**截断，最新的、最该被看见的反而先没了。现在只存一份在这里：在 git 里，跨机器共享；各机器的 `agent.md` 只留地图。
+这些条目原本每台机器各存一份在自己的 `.tea_agent_run/agent.md` 里 —— 那是每轮都注入上下文的地方，预算只有 6000 字节（`src/agent.cpp` 的 `kAgentDocPromptBytes`），超出就从**尾部**截断，最新的、最该被看见的反而先没了。现在只存一份在这里：在 git 里，跨机器共享。2026-12-19 起各工作区那份也删了（`agent.md` 机制整体下线），本文件与当天的日记页是新的落点。
 
 - 分叉（fork）：`POST /api/sessions/{sid}/fork {message_index}` + `Workspace::fork_session`；UI 在右侧跳转索引点编号=选中分叉点。回归 `tests/ui_fork.mjs`；预置会话的 UI 测试必须同时写 `sessions/index.json`。
 - 「添加工作区」对话框：**目录浏览器是 web UI 自己画的**（`makeDirBrowser()` in `web/app.js`），不画在服务端桌面上、也不依赖浏览器所在机器 ⇒ 面板列的是**服务端**那台机器的目录，路径天然可被后端打开（WSL2 上服务端自然列 `/mnt/c/...`，**不需要任何 Windows→Linux 路径映射**）。服务端接口 `GET /api/dirs?path=`（`src/server_routes_dirs.cpp`，只列子目录、复用现有错误码）。选目录**只填路径框**，还要再点「添加」才登记；成功后**关掉对话框**（`addWorkspace()` 返回 true/false 才知道成没成）。回归 `tests/ui_workspace_add.mjs`。
@@ -531,7 +531,7 @@ turn ended」）。
 
 #### 搬回来的项目级条目（2026-12-08 从各工作区的 agent.md 归位）
 
-`agent.md` 改成索引之后，这些条目在这里各存一份。agent.md 只留指针。
+这些条目在这里各存一份。2026-12-19 起各工作区的 `agent.md` 本身也删了，这里是唯一落点。
 
 - 交叉编译必须 `-DCMAKE_SYSTEM_NAME`（preset），只换编译器不算交叉编译。
 - MinGW：必须用 `x86_64-w64-mingw32-g++-posix`（win32 线程模型版 GCC 12 的 `<mutex>` 是空的）；
@@ -559,6 +559,14 @@ turn ended」）。
 - ⚠️ **旧的二进制不认 `--print-registration`** → 它会**直接起服务**占住 8383 并把 broker 上的注册顶掉。
 - ⚠️ `docs/diagrams/` 被 `.git/info/exclude` 排除（配图放 `docs/images/tunnel/`）。
 - ⚠️ **改了带 `#ifdef _WIN32` 的代码，四个平台都要编一遍**。
+- **精确改大文件：按函数边界替换，别手打长锚点**（2026-12-19 踩了 8 次）：锚点多一个字符就整条不匹配 ⇒ 改用「行号区间」或「花括号深度扫描」定位。⚠️ **行号≠字符偏移**（`len(line)+1` 累加会算错），按行号批改曾把 `web/app.js` 的链式调用改坏。
+- **写长文件时同一行容易写两遍** → 改完先过语法：`node --check` / `python -m py_compile`。
+- **长命令不要放前台**：前台 Ctrl+C 传不到独立进程组 ⇒ `scripts/start_build.ps1`（`Start-Process -WindowStyle Hidden`），退出码写进 `.tea_agent_run/tmp/*.rc` 后轮询。
+- **校验「一组定义还在不在」用编译器当判据**（`nm -C` 比符号），正则统计和深度扫描都会骗人。
+- **cmd 没有 heredoc**：`git commit -F - <<EOF` 报 `<< was unexpected` ⇒ 提交信息先写进文件，再 `git commit -F <文件>`；push 可能被用户打断（exit 130），重跑一次即可，不会留半截状态。
+- **推之前先 `git fetch` 看 `origin/main` 有没有被别的会话推进**；`main` 是分支祖先时用 `git merge --ff-only`（快进、无冲突）。
+- ⚠️ 本机 `~/.ssh/known_hosts` 里可能**没有 github.com 的条目** ⇒ `scripts/trust_github_host_key.py`（从 GitHub 官方文档页取指纹表并交叉核对后再写，别关校验）。
+
 
 ## 模型配置页（设置页的「模型配置」）
 
@@ -698,7 +706,7 @@ search:
 - **不能走出工作区**：`path=` 参数要过 `resolve_path()` + `path_is_within(root_)`，
   越界直接不搜（不是报错，是空结果）。
 - **`.tea_agent_run` / `node_modules` / `.git` 不参与搜索**：里面全是会话、日志和依赖，
-  搜它们只会把真结果淹掉。agent 自己的 `agent.md` 用 `toolkit_agent_doc` 读。
+  搜它们只会把真结果淹掉。（2026-12-19：agent.md 机制删除，agent 的经验改记本文件与日记页。）
 - **二进制判定**：先看扩展名（省得把 40 MB 视频读进内存），再看内容前 8 KB 里有没有 NUL。
 - **改完 `web/` 要重建二进制**，Web UI 是构建期嵌进去的（见本文件开头第 1 条）。
 - 测试：`tests/smoke_workspace_search.py`（28 项，含工具那一半）、
@@ -740,7 +748,7 @@ search:
 
 ## 工作区包：把一个工作区搬到另一台设备
 
-一个**工作区包**是一个 zip：主题（会话）+ 每轮的轨迹 + 贴过的图片 + 记忆 + `agent.md`。
+一个**工作区包**是一个 zip：主题（会话）+ 每轮的轨迹 + 贴过的图片 + 记忆（2026-12-19 起不含 `agent.md`）。
 拷到另一台设备上导入，那边就多出这些主题，**id 不变**（主题链接还是原来那个）。
 
 **两条路，同一个格式**：
@@ -760,10 +768,11 @@ search:
 
 ### 坑（写的时候踩到的）
 
-- **新工作区的 `agent.md` 不是「没有」，是「空模板」**：`Workspace::open()` 会建一个带
+- ~~**新工作区的 `agent.md` 不是「没有」，是「空模板」**~~（2026-12-19 机制删除，以下作废）：`Workspace::open()` 会建一个带
   标题的空文件。所以「本地已有 → 保留本地」这条规则会把**导入的那份永远挡掉**。
   办法：本地那份还是模板时（`agent_doc_is_pristine()`）就替换它——模板里什么都没说，
   替换不丢东西。
+  （2026-12-19：整个 `agent.md` 机制下线，以上两条不再适用。）
 - **图片存的是路径，不是字节**：消息里存 `.tea_agent_run/artifacts/images/img_x.png`，
   字节在运行时目录里。所以包里图片要**单独**装，导入时还要把路径**改写**成本机的位置
   （运行目录不在工作区里时路径是绝对路径，两台机器当然不一样）。改不动的时候（本地已有
@@ -3016,7 +3025,7 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
 **按真实 toolkit 修正过**：每个角色的「工具/能力」清单列的是 a2 **真有的**工具
 （`toolkit_exec` / `toolkit_file` / `toolkit_workspace_search` /
 `toolkit_history_search` / `toolkit_memory` / `toolkit_todo` / `toolkit_task` /
-`toolkit_agent_doc` / `toolkit_load_image` / `toolkit_search` / `toolkit_fetch`），
+`toolkit_load_image` / `toolkit_search` / `toolkit_fetch`），
 而不是「可以读取和整理文档」这种没有对应工具的话。回归里有一条检查：**角色里出现的
 每个工具名都必须是真工具**（或一族 `mcp__*`）——将来改了工具表，这条会先红。
 
@@ -3043,7 +3052,7 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
 - 回归：`tests/smoke_role.py`（内置模板、复制、五个阶段都可写、围栏矩阵、mcp__* 一族、
   peer 通道）与 `tests/ui_role.mjs`（Chrome：内置模板只读 → 复制 → 可写、只读标记）。
 - **角色占了 run_dir 的字节 → 历史的清理器会把它们算进预算**（`smoke_gc.py` 抓到的）：
-  角色是**用户的文件**（跟 `agent.md`、`settings.yaml` 一个性质），清理器不会删它们，
+  角色是**用户的文件**（跟 `settings.yaml` 一个性质），清理器不会删它们，
   却会因为它们占地方去删会话。修法：`tree_size(run_dir)` 减去 `tree_size(roles/)`，
   预算只管历史。
 - **内置角色是模板，不是文件**：所以 `set_current_role()` 不能只认文件（内置角色没有
@@ -4333,7 +4342,7 @@ agent.md/todo 一起），它每次压缩都变，放头部等于每次压缩都
 理由是同一个：工作区是一份，两个会写的任务同时改一个文件，谁赢取决于时序。
 
 `ro` 子任务跑在**只读角色**下：`read_only=true`（文件工具的写/删/移被工具层拒）+ 显式
-`options.tools` 白名单（没有 `toolkit_exec`/`toolkit_memory`/`toolkit_agent_doc`——命令能写任何
+`options.tools` 白名单（没有 `toolkit_exec`/`toolkit_memory`——命令能写任何
 东西，那两个会改共享状态）。**`Role.tools` 只是提示不是强制**，强制必须走 `options.tools`
 （`src/agent.cpp` 的 `tool_allowed_by`）。
 
@@ -4672,7 +4681,8 @@ client_id、也是 topic（`mt_register/<注册名>`、`mt_control/<注册名>/c
 选中内容进输入框、草稿不被吃掉、回车/发送才发出这一轮、单选 radio 只有一个选中、
 多选 checkbox 可多选、答完按钮消失、普通清单不变成按钮、问句在列表后面则变成按钮。
 ⚠️ 断言要按「**最后一条 user 消息**」取，而不是「最后一条消息」：工作区的
-agent.md 是**追加在末尾的 system 消息**，取错了会以为点击没生效。
+（2026-12-19：记忆块与压缩摘要现在在 head 之后的**第二条 system 消息**（稳定区），
+尾块只剩逐轮会变的那几块。）
 
 **基线对照**：同一套 harness 配 `TEA_TEST_WEB_DIR=<HEAD 的 web/>` 跑旧前端 → 5 项红
 （4 项选择控件断言 + harness 因找不到按钮中断），证明这份测试真的在测新东西。

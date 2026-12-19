@@ -37,7 +37,7 @@ namespace tea {
 namespace {
 
 /// The tools a read-only subtask may use. No toolkit_exec (a command can
-/// write anything), no toolkit_memory and no toolkit_agent_doc (they write
+/// write anything), no toolkit_memory (it writes
 /// state the other subtasks share) - the same idea as the queue's read-only
 /// role (sched/planning.py).
 const std::vector<std::string>& read_only_tools() {

@@ -132,7 +132,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
 
   // ---- workspace archive download ----------------------------------------
   // One ZIP with a whole directory of *this device*, so an operator can take the
-  // run data (sessions, trajectories, logs, memory, agent.md) with them without
+  // run data (sessions, trajectories, logs, memory) with them without
   // shelling into the machine. Assembled in memory by src/archive.cpp; the limits
   // there are what keeps a single request from exhausting the device, and files
   // that do not fit are reported in X-Archive-Skipped instead of failing the
@@ -146,7 +146,7 @@ void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
   // One ZIP with everything a workspace needs to be *the same workspace* on
   // another device: every topic (session) with its transcript, the trajectory
   // of every turn, the pictures that were pasted into the conversations, the
-  // memory notes and the workspace's agent.md.
+  // memory notes.
   //
   // The import on the other side keeps whatever is already there: a topic that
   // exists locally is not overwritten. So a bundle can be carried around and
@@ -739,11 +739,16 @@ void ApiServer::Impl::handle_workspace_root_11(const httplib::Request& req, http
   const std::string prompt = agent.build_system_prompt(ws, session, std::string(),
                                                       std::string(), role);
   nlohmann::json j = nlohmann::json::object();
-    // The blocks that change during the conversation are not in the system
-    // prompt any more - they are sent as one message at the end of the
-    // context. The preview shows both, because both are what the model gets.
+    // The request is three parts: the head (stable), the stable region (the
+    // memory of the day, the compact history - it changes once a day and
+    // once per compaction) and the tail (the blocks that change during the
+    // conversation). The preview shows all three, because all three are what
+    // the model gets.
+    const std::string stable = agent.build_stable_region(ws, session);
     const std::string tail = agent.build_tail_block(ws, session);
   j["system_prompt"] = prompt;
+    j["stable_context"] = stable;
+    j["stable_bytes"] = static_cast<long long>(stable.size());
     j["tail_context"] = tail;
     j["tail_bytes"] = static_cast<long long>(tail.size());
   j["role"] = role ? role->to_json() : nlohmann::json();

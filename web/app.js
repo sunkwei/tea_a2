@@ -106,10 +106,6 @@
     /// 文件就发一个 artifacts 事件；这里按 turn 分组，只在这一轮的**最终回答**下面
     /// 列出下载链接。
     artifacts: [], artifactsTruncated: false,
-    agentDoc: {
-      content: '', original: '', path: '', scriptsDir: '', scripts: [],
-      loading: false, touched: false
-    },
     // 「销毁」的预览结果（GET /api/destroy）：tea home + 每个工作区的
     // .tea_agent_run。只在打开确认框时取一次，不缓存。
     destroy: null,
@@ -5011,7 +5007,7 @@
     }));
   }
   /* 删除工作区 = 只把它从索引（workspaces.json）里摘掉。项目目录和其中的
-     .tea_agent_run（会话、记忆、agent.md）都不动，之后重新添加同一路径即可继续用。
+     .tea_agent_run（会话、记忆）都不动，之后重新添加同一路径即可继续用。
      真要删文件的是设置页的「销毁」，那是另一件事（连 tea home 一起清掉）。 */
   function deleteWorkspaceDialog(w) {
     var body = el('div');
@@ -6266,7 +6262,7 @@
   }
 
   /// 下载**这台设备上、这个工作区**的 `.tea_agent_run`（会话 / 轨迹 / 日志 / 记忆 /
-  /// agent.md），服务端打成 zip 传回来。用 fetch + blob 而不是直接跳转：出错时能
+  /// ），服务端打成 zip 传回来。用 fetch + blob 而不是直接跳转：出错时能
   /// 说清原因，而不是让浏览器把一个 JSON 错误体当文件存下来。
   function downloadRunArchive() {
     if (!state.workspace) { toast('请先选择工作区'); return; }
@@ -6299,7 +6295,7 @@
   }
 
   /// 下载这个工作区的「工作区包」：全部主题（会话）+ 每轮的轨迹 + 贴过的图片 +
-  /// 记忆 + agent.md，打成一个 zip。拿到另一台设备上导入，那边的会话列表就多出
+  /// 记忆，打成一个 zip。拿到另一台设备上导入，那边的会话列表就多出
   /// 这些主题，而且 topic id 不变（主题链接还是原来那个）。
   function downloadWorkspaceBundle() {
     if (!state.workspace) { toast('请先选择工作区'); return; }
@@ -6937,7 +6933,6 @@
   /* ---------- 10) 记忆视图 ---------- */
   function loadMemory() {
     if (!state.workspace) return Promise.resolve();
-    loadAgentDoc();                       // 经验文件与记忆一起刷新
     loadKnowledge();                      // 主题页也是记忆的一部分
     return api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/memory').then(function (d) {
       state.memory = d.notes || [];
@@ -6947,65 +6942,6 @@
     }, function (e) { toast('读取记忆失败：' + e.message); });
   }
 
-  /* ---------- 工作区经验 agent.md ---------- */
-  // agent 自己维护、每轮注入 system prompt 的经验文件。这里只做「人也能看/改」：
-  // 编辑框内容与 state.agentDoc.original 比较得出是否有未保存的修改。
-  function loadAgentDoc() {
-    if (!state.workspace) { renderAgentDoc(); return Promise.resolve(); }
-    state.agentDoc.loading = true;
-    renderAgentDoc();
-    var wsid = state.workspace.id;
-    return api('api/workspaces/' + encodeURIComponent(wsid) + '/agent-doc').then(function (d) {
-      if (!state.workspace || state.workspace.id !== wsid) return;   // 期间切了工作区
-      state.agentDoc = {
-        content: d.content || '', original: d.content || '',
-        path: d.relative_path || d.path || '',
-        scriptsDir: d.scripts_dir || '', scripts: d.scripts || [],
-        loading: false, touched: false
-      };
-      renderAgentDoc();
-    }, function (e) {
-      state.agentDoc.loading = false;
-      renderAgentDoc();
-      toast('读取 agent.md 失败：' + e.message);
-    });
-  }
-  function renderAgentDoc() {
-    var doc = state.agentDoc;
-    var editor = $('agent-doc-editor');
-    // touched 由输入事件置位：用户改过就别用服务端内容覆盖（他手里的更新）。
-    // 读取完成、还原、保存成功都会把它复位，编辑器随之跟服务端同步。
-    if (!doc.touched) editor.value = doc.content;
-    $('agent-doc-path').textContent = doc.path;
-    $('agent-doc-path').title = doc.path || '';
-    var dirty = editor.value !== doc.original;
-    var meta = dirty ? '未保存' : (doc.loading ? '读取中…' : fmtBytes(doc.original.length));
-    $('agent-doc-meta').textContent = meta;
-    $('agent-doc-meta').classList.toggle('dirty', dirty);
-    var box = $('agent-doc-scripts');
-    clear(box);
-    if (doc.scripts && doc.scripts.length) {
-      box.appendChild(el('span', null, '可复用脚本（' + (doc.scriptsDir || '.tea_agent_run/scripts/') + '）：'));
-      doc.scripts.forEach(function (s) {
-        var tag = el('span', 's-nm', s.name);
-        tag.title = fmtBytes(s.size) + ' · ' + fmtTime(s.mtime);
-        box.appendChild(tag);
-      });
-    }
-  }
-  function saveAgentDoc() {
-    if (!state.workspace) return;
-    var doc = state.agentDoc;
-    var content = $('agent-doc-editor').value;
-    api('api/workspaces/' + encodeURIComponent(state.workspace.id) + '/agent-doc',
-      { method: 'PUT', body: { content: content } }).then(function () {
-        doc.original = content;
-        doc.content = content;
-        doc.touched = false;
-        renderAgentDoc();
-        toast('agent.md 已保存');
-      }, function (e) { toast('保存失败：' + e.message); });
-  }
   /* ---------- 工作区 system prompt ---------- */
   // 每轮请求都会重新拼 system prompt：这里保存的内容下一次（或本轮下一次
   // 模型请求）就会生效，不需要重启，也不用改会话。
@@ -7069,7 +7005,7 @@
         '当前：默认提示词（编辑框里就是它，改完保存即成为本工作区自定义）'));
     if (sp.effectiveBytes) {
       hint.appendChild(el('span', null, '整段提示词 ' + fmtBytes(sp.effectiveBytes) +
-        ' · ≈' + fmtTokens(sp.estimatedTokens) + ' tokens（含环境、agent.md 等，点「预览」）'));
+        ' · ≈' + fmtTokens(sp.estimatedTokens) + ' tokens（含环境、记忆等，点「预览」）'));
     }
     hint.appendChild(el('span', null, '保存后从下一轮开始生效'));
     if (sp.defaultSource === 'settings.yaml') {
@@ -7463,7 +7399,7 @@
         body.appendChild(el('div', 'destroy-sub', '当前没有已索引的工作区。'));
       }
       body.appendChild(el('div', 'desc',
-        'provider.yaml、workspaces.json、日志、会话、轨迹、记忆、agent.md 都会被删除；' +
+        'provider.yaml、workspaces.json、日志、会话、轨迹、记忆都会被删除；' +
         '项目目录本身不受影响。删除后回到首次运行状态，需要重新上传 provider.yaml。'));
       var err = el('div', 'form-error');
       body.appendChild(err);
@@ -9773,16 +9709,6 @@
     $('role-editor').addEventListener('input', function () {
       state.roles.touched = true;
       renderRoleEditor();
-    });
-    $('agent-doc-save').onclick = saveAgentDoc;
-    $('agent-doc-revert').onclick = function () {
-      state.agentDoc.touched = false;
-      $('agent-doc-editor').value = state.agentDoc.original;
-      renderAgentDoc();
-    };
-    $('agent-doc-editor').addEventListener('input', function () {
-      state.agentDoc.touched = true;
-      renderAgentDoc();
     });
     $('logs-refresh').onclick = loadLogs;
     // ---- 终端 ----

@@ -1199,6 +1199,47 @@ MemoryPrompt Workspace::select_memory_for_prompt(const std::string& focus,
   return out;
 }
 
+std::string Workspace::daily_memory_block() const {
+  // The day is the unit of change: one frozen version per local day, written
+  // to <run_dir>/memory/daily.md and read back byte for byte afterwards.
+  // A note written today shows up in tomorrow's block - the nightly journal
+  // is what moves the day forward.
+  const std::string day = local_date_string(now_ms());
+  const std::string path = path_join(path_join(run_dir_, "memory"), "daily.md");
+  const std::string header = "# tea_agent daily memory (" + day + ")\n";
+
+  {
+    std::string cached;
+    if (read_file(path, &cached) && cached.size() >= header.size() &&
+        cached.compare(0, header.size(), header) == 0) {
+      return cached.substr(header.size());
+    }
+  }
+
+  // The first request of the day builds it. The tiers are ranked by weight
+  // alone (no focus): a block that depends on the question of the moment
+  // would change with every turn, which is exactly what this design removes.
+  const MemoryPrompt selected = select_memory_for_prompt(std::string(), id() + "|" + day);
+  if (selected.truncated_strong > 0) {
+    // The strong notes that did not fit are worth saying out loud: the
+    // operator cannot see them in the prompt and would wonder why.
+    log("warn", "memory: " + std::to_string(selected.strong_total) +
+                    " strong notes, " + std::to_string(selected.strong) +
+                    " fit the prompt budget (truncated " +
+                    std::to_string(selected.truncated_strong) + ")");
+  }
+  {
+    StateLock lock(state_mutex());
+    std::string cached;
+    if (read_file(path, &cached) && cached.size() >= header.size() &&
+        cached.compare(0, header.size(), header) == 0) {
+      return cached.substr(header.size());
+    }
+    write_file_atomic(path, header + selected.text);
+  }
+  return selected.text;
+}
+
 std::vector<nlohmann::json> Workspace::recent_evictions(std::size_t max) const {
   std::vector<nlohmann::json> out;
   std::string data;

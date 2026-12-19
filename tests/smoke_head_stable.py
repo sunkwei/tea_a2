@@ -20,18 +20,25 @@ prompt.  Measured against api.minimax.cn the same day:
 
 So the mock provider here refuses exactly that shape, the way MiniMax does.
 
-**2. The compact history belongs to the tail, not to the head.**
-A summary that changes invalidates the whole prefix cache: changing one
+**2. The head must stay byte-identical.**
+A change in the head invalidates the whole prefix cache: changing one
 character of the head system message dropped the hit rate from 98.9% to 3.5%
-(measured against api.minimax.cn, 2026-12-05).  The summary changes on every
-compaction, so it must travel in the trailing block with the other volatile
-blocks.
+(measured against api.minimax.cn, 2026-12-05).  The head therefore carries
+only the stable parts (persona, role, environment).
+
+The compact history and the memory of the day travel in a **second system
+message** - the stable region right behind the head.  The provider keeps such
+a message inside the cache prefix (byte-identical -> 99.4% hit, measured on
+2026-12-19), so they are read once per compaction and once per day instead
+of on every single request.
 
 What this pins:
 
   * a request that carries no user/assistant text is never sent;
-  * the summary is in the trailing block, and the head does not carry it;
+  * the head carries no compact history and no memory notes;
+  * the stable region carries them;
   * the head is byte-identical before and after a compaction.
+
 
 Usage: python tests/smoke_head_stable.py [path-to-tea_agent-binary]
 """
@@ -138,14 +145,29 @@ class MockProvider(BaseHTTPRequestHandler):
 
 
 def head_of(messages):
-    """The stable head: everything up to the first user message."""
-    out = []
+    """The stable head: the FIRST system message, nothing else.
+
+    The stable region (the memory of the day, the compact history) is a
+    second system message - it changes once a day, not once a turn.
+    """
     for m in messages:
-        if m.get("role") == "user":
-            break
-        c = m.get("content")
-        out.append(c if isinstance(c, str) else json.dumps(c, sort_keys=True))
-    return "\n".join(out)
+        if m.get("role") == "system":
+            c = m.get("content")
+            return c if isinstance(c, str) else json.dumps(c, sort_keys=True)
+    return ""
+
+
+def stable_region(messages):
+    """The second system message: the memory of the day, the summary."""
+    seen = 0
+    for m in messages:
+        if m.get("role") != "system":
+            continue
+        seen += 1
+        if seen == 2:
+            c = m.get("content")
+            return c if isinstance(c, str) else ""
+    return ""
 
 
 def trailing_of(messages):
@@ -238,7 +260,7 @@ providers:
                   all(has_answer(r.get("messages") or []) for r in records),
                   len(records))
 
-            # ---- 2. the summary is in the tail, not the head --------------
+            # ---- 2. the summary is in the stable region, not the head ---
             # A session that was compacted carries a summary.  It must not
             # sit in the head: the head has to stay byte-identical.
             head = head_of(messages)
