@@ -319,6 +319,55 @@ std::string memory_bullet(const std::string& text) {
   return out;
 }
 
+/// The header of the frozen memory block. It names the journal version the
+/// block was built for. The shape is deliberately not the old one (the local
+/// day): a block written by an older build is rebuilt once instead of being
+/// read back with a version it never had.
+const char* const kMemorySnapshotHeader = "# tea_agent memory snapshot (journal ";
+
+std::string memory_snapshot_header(const std::string& version) {
+  return std::string(kMemorySnapshotHeader) + (version.empty() ? "none" : version) + ")\n";
+}
+
+/// Split a block on disk into the version it was built for and its body.
+/// False when the file is not a block of this shape.
+bool memory_snapshot_split(const std::string& text, std::string* version,
+                           std::string* body) {
+  const std::string prefix = kMemorySnapshotHeader;
+  if (text.size() <= prefix.size()) return false;
+  if (text.compare(0, prefix.size(), prefix) != 0) return false;
+  const std::size_t close = text.find(")\n", prefix.size());
+  if (close == std::string::npos) return false;
+  *version = text.substr(prefix.size(), close - prefix.size());
+  if (*version == "none") version->clear();
+  *body = text.substr(close + 2);
+  return true;
+}
+
+/// Did the journal move past the version the block was frozen at? The
+/// version only ever moves forward: a round that wrote an earlier day (a
+/// manual catch-up) must not drag the memory back.
+bool memory_version_advanced(const std::string& candidate, const std::string& stored) {
+  if (candidate.empty()) return false;   // the journal did not advance
+  if (stored.empty()) return true;       // the block was frozen at "none"
+  return candidate > stored;             // YYYY-MM-DD compares as text
+}
+
+/// The journal version the memory block is frozen at: the local day the
+/// nightly round last wrote a page. A round that wrote nothing - or a
+/// journal that never ran - leaves the version empty, and the block stays
+/// where it is.
+std::string memory_journal_version(const NightlyJournalState& state) {
+  if (state.outcome != "written") return std::string();
+  const std::string& date = state.date;
+  if (date.size() != 10 || date[4] != '-' || date[7] != '-') return std::string();
+  for (std::size_t i = 0; i < date.size(); ++i) {
+    if (i == 4 || i == 7) continue;
+    if (date[i] < '0' || date[i] > '9') return std::string();
+  }
+  return date;
+}
+
 /// How much of a hit a search shows. The tool result is sent again with every
 /// later step of the turn, so a search that dumps whole pages would cost more
 /// with every step.
@@ -1200,26 +1249,38 @@ MemoryPrompt Workspace::select_memory_for_prompt(const std::string& focus,
 }
 
 std::string Workspace::daily_memory_block() const {
-  // The day is the unit of change: one frozen version per local day, written
-  // to <run_dir>/memory/daily.md and read back byte for byte afterwards.
-  // A note written today shows up in tomorrow's block - the nightly journal
-  // is what moves the day forward.
-  const std::string day = local_date_string(now_ms());
+  // The nightly journal is what moves the memory forward: the version is
+  // the local day the round last wrote a page. A round that wrote nothing,
+  // or a journal that never ran, leaves the version where it was - so with
+  // the journal switched off the block does not change at all, not even at
+  // midnight.
+  //
+  // Keying the version on the calendar day instead rebuilt the block every
+  // midnight even with the journal off, and every note written during the
+  // day slipped into the prompt without anybody deciding that it should.
   const std::string path = path_join(path_join(run_dir_, "memory"), "daily.md");
-  const std::string header = "# tea_agent daily memory (" + day + ")\n";
+  const std::string version = memory_journal_version(journal_nightly_state());
+  // The sample of the fading tier is drawn with a seed that is stable for a
+  // whole day (docs/memory-design.md 4.4): the same notes come back when
+  // the block is built again. It does not make the prompt churn - the block
+  // is read back from disk byte for byte.
+  const std::string seed = id() + "|" + local_date_string(now_ms());
 
   {
     std::string cached;
-    if (read_file(path, &cached) && cached.size() >= header.size() &&
-        cached.compare(0, header.size(), header) == 0) {
-      return cached.substr(header.size());
+    std::string stored;
+    std::string body;
+    if (read_file(path, &cached) && memory_snapshot_split(cached, &stored, &body) &&
+        !memory_version_advanced(version, stored)) {
+      return body;
     }
   }
 
-  // The first request of the day builds it. The tiers are ranked by weight
-  // alone (no focus): a block that depends on the question of the moment
-  // would change with every turn, which is exactly what this design removes.
-  const MemoryPrompt selected = select_memory_for_prompt(std::string(), id() + "|" + day);
+  // The journal advanced (or there is no block yet): build the new version.
+  // The tiers are ranked by weight alone (no focus): a block that depends on
+  // the question of the moment would change with every turn, which is
+  // exactly what this design removes.
+  const MemoryPrompt selected = select_memory_for_prompt(std::string(), seed);
   if (selected.truncated_strong > 0) {
     // The strong notes that did not fit are worth saying out loud: the
     // operator cannot see them in the prompt and would wonder why.
@@ -1231,11 +1292,13 @@ std::string Workspace::daily_memory_block() const {
   {
     StateLock lock(state_mutex());
     std::string cached;
-    if (read_file(path, &cached) && cached.size() >= header.size() &&
-        cached.compare(0, header.size(), header) == 0) {
-      return cached.substr(header.size());
+    std::string stored;
+    std::string body;
+    if (read_file(path, &cached) && memory_snapshot_split(cached, &stored, &body) &&
+        !memory_version_advanced(version, stored)) {
+      return body;
     }
-    write_file_atomic(path, header + selected.text);
+    write_file_atomic(path, memory_snapshot_header(version) + selected.text);
   }
   return selected.text;
 }

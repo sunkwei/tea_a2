@@ -745,16 +745,20 @@ class Workspace {
   /// sample and the prompt prefix does not churn every turn.
   MemoryPrompt select_memory_for_prompt(const std::string& focus,
                                         const std::string& seed) const;
-  /// The memory block as the prompt sees it: **one frozen version per local
-  /// day**.
+  /// The memory block as the prompt sees it: **one frozen version, and the
+  /// nightly journal is the only thing that moves it forward**.
   ///
   /// The block used to be picked per turn, against the question of the
   /// moment, and it rode in the tail - so it was re-read on every request and
-  /// it changed whenever a note was written. Now it is chosen once a day (no
-  /// focus: the tiers are ranked by weight alone), written to
-  /// `<run_dir>/memory/daily.md` and read back byte for byte afterwards. The
-  /// day is the unit of change: a note written today shows up in tomorrow's
-  /// block, and the nightly journal is what moves the day forward.
+  /// it changed whenever a note was written. Now it is chosen once (no focus:
+  /// the tiers are ranked by weight alone), written to
+  /// `<run_dir>/memory/daily.md` and read back byte for byte afterwards.
+  ///
+  /// The version is the local day the nightly round last wrote a page: a
+  /// round that wrote nothing, or a journal that never ran, leaves the
+  /// version where it was - so with the journal switched off the block does
+  /// not change at all, not even at midnight. A note written today shows up
+  /// in the block the journal freezes next, and not before.
   std::string daily_memory_block() const;
   /// The newest eviction-audit entries, oldest first (max `max`).
   std::vector<nlohmann::json> recent_evictions(std::size_t max) const;

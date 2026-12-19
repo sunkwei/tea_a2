@@ -98,7 +98,14 @@ bool write_file_atomic(const std::string& path, const std::string& data, std::st
   「已挤出」都能查。
 - **老文件直接能用**：没有 `source` / `weight_base` 的条目按「人写的、永久」解释，`GET`
   不改写磁盘；下一次写入才把这些字段固化下来。
-- 回归：`python tests/smoke_memory_weights.py`（见文件头的清单）。
+- **什么时候进提示词**：条目写进 `memory.json` 只是入库，**不是立刻进提示词**。
+  提示词里的是一份**冻结的快照**（`<run_dir>/memory/daily.md`），它的版本键是
+  **夜间日记最后写下的那一天**（`journal_nightly.json` 的 `outcome=written`），不是日历日：
+  日记关着或没跑，快照就**一字不变**；日记写下新的一天，快照才前进一版。
+  版本只进不退（补写更早的一天不会把快照拉回去）。所以当天写的条目要等下一轮日记
+  才进块——这是有意的：记忆自己变，前缀缓存就白费。
+- 回归：`python tests/smoke_memory_weights.py`（见文件头的清单）、
+  `python tests/smoke_memory_daily_freeze.py`（冻结与推进的契约）。
 
 ### system prompt：工作区可编辑的人设
 

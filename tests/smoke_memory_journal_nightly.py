@@ -327,6 +327,10 @@ providers:
                     prompt_text = m.get("content")
         check("the prompt declares the 100-round limit",
               "within 100 rounds" in prompt_text, prompt_text[-300:])
+        # The wall-clock ceiling is declared as well: a limit the model was
+        # never told about is a limit it cannot respect on purpose.
+        check("the prompt declares the 15-minute limit",
+              "within 15 minutes" in prompt_text, prompt_text[-300:])
         if os.path.isfile(page):
             with open(page, encoding="utf-8") as f:
                 check("the page has what the agent wrote",
@@ -388,6 +392,13 @@ providers:
         rb = round_budget()
         check("the round's budget is 100 iterations",
               got_budget and rb.get("max_iterations") == 100, str(rb)[:200])
+        # And 15 minutes of wall clock - under the 20 minutes the operator
+        # asked for. The turn's own deadline is what stops it, not a hope.
+        check("the round's budget is 15 minutes of wall clock",
+              got_budget and rb.get("max_wall_ms") == 15 * 60 * 1000, str(rb)[:200])
+        check("the round's wall clock is under 20 minutes",
+              got_budget and 0 < rb.get("max_wall_ms", 0) <= 20 * 60 * 1000,
+              str(rb)[:200])
         status, payload = call(agent_port, "GET", "/api/workspaces/%s/journal" % wid)
         check("the journal reports the outcome",
               (payload.get("nightly") or {}).get("outcome") == "written",

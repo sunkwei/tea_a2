@@ -939,6 +939,11 @@ constexpr int kNightlyMaxAttempts = 2;
 // it - one constant so the declaration and the ceiling cannot drift apart.
 constexpr int kNightlyMaxIterations = 100;
 
+// The nightly round's ceiling in wall-clock time: 15 minutes. The prompt
+// states it as well, for the same reason as the round count above: a limit
+// the model was never told about is a limit it cannot respect on purpose.
+constexpr int kNightlyMaxWallMs = 15 * 60 * 1000;
+
 int ApiServer::Impl::journal_nightly_attempts(const std::string& workspace_id,
                                               const std::string& day,
                                               const NightlyJournalState& state) {
@@ -1218,7 +1223,8 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
       "- There is no shell and no git in this round, and the repository history is not "
       "searchable here, so a commit id cannot be looked up. Do not try to find one.\n"
       "Hard limit: this round MUST finish within " + std::to_string(kNightlyMaxIterations) +
-      " rounds (model calls). Write the page and stop before the limit is reached - do not keep "
+      " rounds (model calls) and within " + std::to_string(kNightlyMaxWallMs / 60000) +
+      " minutes of wall clock. Write the page and stop before the limit is reached - do not keep "
       "exploring once the page is there. Spend the rounds on what happened, not on checking.";
   // The round is not a stage of the operator's work: it runs under the
   // machine's provider, with the tools it needs and no shell.
@@ -1236,7 +1242,7 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
   // A round has a life of its own: it writes one page and stops. Without a
   // ceiling the 2026-12-01 round was still calling tools after 116 steps, and
   // the check that runs every minute had to keep out of its way.
-  spec.budget.max_wall_ms = 15 * 60 * 1000;
+  spec.budget.max_wall_ms = kNightlyMaxWallMs;
   spec.budget.max_iterations = kNightlyMaxIterations;
   spec.budget.max_tool_calls = kNightlyMaxIterations * 2;
 
