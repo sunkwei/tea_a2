@@ -11,7 +11,8 @@ fresh for every request, so the web UI can edit it without restarting the agent:
     the persona really in effect (the default when there is no override), so the
     UI can show it instead of an empty box;
   * PUT saves the override and the *next* model request starts with it, while the
-    environment block, workspace instructions and agent.md are still appended;
+    environment block and workspace instructions are still appended (agent.md is
+    not injected any more: 2026-12-19 cache decision);
   * an empty/whitespace-only PUT clears the override and brings the default back;
   * the 64 KB cap is enforced instead of silently bloating every request.
 
@@ -190,7 +191,7 @@ providers:
         check("a turn without an override uses the built-in prompt",
               prompt.startswith("You are tea_agent"), prompt[:120])
         check("the environment block follows the persona", "Environment (probed" in prompt)
-        check("agent.md is still appended", "Workspace experience" in prompt)
+        check("agent.md is not injected any more", "Workspace experience" not in prompt)
 
         # ---- save an override, next turn uses it ---------------------------
         marker = "You are a test persona for workspace system prompts."
@@ -213,7 +214,7 @@ providers:
         check("the built-in persona is replaced, not appended",
               "pragmatic software-engineering agent" not in prompt, prompt[:400])
         check("the environment block is still appended", "Environment (probed" in prompt)
-        check("agent.md is still appended", "Workspace experience" in prompt)
+        check("agent.md is not injected any more", "Workspace experience" not in prompt)
 
         status, preview = call(agent_port, "GET", "/api/workspaces/%s/prompt" % wid)
         check("GET /prompt reflects the override",

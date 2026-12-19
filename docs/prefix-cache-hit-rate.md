@@ -213,7 +213,8 @@ r3 里仍复用的 1400 token 从何而来（块粒度？账号内其它条目�
 
 ## 2. 目标
 
-- **G1**：让 tea_a2 的**轮首请求**前缀命中率从 51.9% / 0.1% 提升到 **>= 95%**，且**不依赖预热**。
+- **G1**：让 tea_a2 的 prefix cache 命中率（**token 加权整体**）达到 **99%**（用户 2026-12-19 明确的
+  要求）；其中**轮首请求**前缀命中率从 51.9% / 0.1% 提升到 **>= 95%**，且**不依赖预热**。
 - **G2**：head 的**易变字节归零**——head 在一个 session 内**逐字节不变**，任何一轮、任何时刻取值都相同。
   适用范围（AC-1 的判定前提）：同一 session、**同一 role**、**同一 `allow_paths`**、非排队任务轮，
   且 `system_prompt.md` / `instructions.md` 未被编辑。用户主动改提示词文件、或换 role / 换授权路径，
@@ -296,6 +297,10 @@ r3 里仍复用的 1400 token 从何而来（块粒度？账号内其它条目�
 | **D7** | 断点不可观测（只有 `cached=186`） | 轨迹/日志 | 是 | AC-5 |
 | **D8** | provider 缓存写入有传播延迟 | provider 侧 | 否 | 影响 AC-5 判定窗口 |
 
+> **实施状态（2026-12-19，dev）**：D1、D9、D4 已改内核并构建通过；**agent.md 注入已删除**（用户决策：
+> 文件保留，`toolkit_agent_doc` 按需 `op=read`）；尾块只承载记忆（notes/目录/日记/其它会话近期/任务列表）。
+> 实测与对 99% 的模拟见 §10。
+
 ---
 
 ## 7. 风险
@@ -354,3 +359,60 @@ r3 里仍复用的 1400 token 从何而来（块粒度？账号内其它条目�
 provider `minimax` / `MiniMax-M3.1-Flash`；head 字节偏移取自 2026-12-19 的
 `GET /api/workspaces/ws_2fb59648dfea/prompt`；官方口径取自
 <https://platform.minimax.net.cn/docs/api-reference/text-prompt-caching>（2026-12-19）。
+
+---
+
+## 10. 实施与实测（2026-12-19，dev）
+
+### 10.1 改了什么
+
+- **D1** `src/agent_prompt.cpp`：head 的 `- Free space on the workspace volume:` 整行删除（Q3=d）。
+- **D9** `src/agent_prompt.cpp`：head 的 `allow_paths` 授权行（`allowed_roots_line`）与排队任务上下文块
+  （`This turn works on a QUEUED TASK:`）移入尾块（`build_tail_block`）；head 只留稳定句
+  `- File tools are restricted to the workspace root.`。
+- **agent.md**：`build_tail_block` 不再注入 `Workspace experience` 块（用户 2026-12-19 决策）；
+  文件保留，`toolkit_agent_doc` 改为按需 `op=read`（工具描述已改）。
+- **D4** `src/agent_turn_run.cpp`：`tools_for_request` 整轮返回同一 `tools_json`；预算耗尽由
+  `web_tool_charge` 在调用处返回错误，不再换掉 tools 列表。
+- 测试契约同步：`smoke_memory_tail_block.py`（尾块不再有 agent.md；折叠后 head 仍带记忆）、
+  `smoke_agent_doc.py`（不注入、工具仍提供、`op=read` 仍返回全文）、
+  `smoke_allow_paths.py`（授权行在尾块、head 不带）、`smoke_system_prompt.py`（agent.md 不再追加）。
+  `tests/e2e.ps1` **ALL 159 CHECKS PASSED**。
+
+### 10.2 新实例实测（新二进制，真实 provider minimax / MiniMax-M3.1-Flash）
+
+环境：独立实例（端口 8417，独立 tea-home，仓库内临时工作区；复制 tea_a2 的 memory/journal/settings/
+agent.md 与全部会话文件），继续一个真实长会话（首请求 prompt **78,053 tok**）。读轨迹
+`tokens.prompt / cached`：
+
+| 请求 | prompt | cached | 命中 | 重读税 |
+| --- | --- | --- | --- | --- |
+| 轮 A 首请求（冷） | 78,053 | 128 | 0.16% | 77,925 |
+| 轮 B（无写盘） | 78,073 | 74,112 | **94.93%** | 3,961 |
+| 轮 C（两轮间写 150 MB） | 78,093 | 74,112 | **94.90%** | 3,981 |
+
+- 写盘前后 head 逐字节相同（预览里的 `Session started (UTC)` 行归一化后比对）；
+  head 不含 `Free space` / `allow_paths` / `QUEUED TASK` / `Workspace experience`；尾块不含 agent.md。
+- 尾块拆分（`/prompt` 预览，7,331 字符 ≈ 3,941 tok）：**记忆 notes 5,513 字符（78%，≈3,091 tok）**、
+  其它会话近期 1,141 字符（16%，≈640 tok）、日记指针与写法 374 字符（5%，≈210 tok）。
+- 结论：head 稳定已达标（C1 消除：写盘不再掉命中）；剩余每请求固定重读 = 尾块（3,941 tok）。
+
+### 10.3 对 99% 的模拟（本工作区 15,015 个真实 model step，3.87B prompt token）
+
+修复后 `cached_i = prompt_{i-1} − tail`（与实测 78,053 − 3,941 = 74,112 吻合）：
+
+| 尾块 | tail re-read | 模拟 token 加权命中 |
+| --- | --- | --- |
+| 3,941 tok（当前） | 1.47% | **97.26%** |
+| 3,091（只留 notes） | 1.15% | 97.58% |
+| 2,500 | 0.93% | 97.80% |
+| 2,000 | 0.74% | 97.98% |
+| 1,000 | 0.37% | 98.35% |
+
+损耗拆解（tail=3,941）：新生成 token 0.72%（不可免）+ 尾块重读 1.47% + 压缩/裁剪 reset 0.53% +
+会话首步 0.02%。**tail=0 的天花板 = 98.75%**。
+
+**对 99% 的结论**：删 agent.md 后 78k 上下文上 94.93% → 模型模拟 97.26%，到 99% 还差：
+(a) 尾块压到 ≤ 约 700–1,000 tok（notes 只留必要子集；其它会话近期块等不再常驻）；
+(b) 消除 reset 0.53%（D3 压缩 append-only，属另一项变更）。
+脚本：`.tea_agent_run/tmp/{measure_live,measure_breakdown,simulate_after_fix,decompose_after_fix,prompt_dist}.py`。

@@ -5,9 +5,9 @@ docs/memory-design.md §4.2 sets three rules for the prompt shape:
 
   1. the head carries only the stable parts (persona, role, environment);
   2. everything that changes during a session (the notes, the catalog of the
-     knowledge pages, the task list, agent.md) travels in ONE trailing
-     message, so changing it invalidates the tail of the cache and not the
-     whole conversation;
+     knowledge pages, the task list) travels in ONE trailing message, so
+     changing it invalidates the tail of the cache and not the whole
+     conversation; agent.md is not injected at all any more (2026-12-19);
   3. a gateway that refuses a system message after the history gets the
      block folded back into the head, and the turn still finishes.
 
@@ -265,8 +265,8 @@ providers:
         tail = "\n".join(trailing_system(messages))
         check("there is a trailing block", bool(tail),
               [m.get("role") for m in messages])
-        check("the trailing block carries agent.md",
-              "Workspace experience" in tail and "Pitfalls" in tail, tail[:200])
+        check("the trailing block no longer carries agent.md",
+              "Workspace experience" not in tail and "Pitfalls" not in tail, tail[:200])
         check("the trailing block carries the catalog of the pages",
               "Knowledge pages" in tail and "MQTT Broker" in tail, tail[:300])
         check("the trailing block carries the journal rule",
@@ -318,8 +318,8 @@ providers:
             check("the folded request has no system message after the history",
                   not trailing_system(folded),
                   [m.get("role") for m in folded])
-            check("the folded request still carries agent.md",
-                  "Workspace experience" in first_system(folded),
+            check("the folded head still carries the tail block (the memory notes)",
+                  "the broker is the one" in first_system(folded),
                   first_system(folded)[-200:])
 
     finally:

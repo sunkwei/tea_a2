@@ -19,17 +19,6 @@
 
 namespace tea {
 namespace {
-/// How much of agent.md goes into the system prompt. The file itself is capped
-/// at 32 KB on disk; the prompt only needs the part that changes behaviour, and
-/// a smaller cap keeps the per-turn prompt cache stable and cheap.
-constexpr std::size_t kAgentDocPromptBytes = 6000;
-/// How the budget is split when agent.md is too long for the prompt: the head
-/// (the index) and the tail (the newest entries) both survive, the middle is
-/// dropped. The head used to take the whole budget, which meant the entries
-/// op=append had just added - they land at the end - were the first thing to
-/// disappear.
-constexpr std::size_t kAgentDocHeadBytes = 4000;
-constexpr std::size_t kAgentDocTailBytes = 1600;
 /// How many journal days the tail block points at. The days that have a
 /// page, newest first - the design says "the last three to seven days"
 /// (docs/memory-design.md 2.2). The pointer is one line per day; the page
@@ -140,9 +129,6 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
   out << "- CPUs: " << env.cpu_count;
   if (env.memory_total_bytes > 0) out << ", memory: " << binary_size(env.memory_total_bytes);
   out << "\n";
-  if (workspace.free_bytes() > 0) {
-    out << "- Free space on the workspace volume: " << binary_size(workspace.free_bytes()) << "\n";
-  }
 
   const std::string active_shell = st.shell.empty() ? default_shell() : st.shell;
   out << "- toolkit_exec shell: " << active_shell;
@@ -168,14 +154,10 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
            "Prefer staying inside the workspace unless the task really needs another "
            "path, and never modify anything outside it without being asked.\n";
   } else {
-    out << "- File tools are restricted to the workspace root";
-    const std::string extra = allowed_roots_line(workspace);
-    if (!extra.empty()) {
-      out << ", plus the directories this turn was given";
-      out << extra;
-    } else {
-      out << ".\n";
-    }
+    // The stable half only: the per-turn grant (allow_paths) rides in the
+    // tail block (docs/prefix-cache-hit-rate.md D9), or a granted directory
+    // would change the head and throw the whole prefix away.
+    out << "- File tools are restricted to the workspace root.\n";
   }
   if (!session.info.created_at.empty()) {
     out << "- Session started (UTC): " << session.info.created_at << "\n";
@@ -238,23 +220,9 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
 
 
 
-  // A turn that works on a queued task. The model has to know: without this it
-  // treats the work as an ordinary question, never reports progress, and never
-  // asks the user when it is stuck - the task record then says "0%" for the
-  // whole run and the scheduler has nothing to watch.
-  if (!task_context.empty()) {
-    out << "\nThis turn works on a QUEUED TASK: " << task_context << "\n";
-    out << "The work was put in a queue to be done later; a scheduler started it when the "
-           "provider had quota left. Two things follow from that:\n";
-    out << "  * Report on the task with toolkit_task (op=update): progress=0-100 and a one-line "
-           "note of what you just did. That report is what the task server records and shows - "
-           "without it the task looks like nothing happened.\n";
-    out << "  * If the work cannot go on without the user, report it with "
-           "needs_confirmation=true and your question. The task then waits for an answer instead "
-           "of being marked done - say what you need and stop there.\n";
-    out << "Do the work as if the user had asked for it right now: the queue says when it "
-           "starts, not what it is.\n";
-  }
+  // The queued-task context is per turn as well; it moved to the tail block
+  // with the allow_paths grant (docs/prefix-cache-hit-rate.md D9).
+  (void)task_context;
   return out.str();
 }
 
@@ -276,42 +244,11 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
     out << session.summary << "\n";
   }
 
-  // The experience log: unlike instructions.md (the user's rules, cached for
-  // the process lifetime) this file is written by the agent, so it is read
-  // fresh on every turn. It is injected even when empty, together with the
-  // rule for maintaining it - an empty file that nobody is told about never
-  // gets used.
-  {
-    bool doc_truncated = false;
-    std::string doc = workspace.load_agent_doc(&doc_truncated);
-    doc = trim(doc);
-    if (doc.size() > kAgentDocPromptBytes) {
-      // The head AND the tail both survive. The head holds the index (what is
-      // where); the tail holds the newest entries - and op=append writes to the
-      // tail, so a head-only cut hid every entry the model had just added.
-      // Only the middle goes: it is the part a reader can look up on demand.
-      std::string head = truncate_utf8(doc, kAgentDocHeadBytes, nullptr);
-      std::string tail = truncate_utf8_tail(doc, kAgentDocTailBytes);
-      doc = head + "\n... [agent.md: 中段省略（超出注入预算）；完整文件用 toolkit_agent_doc 读] ...\n" +
-            tail;
-      doc_truncated = true;
-    }
-    out << "Workspace experience (`.tea_agent_run/agent.md`, maintained by you across sessions)\n";
-    if (doc.empty()) {
-      out << "(empty so far)\n";
-    } else {
-      out << doc << "\n";
-    }
-    out << "Keep it an INDEX, not a document: one line per entry - a short description and "
-           "**where the detail lives** (a file, a section heading, a script path). The detail "
-           "belongs in the place you point at, not in here: this file is injected into every "
-           "turn, so a paragraph written here is paid for on every turn. When you learn "
-           "something, append one line with toolkit_agent_doc (op=append) naming the detail's "
-           "home; put reusable scripts under `.tea_agent_run/scripts/` and point at them here. "
-           "Merge or drop stale entries instead of piling up history.";
-    if (doc_truncated) out << " (The copy above is truncated.)";
-    out << "\n";
-  }
+  // agent.md (the workspace experience log) is deliberately NOT injected: it
+  // is the most volatile block of the tail and was measured at 1133 tokens
+  // (39% of the tail block, rewritten in 34% of turns) on the 2026-12-19
+  // production sample. The durable memory notes below are the only memory
+  // that rides in the tail (user decision, docs/prefix-cache-hit-rate.md).
 
   // The focus of this turn: the question that was asked. It decides which
   // notes are relevant and which pages come first in the catalog.
@@ -343,6 +280,34 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
                               " strong notes, " + std::to_string(memory.strong) +
                               " fit the prompt budget (truncated " +
                               std::to_string(memory.truncated_strong) + ")");
+  }
+
+  // Per-turn facts that used to ride in the head: a granted extra directory
+  // (allow_paths) and the queued-task context. Both change from turn to turn,
+  // and a head that changes throws the whole prefix cache away
+  // (docs/prefix-cache-hit-rate.md D9). The tail is re-read every request
+  // anyway, so they cost nothing extra here.
+  const std::string extra_roots = allowed_roots_line(workspace);
+  if (!extra_roots.empty()) {
+    out << "\n" << extra_roots;
+  }
+
+  // A turn that works on a queued task. The model has to know: without this it
+  // treats the work as an ordinary question, never reports progress, and never
+  // asks the user when it is stuck - the task record then says "0%" for the
+  // whole run and the scheduler has nothing to watch.
+  if (!task_context.empty()) {
+    out << "\nThis turn works on a QUEUED TASK: " << task_context << "\n";
+    out << "The work was put in a queue to be done later; a scheduler started it when the "
+           "provider had quota left. Two things follow from that:\n";
+    out << "  * Report on the task with toolkit_task (op=update): progress=0-100 and a one-line "
+           "note of what you just did. That report is what the task server records and shows - "
+           "without it the task looks like nothing happened.\n";
+    out << "  * If the work cannot go on without the user, report it with "
+           "needs_confirmation=true and your question. The task then waits for an answer instead "
+           "of being marked done - say what you need and stop there.\n";
+    out << "Do the work as if the user had asked for it right now: the queue says when it "
+           "starts, not what it is.\n";
   }
 
   // The catalog of the knowledge pages: one line per page, the ones that

@@ -302,29 +302,16 @@ void TurnRunner::prepare_tools() {
     }
     tools_json = kept;
   }
-  // The copy without the web tools belongs to this list: it is built again
-  // when the list changes.
-  tools_json_no_web = nlohmann::json();
   };
   build_tools();
 
-  // Once the billed web-tool budget for this turn is spent, stop advertising
-  // them: an error result alone invites the model to retry, which is slow and
-  // (per call billing) expensive.
-  tools_for_request = [this]() -> const nlohmann::json& {
-    const int budget = st.web_tool_max_calls_per_turn;
-    if (budget <= 0 || web_tool_calls < budget) return tools_json;
-    if (tools_json_no_web.is_null()) {
-      tools_json_no_web = nlohmann::json::array();
-      for (std::size_t i = 0; i < tools_json.size(); ++i) {
-        const nlohmann::json& t = tools_json[i];
-        const std::string name = t["function"]["name"].get<std::string>();
-        if (name == "toolkit_search" || name == "toolkit_fetch") continue;
-        tools_json_no_web.push_back(t);
-      }
-    }
-    return tools_json_no_web;
-  };
+  // The tool list is part of the cached prefix (tools -> system prompt ->
+  // messages, docs/prefix-cache-hit-rate.md 1.9): it has to stay
+  // byte-identical for the whole turn. When the billed web-tool budget is
+  // spent the CALL answers with the budget error (web_tool_charge,
+  // src/tools_web.cpp) - the advertised list is NOT narrowed any more:
+  // swapping it mid-turn threw the prefix cache away (AC-6).
+  tools_for_request = [this]() -> const nlohmann::json& { return tools_json; };
 
   // 一轮跑到模型自己收尾为止，或者跑到预算用完为止。预算在下面三处生效：
   // 迭代次数、工具调用次数、墙钟（和 token 上限）。到点是**正常结束**，

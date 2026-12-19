@@ -3,17 +3,19 @@
 
 The file is the counterpart of "memory" for *how this project is worked on*:
 pitfalls hit, non-obvious commands, scripts a session wrote under
-`.tea_agent_run/scripts/`. It is injected into the system prompt of every turn
-and maintained by the agent through `toolkit_agent_doc`.
+`.tea_agent_run/scripts/`. It is NOT injected into the prompt any more (the
+2026-12-19 cache decision: the durable memory notes are the memory that
+rides in the tail block); the agent maintains it through `toolkit_agent_doc`
+and reads it on demand with op=read.
 
 What this pins:
 
   * `agent.md` is seeded (with its section template) when a workspace is opened,
     and `.tea_agent_run/scripts/` exists next to it;
-  * every model request carries the document in its system prompt, so the model
-    starts each turn knowing what earlier sessions learned;
-  * `toolkit_agent_doc` op=append writes a dated entry on disk and shows up in
-    the *next* request's system prompt (no restart needed);
+  * the model request does NOT carry the document (neither the head nor the
+    tail block), so the prefix cache is not touched by an append;
+  * `toolkit_agent_doc` op=append writes a dated entry on disk at once (no
+    restart needed, and it is not injected into the prompt);
   * op=read returns the document, op=replace rewrites it, op=scripts lists what
     is in the scripts directory;
   * an append that would push the file past its 32 KB cap fails with a message
@@ -224,16 +226,18 @@ providers:
               seeded[:120])
         check("the reusable-script directory exists", os.path.isdir(scripts_dir), scripts_dir)
 
-        # ---- injected into every request -----------------------------------
+        # ---- no longer injected into every request -------------------------
         before = len(MockProvider.records)
         events = run_turn(agent_port, wid, "plain")
         check("plain turn finished", any(e.get("type") == "done" for e in events), events[-2:])
         first_prompt = system_prompt(MockProvider.records[before])
-        check("the system prompt carries agent.md",
-              "Workspace experience" in first_prompt and "## Pitfalls" in first_prompt,
+        check("the system prompt does not carry agent.md",
+              "Workspace experience" not in first_prompt and "## Pitfalls" not in first_prompt,
               first_prompt[-200:])
-        check("the system prompt says how to maintain it",
-              "toolkit_agent_doc" in first_prompt and ".tea_agent_run/scripts/" in first_prompt)
+        first_tools = [t.get("function", {}).get("name")
+                       for t in (MockProvider.records[before].get("tools") or [])]
+        check("toolkit_agent_doc is still offered", "toolkit_agent_doc" in first_tools,
+              first_tools)
 
         # ---- append happens mid-turn and is visible next turn --------------
         events = run_turn(agent_port, wid, "append")
@@ -242,10 +246,10 @@ providers:
         text = open(doc_path, encoding="utf-8").read()
         check("the entry is on disk with a date",
               "pytest needs `python3 -m pytest -q` here" in text and "- 20" in text, text[-240:])
-        # The follow-up request of the same turn must already see it.
+        # It is NOT injected into the prompt any more: it is read on demand.
         follow_up_prompt = system_prompt(MockProvider.records[-1])
-        check("the same turn's follow-up request sees the new entry",
-              "pytest needs `python3 -m pytest -q` here" in follow_up_prompt,
+        check("the new entry is not injected into the prompt",
+              "pytest needs `python3 -m pytest -q` here" not in follow_up_prompt,
               follow_up_prompt[-300:])
 
         # ---- read / replace / scripts --------------------------------------
@@ -270,21 +274,26 @@ providers:
         check("the rewritten document is what was written",
               "rewritten by the test" in text and "pytest needs" not in text, text)
 
-        # ---- over budget: the head AND the tail both reach the prompt ------
-        # op=append writes at the END of the file, so a cut that keeps only the
-        # head would hide every entry the model had just written.
+        # ---- a big file never leaks into the prompt -------------------------
+        # agent.md is not injected (2026-12-19 decision); a file past the old
+        # 6 KB injection budget must stay out of the prompt, and op=read still
+        # returns the whole of it.
         events = run_turn(agent_port, wid, "bigdoc")
         r = tool_results(events).get("toolkit_agent_doc")
         check("the big append succeeds", r is not None and r.get("ok"), r)
         size = os.path.getsize(doc_path)
-        check("the file is over the prompt budget", size > 6000, size)
+        check("the file is over the old prompt budget", size > 6000, size)
         cut_prompt = system_prompt(MockProvider.records[-1])
-        check("the head of agent.md reaches the prompt",
-              "## Pitfalls" in cut_prompt, cut_prompt[:200])
-        check("the newest entry (the tail) reaches the prompt too",
-              "TAIL_ONLY_MARKER" in cut_prompt, cut_prompt[-300:])
-        check("only the middle is dropped",
-              "MIDDLE_ONLY_MARKER" not in cut_prompt, cut_prompt[:200])
+        check("a big agent.md stays out of the prompt",
+              "HEAD_FILLER" not in cut_prompt and "MIDDLE_ONLY_MARKER" not in cut_prompt
+              and "TAIL_ONLY_MARKER" not in cut_prompt, cut_prompt[:200])
+        events = run_turn(agent_port, wid, "read")
+        r = tool_results(events).get("toolkit_agent_doc")
+        check("op=read returns the whole big document",
+              r is not None and r.get("ok")
+              and "HEAD_FILLER" in r.get("output", "")
+              and "TAIL_ONLY_MARKER" in r.get("output", ""),
+              (r or {}).get("output", "")[:200])
 
         # ---- the size cap is enforced, not silently ignored -----------------
         events = run_turn(agent_port, wid, "overflow")
@@ -314,8 +323,8 @@ providers:
         check("the hand-edited content is on disk", text == "# hand edited\n\n- keep it short\n", text)
         before = len(MockProvider.records)
         run_turn(agent_port, wid, "plain")
-        check("the edit is visible to the next turn",
-              "keep it short" in system_prompt(MockProvider.records[before]))
+        check("the hand edit is not injected into the prompt",
+              "keep it short" not in system_prompt(MockProvider.records[before]))
 
         status, err = call(agent_port, "PUT", "/api/workspaces/%s/agent-doc" % wid,
                            {"content": "Y" * (33 * 1024)})

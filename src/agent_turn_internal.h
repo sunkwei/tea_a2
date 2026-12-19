@@ -116,7 +116,6 @@ struct TurnRunner {
   std::function<void(const nlohmann::json&)> emit_all;
   int web_tool_calls = 0;
   nlohmann::json tools_json;
-  nlohmann::json tools_json_no_web;
   std::function<void()> build_tools;
   std::function<const nlohmann::json&()> tools_for_request;
   std::function<long long()> tokens_used;

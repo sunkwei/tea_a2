@@ -12,8 +12,9 @@ What this pins:
   * without the grant, a path outside the workspace is refused;
   * with it, the same path is read;
   * the grant does not leak into the next turn;
-  * the system prompt tells the model what it may reach (a model that does not
-    know refuses, or wastes turns finding out).
+  * the tail block tells the model what it may reach (a model that does not
+    know refuses, or wastes turns finding out) - and the head stays free of
+    the per-turn grant, so the prefix cache survives.
 
 Usage: python3 tests/smoke_allow_paths.py [path-to-tea_agent-binary]
 """
@@ -136,6 +137,14 @@ def system_prompt(request):
     return ""
 
 
+def tail_block(request):
+    """The trailing system message: the per-turn block (docs/memory-design.md 4.2)."""
+    for m in reversed(request.get("messages") or []):
+        if m.get("role") == "system":
+            return m.get("content") or ""
+    return ""
+
+
 def main():
     binary = (sys.argv[1] if len(sys.argv) > 1
               else os.path.join(REPO_ROOT, "build", "bin", "tea_agent"))
@@ -209,8 +218,11 @@ providers:
         check("the same path is read when the turn is granted it",
               "the file outside the workspace" in out, out[:200])
         prompt = system_prompt(MockProvider.records[-1])
-        check("the prompt tells the model about the extra directory",
-              outside_dir in prompt and "may also access" in prompt, prompt[-400:])
+        tail = tail_block(MockProvider.records[-1])
+        check("the tail block tells the model about the extra directory",
+              outside_dir in tail and "may also access" in tail, tail[-400:])
+        check("the head does not carry the per-turn grant",
+              outside_dir not in prompt and "may also access" not in prompt, prompt[-400:])
 
         # ---- the grant does not leak into the next turn ---------------------
         events = run_turn(port, wid, "read " + secret)

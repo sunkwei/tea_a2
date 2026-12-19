@@ -15,10 +15,12 @@ namespace tea {
 //
 // agent.md is the workspace's experience log: what the agent learned about THIS
 // project and would want to know next session (pitfalls, non-obvious commands,
-// scripts it wrote, conventions). It is injected into the system prompt on every
-// turn, which is why appends are capped: a runaway log would silently eat the
-// context window. op=replace exists so the model can compact the file instead of
-// growing it forever.
+// scripts it wrote, conventions). It is NOT injected into the prompt any more
+// (2026-12-19 cache decision: the durable memory notes are the only memory that
+// rides in the tail block) - the model reads it on demand with op=read. Appends
+// are still capped because a runaway log would blow up op=read and any caller
+// that does pull it in; op=replace exists so the model can compact the file
+// instead of growing it forever.
 
 namespace {
 
@@ -120,13 +122,15 @@ std::vector<ToolDef> agent_doc_tool_defs() {
   };
 add("toolkit_agent_doc",
       "Read and maintain THIS workspace's experience log at .tea_agent_run/agent.md. It is "
-      "injected into your system prompt every turn and survives across sessions, so it is where "
-      "durable, project-specific knowledge belongs: pitfalls you hit, non-obvious build/test "
-      "commands, scripts you wrote under .tea_agent_run/scripts/, conventions to follow next "
-      "time. Not for user preferences or one-off task state - use toolkit_memory for those. "
+      "NOT injected into the prompt any more (the durable memory notes are): read it with "
+      "op=read when you want what earlier sessions learned about this workspace. It survives "
+      "across sessions, so it is where durable, project-specific knowledge belongs: pitfalls "
+      "you hit, non-obvious build/test commands, scripts you wrote under "
+      ".tea_agent_run/scripts/, conventions to follow next time. Not for user preferences or "
+      "one-off task state - use toolkit_memory for those (those notes ARE injected). "
       "Keep it an INDEX, not a document: one line per topic - a short description and WHERE THE "
-      "DETAIL LIVES (a file, a section heading, a memory note). A paragraph written here is "
-      "injected into every turn; the detail belongs in the place you point at. "
+      "DETAIL LIVES (a file, a section heading, a memory note); the detail belongs in the place "
+      "you point at. "
       "op=read returns the document; op=append adds one dated entry; op=replace rewrites the "
       "whole document (use it to merge/drop stale entries when appending complains about the "
       "size limit); op=scripts lists reusable scripts. 读取/维护工作区经验文件 agent.md。",
