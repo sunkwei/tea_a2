@@ -4,6 +4,7 @@
 /// history.
 #include "agent.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <set>
 #include <sstream>
@@ -151,7 +152,26 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
     if (m.role == "user") ++user_turns;
   }
   std::reverse(tail.begin(), tail.end());
-  while (!tail.empty() && tail.front().role != "user") tail.erase(tail.begin());
+  // The window should begin with a user message: whole turns stay together
+  // and no tool result is left without the call it answers. A single long
+  // turn has none in reach once the ceiling cuts the window; erasing to a
+  // user message there empties the whole window and leaves the model with
+  // the opening question alone (2026-12-20: a 679k-token window fell to 13k
+  // and the model repeated the same git status for 260 rounds). When no
+  // user message is in reach, only the leading tool results whose call was
+  // cut off go - a provider rejects a tool result whose call is missing.
+  std::size_t first_user = tail.size();
+  for (std::size_t i = 0; i < tail.size(); ++i) {
+    if (tail[i].role == "user") {
+      first_user = i;
+      break;
+    }
+  }
+  if (first_user < tail.size()) {
+    tail.erase(tail.begin(), tail.begin() + static_cast<std::ptrdiff_t>(first_user));
+  } else {
+    while (!tail.empty() && tail.front().role == "tool") tail.erase(tail.begin());
+  }
 
   if (tail.empty() && !session.messages.empty()) {
     // One message alone exceeds the budget; keep it but trim it to fit.
@@ -295,9 +315,26 @@ std::size_t Agent::fold_split(const Workspace& workspace, const Session& session
     // start the window at the next user message.
     keep_from = start;
   } else {
-    // The tail is the turn that is still running: keep it whole.
-    while (keep_from > session.summary_upto && session.messages[keep_from].role != "user") {
-      --keep_from;
+    // The tail is the turn that is still running: keep it whole from its
+    // user message when that one is inside the live range. When the live
+    // range begins at the question itself (one long turn; summary_upto sits
+    // on its user message) there is no user boundary to walk back to: the
+    // token boundary stands - walked off any leading tool results whose
+    // call would be folded away (a provider rejects a tool result with no
+    // call). Before 2026-12-20 this returned 0 here, so a long single turn
+    // could never compact: pressure was logged every round and the context
+    // grew to 1.3M tokens until it was cut down to the question alone.
+    std::size_t back = keep_from;
+    while (back > session.summary_upto && session.messages[back].role != "user") {
+      --back;
+    }
+    if (back > session.summary_upto) {
+      keep_from = back;
+    } else {
+      while (keep_from < total && session.messages[keep_from].role == "tool") {
+        ++keep_from;
+      }
+      if (keep_from >= total) return 0;
     }
   }
   if (keep_from <= session.summary_upto) return 0;  // nothing to fold

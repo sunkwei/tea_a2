@@ -392,6 +392,32 @@ providers:
               types2)
         check("the provider never had to reject a request",
               rejected["grow"] == 0, rejected)
+
+        # ---- 3. a single long turn compacts --------------------------------
+        # One turn only: the live range begins at the person's question, so
+        # the kept window has no user message to start from once the pressure
+        # check fires mid-turn. Before 2026-12-20 fold_split walked back to
+        # the question, found it at summary_upto and returned 0 - the log
+        # printed "compaction: pressure" every round and never compacted, the
+        # context grew to 1.3M tokens and the window was cut down to the
+        # question alone (the model then repeated the same tool call for 260
+        # rounds). This pins the fold: the turn compacts while it runs.
+        session3 = call(port, "POST", "/api/workspaces/%s/sessions" % wid,
+                        {"title": "solo"})[1]["id"]
+        types3 = turn(port, wid, session3, "grow", "WORK solo " + "s" * 24000)
+        check("a long single turn finished",
+              "done" in types3 and "error" not in types3, types3)
+        check("a long single turn compacted while it ran", "compaction" in types3, types3)
+        sess_file3 = os.path.join(ws_dir, ".tea_agent_run", "sessions", "%s.json" % session3)
+        summary3 = ""
+        upto3 = 0
+        if os.path.exists(sess_file3):
+            with open(sess_file3, "r", encoding="utf-8") as fh:
+                data3 = json.load(fh)
+            summary3 = data3.get("summary") or ""
+            upto3 = data3.get("summary_upto") or 0
+        check("the single-turn summary is stored",
+              bool(summary3.strip()) and upto3 > 0, (upto3, summary3[:80]))
     finally:
         try:
             proc.terminate()
