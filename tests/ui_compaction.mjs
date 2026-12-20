@@ -202,7 +202,11 @@ providers:
   check('a fresh session has no compaction marker', (await notices()) === '', await notices());
 
   // Two long turns: the second one crosses the pressure trigger.
-  const pad = 'x'.repeat(400);
+  // Since 2026-12-19 the trigger is 65% of the model window (0.65 * 1500 =
+  // 975 tokens): one turn (~550 tokens) stays below it, two turns (~1100)
+  // cross it. 400 chars was sized for the old budget-based threshold (~195)
+  // and never reached the new one.
+  const pad = 'x'.repeat(1600);
   await sendMessage('第一轮 ' + pad);
   // Wait for the turn to be *over*: a message sent while a turn runs is
   // queued, and a queued message never makes a turn of its own.
