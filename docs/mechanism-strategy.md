@@ -258,7 +258,7 @@ POST /api/turns/{turn_id}/approvals/ap_… {"decision":"allow_once|allow_always|
 ### M5 能力清单 【该做，少写胶水】—— ✅ 0.19.2 做了
 
 > **落地情况（0.19.2）**：`GET /api/capabilities` 已经在了，`features` 里的每个键都是
-> 实打实的开关（`async_turns` / `turn_handles` 真的能用，`approvals` / `idempotency` /
+> 实打实的开关（`async_turns` / `turn_handles` / `approvals` / `exec_fence` 真的能用，`idempotency` /
 > `exec_fence` 确实还没有）。队列（`sched/task_server.py`）**读它降级**：读不到就用
 > 版本号兜底（更老的 agent 连这个接口都没有）。
 
@@ -270,7 +270,7 @@ POST /api/turns/{turn_id}/approvals/ap_… {"decision":"allow_once|allow_always|
 ```jsonc
 GET /api/capabilities
 {"version":"0.18.5","git_hash":"…",
- "features":{"async_turns":true,"limits":true,"approvals":false,
+ "features":{"async_turns":true,"limits":true,"approvals":true,
              "policy":false,"idempotency":false,"exec":false,"mcp":true},
  "limits":{"max_active_turns":24,"max_subscribers":8,"max_tool_output":131072},
  "routes":[{"method":"POST","path":"/api/chat","since":"0.18.0"}]}

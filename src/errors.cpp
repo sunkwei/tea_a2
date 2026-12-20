@@ -52,6 +52,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"invalid_mcp_config", 400, false, 0,
                       "the MCP configuration was not accepted (the running servers are untouched)",
                       "the message says what is wrong with mcp.yaml"});
+  entries.push_back({"invalid_policy", 400, false, 0,
+                      "the policy of the turn was not accepted (the turn did not start)",
+                      "the message says which rule or key is wrong"});
   entries.push_back({"list_failed", 400, false, 0,
                       "the list could not be built",
                       "check the filters in the request"});
@@ -133,6 +136,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"unknown_turn", 404, false, 0,
                       "no turn with this id is known here",
                       "the id may be from another machine, or the handle was dropped"});
+  entries.push_back({"unknown_approval", 404, false, 0,
+                      "no approval with this id is waiting on this turn",
+                      "the approval was already decided, timed out, or the turn is over"});
   entries.push_back({"already_exists", 409, false, 0,
                       "this workspace already has something with that name",
                       "edit the one that is there, or pick another name"});
@@ -142,6 +148,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"fixed_by_cli", 409, false, 0,
                       "this is set on the command line and cannot be changed here",
                       "change it in the service unit and restart"});
+  entries.push_back({"already_decided", 409, false, 0,
+                      "this approval was already decided",
+                      "a decision counts once; the answer is in the turn's stream"});
   entries.push_back({"idempotency_conflict", 409, false, 0,
                       "this idempotency key was already used for a different request",
                       "use a new key, or send exactly the request the key was used for"});

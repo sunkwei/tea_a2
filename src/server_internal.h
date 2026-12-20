@@ -1068,6 +1068,9 @@ struct TurnSpec {
   std::string task_context;
   std::vector<std::string> allow_paths;
   ExecPolicy exec_policy;
+  /// The approval rules of this turn (see approval.h). Empty => nothing is
+  /// gated.
+  ApprovalPolicy approval_policy;
   nlohmann::json knob_overrides = nlohmann::json::object();
   TurnBudget budget;
   /// The chain of tea_a2 instances this turn belongs to, ending with this one.
@@ -1330,6 +1333,104 @@ struct ChatTurn {
     return out;
   }
 
+  /// One approval this turn is waiting for: the action is held at the gate
+  /// until a person decides it. See approval.h.
+  struct PendingApproval {
+    std::string approval_id;
+    std::string tool;
+    std::string rule_id;
+    std::string reason;
+    nlohmann::json arguments;
+    long long timeout_ms = 0;
+    std::string expires_at;
+    bool decided = false;
+    ApprovalOutcome outcome = ApprovalOutcome::kDeny;
+  };
+  mutable std::mutex approval_mu;
+  std::condition_variable approval_cv;
+  std::map<std::string, std::shared_ptr<PendingApproval>> pending_approvals;
+
+  /// The gate the turn waits at. The request is already published as a
+  /// frame by the agent; here it is registered, waits for a person, and
+  /// returns what they decided. No answer before the deadline => kTimeout;
+  /// the turn being stopped => kCancelled. Either way the action does not
+  /// run.
+  ApprovalOutcome await_approval(const ApprovalRequest& request) {
+    auto pending = std::make_shared<PendingApproval>();
+    pending->approval_id = request.approval_id;
+    pending->tool = request.tool;
+    pending->rule_id = request.rule_id;
+    pending->reason = request.reason;
+    pending->arguments = request.arguments;
+    pending->timeout_ms = request.timeout_ms;
+    pending->expires_at =
+        iso8601_from_unix((now_ms() + request.timeout_ms) / 1000);
+    {
+      std::lock_guard<std::mutex> lock(approval_mu);
+      pending_approvals[request.approval_id] = pending;
+    }
+    const int64_t deadline = now_ms() + request.timeout_ms;
+    ApprovalOutcome outcome = ApprovalOutcome::kTimeout;
+    {
+      std::unique_lock<std::mutex> lock(approval_mu);
+      for (;;) {
+        if (pending->decided) {
+          outcome = pending->outcome;
+          break;
+        }
+        if (cancel.load()) {
+          outcome = ApprovalOutcome::kCancelled;
+          break;
+        }
+        const int64_t left = deadline - now_ms();
+        if (left <= 0) {
+          outcome = ApprovalOutcome::kTimeout;
+          break;
+        }
+        approval_cv.wait_for(lock, std::chrono::milliseconds(left < 100 ? left : 100));
+      }
+      pending_approvals.erase(request.approval_id);
+    }
+    return outcome;
+  }
+
+  /// The decision of a person (or of whoever drives the turn): 200 when this
+  /// call decided it, 404 when no such approval is waiting, 409 when it was
+  /// already decided. `rule_id` is the rule that asked (for "always allow").
+  int resolve_approval(const std::string& approval_id, ApprovalOutcome outcome,
+                       std::string* rule_id) {
+    std::lock_guard<std::mutex> lock(approval_mu);
+    auto it = pending_approvals.find(approval_id);
+    if (it == pending_approvals.end()) return 404;
+    const std::shared_ptr<PendingApproval>& pending = it->second;
+    if (pending->decided) return 409;
+    pending->decided = true;
+    pending->outcome = outcome;
+    if (rule_id != nullptr) *rule_id = pending->rule_id;
+    approval_cv.notify_all();
+    return 200;
+  }
+
+  /// The approvals a turn is waiting for right now (for the status handle).
+  nlohmann::json pending_approvals_json() const {
+    nlohmann::json list = nlohmann::json::array();
+    std::lock_guard<std::mutex> lock(approval_mu);
+    for (auto it = pending_approvals.begin(); it != pending_approvals.end(); ++it) {
+      const std::shared_ptr<PendingApproval>& one = it->second;
+      if (one->decided) continue;
+      nlohmann::json j = nlohmann::json::object();
+      j["approval_id"] = one->approval_id;
+      j["tool"] = one->tool;
+      j["rule_id"] = one->rule_id;
+      j["reason"] = one->reason;
+      j["arguments"] = one->arguments;
+      j["timeout_ms"] = one->timeout_ms;
+      j["expires_at"] = one->expires_at;
+      list.push_back(j);
+    }
+    return list;
+  }
+
   /// The handle's status: what `GET /api/turns/<id>` answers. It is the
   /// answer to "how did it go?" without replaying the stream: the state, the
   /// result, the usage, the metrics and the files that changed.
@@ -1362,6 +1463,10 @@ struct ChatTurn {
         // The error frame carries the message; the done frame does not.
         if (outcome.contains("message")) j["error"] = outcome["message"];
       }
+    }
+    {
+      const nlohmann::json waiting = pending_approvals_json();
+      if (!waiting.empty()) j["pending_approvals"] = waiting;
     }
     if (with_files) {
       const nlohmann::json changed = changed_files();
@@ -2009,6 +2114,7 @@ struct ApiServer::Impl {
   void handle_chat_root_3(const httplib::Request& req, httplib::Response& res);
   void handle_chat_turn(const httplib::Request& req, httplib::Response& res);
   void handle_chat_attach(const httplib::Request& req, httplib::Response& res);
+  void handle_chat_approval(const httplib::Request& req, httplib::Response& res);
   void handle_chat_stop(const httplib::Request& req, httplib::Response& res);
   void handle_chat_queue(const httplib::Request& req, httplib::Response& res);
   void handle_chat_queue_2(const httplib::Request& req, httplib::Response& res);

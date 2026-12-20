@@ -580,8 +580,8 @@ providers:
                   "async_turns", "turn_handles", "limits", "policy", "idempotency",
                   "exec_fence", "task_context", "task_reports", "turn_artifacts",
                   "turn_checkpoint", "turn_recovery")), features)
-        check("approvals stays false (the queue asks, not the agent)",
-              features.get("approvals") is False, features)
+        check("the agent declares the approval gate",
+              features.get("approvals") is True, features)
         status, health = qcall(task_port, "GET", "/api/health")
         check("the queue health carries the agent_features it read",
               status == 200 and (health.get("agent_features") or {}) == features,

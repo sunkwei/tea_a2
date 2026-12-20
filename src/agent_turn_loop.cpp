@@ -640,6 +640,121 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   tool_ctx.agent = &agent;
   const int timeout_ms = agent.tools_->timeout_ms(call.name, call.arguments, tool_ctx);
 
+  // Re-parse the raw arguments so a malformed payload is reported back to
+  // the model instead of silently becoming an empty argument object.
+  bool arguments_valid = true;
+  nlohmann::json parsed_arguments = call.arguments;
+  std::string arguments_error;
+  if (!call.raw_arguments.empty()) {
+    try {
+      parsed_arguments = nlohmann::json::parse(call.raw_arguments);
+    } catch (const std::exception& e) {
+      arguments_valid = false;
+      arguments_error = std::string("error: arguments are not valid JSON (") + e.what() +
+                        "). Raw arguments:\n" + truncate_utf8(call.raw_arguments, 2000);
+    }
+  }
+
+  // The permissions of this turn: a tool the caller did not allow is
+  // refused **even when the model asks for it**. The allowlist is not only
+  // about what the model is shown (see the tool schema above) - it is the
+  // caller's decision, and the agent enforces it.
+  bool tool_allowed = true;
+  if (options.tools_given) {
+    tool_allowed = tool_allowed_by(options.tools, call.name);
+  }
+  const bool tool_not_allowed = arguments_valid && !tool_allowed;
+  // The budget of the turn: a tool call that would cross the ceiling does
+  // not run. The call still gets an answer (a provider rejects a tool call
+  // without a result), and the turn ends right after - with the reason
+  // why, so the caller knows it was the budget and not a failure.
+  const bool tool_budget_exhausted = arguments_valid && budget.max_tool_calls > 0 &&
+                                     budget_tool_calls >= budget.max_tool_calls;
+
+  // ---- the approval gate: before the action, never after ---------------
+  //
+  // The rules of this turn are checked here, at the point where the action
+  // would actually run. An action that needs a person waits: the request
+  // goes out, the turn stays alive, and the tool does not run until the
+  // person says yes. A deny, a timeout or a cancelled turn ends the action
+  // without running it - the model is told so and the turn goes on.
+  bool approval_refused = false;
+  bool approval_cancelled = false;
+  std::string approval_note;
+  if (arguments_valid && !tool_not_allowed && !tool_budget_exhausted &&
+      !(cancel && cancel->load()) && options.approval_policy.enforces()) {
+    const ApprovalVerdict verdict =
+        approval_verdict(options.approval_policy, call.name, parsed_arguments);
+    if (verdict.action == ApprovalAction::kDeny) {
+      approval_refused = true;
+      approval_note = "the action did not run: denied by the approval policy";
+      if (!verdict.rule_id.empty()) approval_note += " (rule '" + verdict.rule_id + "')";
+      if (!verdict.reason.empty()) approval_note += ": " + verdict.reason;
+      LOG_WARN("agent: approval policy denied ", call.name, " (rule ", verdict.rule_id, ")");
+    } else if (verdict.action == ApprovalAction::kAsk &&
+               (verdict.rule_id.empty() ||
+                approval_always_allowed.count(verdict.rule_id) == 0)) {
+      ApprovalRequest req;
+      req.approval_id = make_id("ap_");
+      req.tool = call.name;
+      req.arguments = parsed_arguments;
+      req.rule_id = verdict.rule_id;
+      req.reason = verdict.reason;
+      req.timeout_ms = verdict.timeout_ms > 0 ? verdict.timeout_ms : kDefaultApprovalTimeoutMs;
+
+      nlohmann::json ask = nlohmann::json::object();
+      ask["type"] = "approval_required";
+      ask["id"] = call.id;
+      ask["tool_call_id"] = call.id;
+      ask["approval_id"] = req.approval_id;
+      ask["tool"] = req.tool;
+      ask["arguments"] = req.arguments;
+      ask["rule_id"] = req.rule_id;
+      ask["reason"] = req.reason;
+      ask["timeout_ms"] = req.timeout_ms;
+      ask["expires_at"] = iso8601_from_unix((now_ms() + req.timeout_ms) / 1000);
+      emit(ask);
+
+      ApprovalOutcome outcome = options.approval_gate
+          ? options.approval_gate(req)
+          : ApprovalOutcome::kDeny;
+      if ((outcome == ApprovalOutcome::kAllowOnce || outcome == ApprovalOutcome::kAllowAlways) &&
+          cancel && cancel->load()) {
+        outcome = ApprovalOutcome::kCancelled;
+      }
+      if (outcome == ApprovalOutcome::kAllowAlways && !verdict.rule_id.empty()) {
+        approval_always_allowed.insert(verdict.rule_id);
+      }
+
+      nlohmann::json decided = nlohmann::json::object();
+      decided["type"] = "approval_resolved";
+      decided["id"] = call.id;
+      decided["tool_call_id"] = call.id;
+      decided["approval_id"] = req.approval_id;
+      decided["tool"] = req.tool;
+      decided["rule_id"] = req.rule_id;
+      decided["outcome"] = approval_outcome_name(outcome);
+      decided["approved"] = outcome == ApprovalOutcome::kAllowOnce ||
+                            outcome == ApprovalOutcome::kAllowAlways;
+      emit(decided);
+
+      if (outcome == ApprovalOutcome::kCancelled) {
+        approval_cancelled = true;
+      } else if (outcome != ApprovalOutcome::kAllowOnce &&
+                 outcome != ApprovalOutcome::kAllowAlways) {
+        approval_refused = true;
+        if (outcome == ApprovalOutcome::kTimeout) {
+          approval_note = "the action did not run: nobody answered the approval request in time";
+        } else {
+          approval_note = "the action did not run: denied by the person";
+        }
+        if (!verdict.rule_id.empty()) approval_note += " (rule '" + verdict.rule_id + "')";
+        LOG_WARN("agent: approval for ", call.name, " ended with ",
+                 approval_outcome_name(outcome), " - the tool does not run");
+      }
+    }
+  }
+
   const int64_t tool_started = now_ms();
   const std::string tool_started_at = now_iso8601_ms();
 
@@ -661,37 +776,11 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   tool_message.timeout_ms = timeout_ms;
 
   ToolResult tool_result;
-
-  // Re-parse the raw arguments so a malformed payload is reported back to
-  // the model instead of silently becoming an empty argument object.
-  bool arguments_valid = true;
-  nlohmann::json parsed_arguments = call.arguments;
-  if (!call.raw_arguments.empty()) {
-    try {
-      parsed_arguments = nlohmann::json::parse(call.raw_arguments);
-    } catch (const std::exception& e) {
-      arguments_valid = false;
-      tool_result.ok = false;
-      tool_result.output = std::string("error: arguments are not valid JSON (") + e.what() +
-                           "). Raw arguments:\n" + truncate_utf8(call.raw_arguments, 2000);
-    }
+  if (!arguments_valid) {
+    tool_result.ok = false;
+    tool_result.output = arguments_error;
   }
 
-  // The permissions of this turn: a tool the caller did not allow is
-  // refused **even when the model asks for it**. The allowlist is not only
-  // about what the model is shown (see the tool schema above) - it is the
-  // caller's decision, and the agent enforces it.
-  bool tool_allowed = true;
-  if (options.tools_given) {
-    tool_allowed = tool_allowed_by(options.tools, call.name);
-  }
-  const bool tool_not_allowed = arguments_valid && !tool_allowed;
-  // The budget of the turn: a tool call that would cross the ceiling does
-  // not run. The call still gets an answer (a provider rejects a tool call
-  // without a result), and the turn ends right after - with the reason
-  // why, so the caller knows it was the budget and not a failure.
-  const bool tool_budget_exhausted = arguments_valid && budget.max_tool_calls > 0 &&
-                                     budget_tool_calls >= budget.max_tool_calls;
   if (tool_budget_exhausted) {
     tool_result.ok = false;
     tool_result.output =
@@ -710,6 +799,15 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
                          "' (the caller of this turn allowed a different set of tools)";
     LOG_WARN("agent: the turn asked for the tool ", call.name,
              ", which this turn is not allowed to use - it does not run");
+  } else if (approval_refused) {
+    tool_result.ok = false;
+    tool_result.output = approval_note;
+  } else if (approval_cancelled) {
+    out.cancelled = true;
+    tool_result.ok = false;
+    tool_result.cancelled = true;
+    tool_result.output =
+        "cancelled by user: the turn was stopped while it waited for approval";
   } else if (arguments_valid && cancel && cancel->load()) {
     // The turn was stopped before this tool ran. The call still needs an
     // answer: a tool call without a result is a request no provider

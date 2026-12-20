@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -123,6 +124,9 @@ struct TurnRunner {
   bool finished = false;
   int budget_tool_calls = 0;
   bool budget_stopped = false;
+  /// The approval rules a person allowed for the rest of this turn ("always
+  /// allow"): the next call the rule covers does not ask again.
+  std::set<std::string> approval_always_allowed;
   long long subagent_tokens = 0;
   int max_identical_outputs = 0;
   std::string last_signature;

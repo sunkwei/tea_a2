@@ -9,7 +9,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/health` | 探活、版本（`1.13.3`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
+| `GET` | `/api/health` | 探活、版本（`1.13.4`）、当前 provider/model、传输引擎、`tea_home`、`config_loaded`、`tea_home_writable`（进程能不能写进 tea home）与 `tea_home_error`（不能写的原因）。另带 `limits`：**这一轮的预算**（`max_iterations` / `max_wall_ms` / `max_tool_calls` / `max_total_tokens`）——上层（任务队列）照着它给每个任务分预算 |
 | `GET` | `/api/doc` | **这份文档自己**。默认返回渲染好的网页（设备上没网、没仓库也能读）；`?format=md` 返回 Markdown 原文，`?format=json` 返回 `{ok, version, title, markdown, html}`。文档是**编译进二进制**的（`docs/api.md`），所以它跟这个二进制说的是同一件事 |
 | `POST` | `/api/tools/call` | **调一个网页工具，不要模型**：`{"tool":"toolkit_search","arguments":{"query":"…"}}` → `{ok, tool, provider, output, elapsed_ms}`。走的是 provider 自己的搜索端点（DeepSeek 的 `/v1/tools/search` 那一类）。只有 `toolkit_search` / `toolkit_fetch` 两个——别的工具要工作区、要会话，属于一轮对话，不属于一次调用 |
 | `GET` | `/api/status` | **机群通道**：这台设备的结构化快照（名称、**`instance_id`**、版本、运行时长、系统、CPU、内存、磁盘、工作区数、进行中的轮次）。只读；没配 `--api-token` 时开放，配了就要带令牌 |
@@ -39,6 +39,7 @@
 | `GET` | `/api/recovery` | **没正常结束的那几轮**：被中断的（进程重启/崩溃/断电）与失败的（provider 报错）。回答 `{"turns":[…],"count":N}`；`?refresh=1` 强制重扫一遍记录 |
 | `GET` | `/api/turns/{turn_id}` | **一个回合现在怎么样**：`state`（`running` / `done` / `failed` / `stopped` / `budget` / `interrupted`）、`result`（模型的回答）、`usage`、`metrics`、`iterations`、`stop_reason`、`trajectory_id`、`files_changed`（这一轮动过的文件）、`elapsed_ms`、`last_seq`。**没正常结束的那一轮**（被中断/失败）在进程重启后句柄仍然答得上：句柄找不到就回落到磁盘上的记录（轨迹文件），回答里带 `recovered:true` |
 | `POST` | `/api/turns/{turn_id}/stop` | **精确停这一轮**（不用知道 session_id）。回答 `{"ok":true,"cancelled":true,"state":"stopping"}`。停会**结束正在执行的工具**：`toolkit_exec` 杀掉整个进程组、MCP 工具结束服务器进程（下次用时重开）、模型请求 / 网页工具 / 机群请求的等待也会被打断——正常情况下几秒内就结束，只有不可中断的外部调用才会拖到客户端兜底 |
+| `POST` | `/api/turns/{turn_id}/approvals/{approval_id}` | **回答一次审批请求**：body `{"decision":"allow_once"|"allow_always"|"deny"}`。回合在动作执行前发出 `approval_required`（带 `approval_id`/`tool`/`arguments`/`rule_id`/`reason`/`timeout_ms`/`expires_at`）并挂起；批准后继续原动作，拒绝/过期/被停则动作不执行。`allow_always` 把规则 id 记到 `<tea_home>/approvals_always.json`，之后同名规则不再询问。未知/已判决的审批分别答 404 `unknown_approval` / 409 `already_decided`；决策错 400 `bad_request`；`GET /api/turns/{turn_id}` 的 `pending_approvals` 列出当前挂起的审批。规则随回合下发：`POST /api/chat` 的 `policy.approvals{rules[{id,tools,patterns,action,reason,timeout_ms}],default_action,timeout_ms}`，格式错答 400 `invalid_policy` |
 | `GET` | `/api/turns/{turn_id}/events?since=` | **这一轮的事件流**：回放 `since` 之后的事件（`since` 省略 = 全部），然后继续直播；轮次已经跑完也能读（回放缓冲区还在）。每一帧带 `seq`，断线以后拿最后一个 `seq` 接回来就行 |
 | `GET` | `/api/turns/{turn_id}/trajectory` | 单轮完整轨迹（`turn_id` 即 `done` 事件的 `trajectory_id`，也即这一轮的**句柄**） |
 | `GET` / `POST` | `/api/workspaces/{id}/memory` | 工作区长期记忆。`GET` 的每条带 `tier`（`manual`/`strong`/`medium`/`weak`）、`source`、`weight_base`、`weight_effective`（14 天半衰）、`age_days`、`last_write`、`merge_count`；顶层带 `limits`（`manual_cap` 20 / `agent_cap` 100 / 注入预算 24+14+2）与 `evicted`（最近 20 条被挤出的）。`POST {"text":"…"}` 是**人写的记忆**（永久、不衰减），返回 `note` / `merged_into`（相似条目被合并时的 id）/ `evicted`。`DELETE …/memory/{id}` 删一条 |

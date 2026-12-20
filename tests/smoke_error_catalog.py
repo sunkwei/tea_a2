@@ -325,8 +325,8 @@ providers:
         features = caps.get("features") or {}
         check("it says the machine knows the turn handles",
               features.get("async_turns") is True, features)
-        check("it says what is not there yet",
-              features.get("approvals") is False, features)
+        check("it declares the approval gate",
+              features.get("approvals") is True, features)
         check("it declares the features the task queue relies on",
               features.get("idempotency") is True
               and features.get("exec_fence") is True

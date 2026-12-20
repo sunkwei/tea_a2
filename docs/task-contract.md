@@ -38,7 +38,7 @@
 | `turn_artifacts` | `artifacts` 事件带 `items[]`（本轮新产出的文件） | 不记录生成物 |
 | `turn_checkpoint` | `done` 事件带 `trajectory_id`，句柄状态能回答结果/用量/停止原因 | 检查点里的 `trajectory_id` 留空 |
 | `turn_recovery` | `GET /api/recovery` 与磁盘兜底能说清被中断的轮次 | 队列按普通状态处理 |
-| `approvals` | agent 能否停下来等确认（**当前恒为 false**；确认由队列的 `waiting_confirmation` + `toolkit_task` 完成） | 不适用 |
+| `approvals` | agent 能否在动作执行前挂起等人工审批（`policy.approvals` → `approval_required` 帧 → `POST /api/turns/{id}/approvals/{aid}` → 批准后继续原动作）；false 时队列**拒绝**带 `policy.approvals` 的任务（`stop_reason=approvals_unsupported`），不能把闸门静默丢掉 | 不适用 |
 
 队列自己的 `GET /api/health` 带 `agent_features`：它读到的同一份 flags（agent 不可达时为空）。
 

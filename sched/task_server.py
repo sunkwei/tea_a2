@@ -131,7 +131,7 @@ AGGREGATE_SYSTEM = planning.AGGREGATE_SYSTEM
 
 # Which queue this is. The client asks before it speaks (see the
 # client's _tasks_prefix): the version segment arrived in 0.21.0.
-QUEUE_VERSION = "1.13.3"
+QUEUE_VERSION = "1.13.4"
 
 QUEUED = "queued"
 RUNNING = "running"
@@ -608,15 +608,198 @@ def parse_mode(body, default="rw"):
     return raw, ""
 
 
+# The approval classes of a task: an action that reaches people outside this
+# machine, or that destroys something, or that costs money, or that changes
+# who may do what, or that goes to production, waits for a person before it
+# runs. The ids are stable names: a decision ("always allow") and the agent's
+# remembered list are keyed by them, so renaming one forgets its grants.
+DEFAULT_APPROVAL_RULES = [
+    {
+        "id": "send_message",
+        "tools": ["toolkit_exec", "toolkit_phone", "mcp__*"],
+        "patterns": ["send_message", "send-email", "send_email", "toolkit_send_email",
+                     "telegram", "wechat", "mailto:", "notify", "sms"],
+        "action": "ask",
+        "reason": "发消息/对外发送会到达本机之外的人，需要你确认",
+    },
+    {
+        "id": "publish",
+        "tools": ["toolkit_exec", "mcp__*"],
+        "patterns": ["publish", "twine upload", "docker push", "git push", "release_deploy",
+                     "pan_publish"],
+        "action": "ask",
+        "reason": "发布/推送会把成果公开出去，需要你确认",
+    },
+    {
+        "id": "delete",
+        "tools": ["toolkit_exec", "toolkit_file", "mcp__*"],
+        "patterns": ["op=delete", "rm ", "rmdir", "unlink", "del ", "drop table",
+                     "truncate ", "remove("],
+        "action": "ask",
+        "reason": "删除不可撤销，需要你确认",
+    },
+    {
+        "id": "purchase",
+        "tools": ["toolkit_exec", "mcp__*"],
+        "patterns": ["purchase", "buy ", "checkout", "payment", "place_order",
+                     "下单", "支付", "付款"],
+        "action": "ask",
+        "reason": "购买/支付会产生费用，需要你确认",
+    },
+    {
+        "id": "change_permission",
+        "tools": ["toolkit_exec", "mcp__*"],
+        "patterns": ["chmod", "chown", "chgrp", "setfacl", "usermod", "adduser",
+                     "visudo", "passwd"],
+        "action": "ask",
+        "reason": "修改权限会影响谁能访问什么，需要你确认",
+    },
+    {
+        "id": "production_change",
+        "tools": ["toolkit_exec", "mcp__*"],
+        "patterns": ["prod", "production", "kubectl apply", "kubectl delete",
+                     "systemctl restart", "systemctl stop", "helm upgrade",
+                     "terraform apply", "deploy"],
+        "action": "ask",
+        "reason": "生产环境变更影响线上，需要你确认",
+    },
+]
+
+APPROVAL_ACTIONS = ("allow", "ask", "deny")
+
+
+def _parse_approval_rule(raw, index, where="policy.approvals.rules"):
+    """One approval rule: (rule dict, error). Same shape the agent parses."""
+    if not isinstance(raw, dict):
+        return None, "'%s[%d]' must be an object" % (where, index)
+    known = ("id", "tools", "tool", "patterns", "action", "reason", "timeout_ms")
+    for key in raw:
+        if key not in known:
+            return None, ("不认识的审批规则项 %r（认识的：%s）" % (key, ", ".join(known)))
+    rule_id = str(raw.get("id") or "").strip()
+    if not rule_id:
+        return None, "'%s[%d].id' is required" % (where, index)
+    rule = {"id": rule_id}
+    names = []
+    tools = raw.get("tools")
+    if tools not in (None, ""):
+        if isinstance(tools, str):
+            tools = [tools]
+        if not isinstance(tools, list):
+            return None, "'%s[%d].tools' must be a list of tool names" % (where, index)
+        for one in tools:
+            if not isinstance(one, str):
+                return None, "'%s[%d].tools' must be a list of tool names" % (where, index)
+            one = one.strip()
+            if one and one != "*" and one not in names:
+                names.append(one)
+    single = raw.get("tool")
+    if single not in (None, ""):
+        if not isinstance(single, str):
+            return None, "'%s[%d].tool' must be a string" % (where, index)
+        single = single.strip()
+        if single and single != "*" and single not in names:
+            names.append(single)
+    if names:
+        rule["tools"] = names
+    patterns = raw.get("patterns")
+    if patterns not in (None, ""):
+        if isinstance(patterns, str):
+            patterns = [patterns]
+        if not isinstance(patterns, list):
+            return None, "'%s[%d].patterns' must be a list of substrings" % (where, index)
+        cleaned = []
+        for one in patterns:
+            if not isinstance(one, str):
+                return None, "'%s[%d].patterns' must be a list of substrings" % (where, index)
+            one = one.strip()
+            if one and one not in cleaned:
+                cleaned.append(one)
+        if cleaned:
+            rule["patterns"] = cleaned
+    action = raw.get("action")
+    if action in (None, ""):
+        # A rule that exists is somebody saying "look at this": it asks.
+        action = "ask"
+    action = str(action).strip().lower()
+    if action not in APPROVAL_ACTIONS:
+        return None, "'%s[%d].action' must be allow, ask or deny" % (where, index)
+    rule["action"] = action
+    reason = raw.get("reason")
+    if reason not in (None, ""):
+        rule["reason"] = str(reason)
+    timeout_ms = raw.get("timeout_ms")
+    if timeout_ms not in (None, ""):
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)):
+            return None, "'%s[%d].timeout_ms' must be a number of milliseconds" % (where, index)
+        timeout_ms = int(timeout_ms)
+        if timeout_ms < 0:
+            return None, "'%s[%d].timeout_ms' must not be negative" % (where, index)
+        rule["timeout_ms"] = timeout_ms
+    return rule, ""
+
+
+def parse_approvals(raw):
+    """The approval table of a task: (approvals dict, error message).
+
+    `true` is the built-in table (DEFAULT_APPROVAL_RULES); an object names its
+    own rules (`rules`), what an action no rule covers does (`default_action`:
+    allow / ask / deny) and how long the gate waits (`timeout_ms`). A rule is
+    matched by tool (`tools`, a name ending in `*` covers the family) and by
+    substrings of the action text (`patterns`).
+    """
+    if raw is True:
+        return {"rules": [dict(rule) for rule in DEFAULT_APPROVAL_RULES]}, ""
+    if not isinstance(raw, dict):
+        return None, "'policy.approvals' must be true or an object"
+    for key in raw:
+        if key not in ("rules", "default_action", "timeout_ms", "use_default_rules"):
+            return None, ("不认识的审批项 %r（认识的：rules、default_action、timeout_ms、"
+                          "use_default_rules）" % key)
+    out = {}
+    rules = []
+    if raw.get("use_default_rules"):
+        for rule in DEFAULT_APPROVAL_RULES:
+            rules.append(dict(rule))
+    rules_raw = raw.get("rules")
+    if rules_raw not in (None, ""):
+        if not isinstance(rules_raw, list):
+            return None, "'policy.approvals.rules' must be a list of rules"
+        for i, one in enumerate(rules_raw):
+            rule, err = _parse_approval_rule(one, i)
+            if err:
+                return None, err
+            rules.append(rule)
+    if rules:
+        out["rules"] = rules
+    action = raw.get("default_action")
+    if action not in (None, ""):
+        action = str(action).strip().lower()
+        if action not in APPROVAL_ACTIONS:
+            return None, "'policy.approvals.default_action' must be allow, ask or deny"
+        out["default_action"] = action
+    timeout_ms = raw.get("timeout_ms")
+    if timeout_ms not in (None, ""):
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)):
+            return None, "'policy.approvals.timeout_ms' must be a number of milliseconds"
+        timeout_ms = int(timeout_ms)
+        if timeout_ms < 0:
+            return None, "'policy.approvals.timeout_ms' must not be negative"
+        out["timeout_ms"] = timeout_ms
+    return out, ""
+
+
 def parse_policy(body):
     """The permissions of a task: (policy, error message).
 
     `policy.tools` is the list of tools the model may use while this task runs
     (empty => the usual set). `policy.exec` is the command fence: `allow` /
     `deny` are prefix patterns the agent's toolkit_exec enforces (deny first; a
-    non-empty allow list fences everything else). The directories the task may
-    touch are its own `allow_paths` (the agent's boundary is the workspace, a
-    task may ask for more). The queue decides, the agent enforces.
+    non-empty allow list fences everything else). `policy.approvals` is the
+    approval table: the actions a person has to let through before they run
+    (see parse_approvals). The directories the task may touch are its own
+    `allow_paths` (the agent's boundary is the workspace, a task may ask for
+    more). The queue decides, the agent enforces.
     """
     body = body if isinstance(body, dict) else {}
     raw = body.get("policy")
@@ -625,8 +808,8 @@ def parse_policy(body):
     if not isinstance(raw, dict):
         return {}, "'policy' must be an object"
     for key in raw:
-        if key not in ("tools", "exec"):
-            return {}, ("不认识的权限项 %r（认识的：tools、exec）" % key)
+        if key not in ("tools", "exec", "approvals"):
+            return {}, ("不认识的权限项 %r（认识的：tools、exec、approvals）" % key)
     policy = {}
     tools = raw.get("tools")
     if tools not in (None, ""):
@@ -668,6 +851,13 @@ def parse_policy(body):
             fence[key] = patterns
         if fence:
             policy["exec"] = fence
+    approvals_raw = raw.get("approvals")
+    if approvals_raw not in (None, "", False):
+        approvals, err = parse_approvals(approvals_raw)
+        if err:
+            return {}, err
+        if approvals:
+            policy["approvals"] = approvals
     return policy, ""
 
 
@@ -907,6 +1097,9 @@ def new_task(body, workspace_id, allow_paths=None, priority=0, not_before="",
         "steps": [],
         "needs_confirmation": False,
         "question": "",
+        # The approval an action is waiting for right now (see _on_event's
+        # approval_required): the turn is still running and held at the gate.
+        "approval": {},
         "error": "",
         "result": "",
         "meta": meta if isinstance(meta, dict) else {},
@@ -2065,13 +2258,36 @@ class Engine:
                 continue
             workspace_id = task.get("workspace_id") or ""
             task_id = task.get("id") or ""
+            approval = task.get("approval") if isinstance(task.get("approval"), dict) else {}
+            if approval and str(approval.get("approval_id") or ""):
+                # An approval nobody answered: tell the gate "deny" first, so
+                # the action cannot run even if the agent's own deadline is
+                # longer, then stop the turn (nobody is waiting for it any
+                # more) and mark the task failed.
+                turn_id = str(approval.get("turn_id") or task.get("turn_id") or "")
+                try:
+                    self.agent.decide_approval(
+                        turn_id, str(approval.get("approval_id") or ""), "deny")
+                except Exception as exc:  # noqa: BLE001 - the verdict below still stands
+                    log("  task %s: the approval could not be denied (%s)" % (task_id, exc))
             written = self._finalize(workspace_id, task_id, FAILED, {
                 "error": "nobody answered the question in time (%.0f s)" % timeout,
                 "stop_reason": "interaction_timeout",
                 "finished_at": now_iso(),
-                "note": "the question timed out",
+                "note": "the approval timed out" if approval else "the question timed out",
+                "approval": {},
+                "needs_confirmation": False,
+                "question": "",
+                "interaction": {},
             })
             if written is not None:
+                if approval:
+                    turn_id = str(approval.get("turn_id") or task.get("turn_id") or "")
+                    if turn_id:
+                        try:
+                            self.agent.stop_turn(turn_id)
+                        except Exception as exc:  # noqa: BLE001
+                            log("  task %s: the turn could not be stopped (%s)" % (task_id, exc))
                 self._publish({"type": "task_failed", "task": written})
                 expired.append(task_id)
                 log("  task %s: nobody answered in time - failed" % task_id)
@@ -2903,6 +3119,20 @@ class Engine:
             if written is not None:
                 self._publish({"type": "task_failed", "task": written})
             return
+        approvals = policy.get("approvals") if isinstance(policy, dict) else None
+        if isinstance(approvals, dict) and approvals and not features.get("approvals"):
+            # The same rule as the exec fence: a gate the agent cannot hold is
+            # not a gate. Without approval_required the action would just run.
+            log("  task %s: the agent does not declare approvals - policy.approvals "
+                "would not be enforced; the task is not run" % task_id)
+            written = self._finalize(workspace_id, task_id, FAILED, {
+                "error": "the agent does not declare features.approvals: policy.approvals "
+                         "would not be enforced, so the task was not started",
+                "stop_reason": "approvals_unsupported",
+                "finished_at": now_iso()})
+            if written is not None:
+                self._publish({"type": "task_failed", "task": written})
+            return
         if not features.get("task_reports"):
             log_throttled("no-task-reports",
                           "the agent does not declare task_reports: progress and "
@@ -3067,6 +3297,82 @@ class Engine:
                                   lambda t: t.update({"artifacts": items}))
         elif kind == "content_delta":
             state["answer"] = answer + (event.get("text") or "")
+        elif kind == "approval_required":
+            # The turn is held at the gate of one action: it has not run, and
+            # it will not run until a person decides. The task waits for that
+            # person (waiting_confirmation) - but the turn is still alive, so
+            # the stream is followed as before; the answer comes in through
+            # /confirm and goes back to the agent's approval route.
+            approval_id = str(event.get("approval_id") or "")
+            if not approval_id:
+                return None
+            tool = str(event.get("tool") or "")
+            rule_id = str(event.get("rule_id") or "")
+            reason = str(event.get("reason") or "")
+            timeout_ms = int(event.get("timeout_ms") or 0)
+            expires_at = str(event.get("expires_at") or "")
+            question = reason or ("动作 %s 需要你确认后才能执行" % (tool or "工具"))
+            approval = {
+                "approval_id": approval_id,
+                "turn_id": str(event.get("turn_id") or ""),
+                "tool": tool,
+                "rule_id": rule_id,
+                "reason": reason,
+                "arguments": event.get("arguments") if event.get("arguments") is not None else {},
+                "timeout_ms": timeout_ms,
+                "expires_at": expires_at,
+                "requested_at": now_iso(),
+            }
+            timeout = float(getattr(self.args, "interaction_timeout", 0) or 0)
+            queue_expires = (iso_from_epoch(time.time() + timeout)
+                             if timeout > 0 else "")
+            interaction_expires = expires_at
+            if queue_expires and (not interaction_expires or queue_expires < interaction_expires):
+                interaction_expires = queue_expires
+            interaction_id = "in_" + os.urandom(8).hex()
+
+            def apply_approval(t):
+                t["status"] = WAITING
+                t["needs_confirmation"] = True
+                t["question"] = question
+                t["approval"] = approval
+                t["note"] = "等待审批: %s" % (rule_id or tool or approval_id)
+                t["interaction"] = {
+                    "interaction_id": interaction_id,
+                    "kind": "approval",
+                    "question": question,
+                    "created_at": now_iso(),
+                    "expires_at": interaction_expires or "",
+                }
+
+            self.store.update(workspace_id, task_id, apply_approval)
+            fresh = self.store.load(workspace_id, task_id)
+            self._publish({"type": "task_waiting_confirmation", "task": fresh,
+                           "approval": approval})
+            self.note_thread(fresh, "question", question)
+        elif kind == "approval_resolved":
+            # The gate is released: the action ran (or was refused), and the
+            # turn goes on. Clear the waiting record unless a *different*
+            # approval is the one waiting now.
+            approval_id = str(event.get("approval_id") or "")
+
+            def apply_resolved(t):
+                current = t.get("approval") or {}
+                if not isinstance(current, dict) or not current:
+                    return
+                if approval_id and str(current.get("approval_id") or "") != approval_id:
+                    return
+                if t.get("status") == WAITING:
+                    t["status"] = RUNNING
+                t["needs_confirmation"] = False
+                t["question"] = ""
+                t["interaction"] = {}
+                t["approval"] = {}
+                t["note"] = "审批结果: %s" % (event.get("outcome") or "")
+
+            self.store.update(workspace_id, task_id, apply_resolved)
+            fresh = self.store.load(workspace_id, task_id)
+            self._publish({"type": "task_updated", "task": fresh})
         elif kind == "done":
             answer = event.get("content") or answer
             state["answer"] = answer
@@ -3102,6 +3408,13 @@ class Engine:
                 t["usage"] = usage
                 t["iterations"] = int(event.get("iterations") or 0)
                 t["trajectory_id"] = str(event.get("trajectory_id") or "")
+                if status == DONE:
+                    # The turn is over: nothing is waiting for an approval any
+                    # more (a timeout inside the turn may have left it open).
+                    t["needs_confirmation"] = False
+                    t["question"] = ""
+                    t["interaction"] = {}
+                    t["approval"] = {}
                 # The checkpoint points at the audit trail of this turn.
                 checkpoint = t.get("checkpoint")
                 if isinstance(checkpoint, dict):
@@ -4423,10 +4736,90 @@ class Handler(BaseHTTPRequestHandler):
         self.app.store.audit("cancel", task.get("id"))
         self._json(200, self.app.store.load(workspace_id, task.get("id")) or task)
 
+    def _confirm_approval(self, workspace_id, task, approval, body):
+        """Answer an approval request: the decision goes to the agent's gate.
+
+        The turn is still running and held at the gate of one action. The
+        answer is a decision - allow_once, allow_always or deny - and it is
+        sent to `POST /api/turns/{turn}/approvals/{id}`. The task goes back to
+        running; the stream that has been followed all along goes on and will
+        end the task when the turn does.
+        """
+        current = str((task.get("interaction") or {}).get("interaction_id") or "")
+        wanted = str(body.get("interaction_id") or "").strip()
+        if wanted and current and wanted != current:
+            return self._error(409, "bad_request",
+                               "interaction %r is not the question that is open (%r)"
+                               % (wanted, current))
+        decision = str(body.get("decision") or body.get("outcome") or "").strip().lower()
+        if not decision:
+            text = str(body.get("message") or body.get("response") or "").strip().lower()
+            allow_once = ("allow_once", "allow", "approve", "yes", "y", "ok",
+                          "允许", "允许一次", "同意", "批准", "通过")
+            allow_always = ("allow_always", "always", "总是允许", "永远允许", "永久允许")
+            deny = ("deny", "reject", "no", "n", "拒绝", "不同意", "不允许", "驳回")
+            if text in allow_always:
+                decision = "allow_always"
+            elif text in allow_once:
+                decision = "allow_once"
+            elif text in deny:
+                decision = "deny"
+        if decision in ("allow", "approve", "approve_once", "yes"):
+            decision = "allow_once"
+        if decision in ("always",):
+            decision = "allow_always"
+        if decision in ("reject", "no"):
+            decision = "deny"
+        if decision not in ("allow_once", "allow_always", "deny"):
+            return self._error(400, "bad_request",
+                               "an approval needs decision=allow_once, allow_always or deny")
+        turn_id = str(approval.get("turn_id") or task.get("turn_id") or "")
+        approval_id = str(approval.get("approval_id") or "")
+        if not turn_id or not approval_id:
+            return self._error(409, "not_waiting", "the approval request is incomplete")
+        try:
+            self.app.agent.decide_approval(turn_id, approval_id, decision)
+        except AgentError as exc:
+            if getattr(exc, "status", 0) in (404, 409):
+                return self._error(409, "not_waiting",
+                                   "the approval is no longer waiting: %s" % exc)
+            raise
+
+        def apply(t):
+            t["status"] = RUNNING
+            t["needs_confirmation"] = False
+            t["question"] = ""
+            t["interaction"] = {}
+            t["approval"] = {}
+            name = approval.get("rule_id") or approval.get("tool") or approval_id
+            t["note"] = "审批 %s: %s" % (name, decision)
+            t.setdefault("steps", []).append(
+                {"at": now_iso(), "progress": t.get("progress", 0), "note": t["note"]})
+
+        self.app.store.update(workspace_id, task.get("id"), apply)
+        fresh = self.app.store.load(workspace_id, task.get("id"))
+        self.app.publish("task_answered", fresh)
+        self.app.store.audit("approval", task.get("id"), {
+            "approval_id": approval_id, "decision": decision,
+            "rule_id": approval.get("rule_id") or "",
+            "tool": approval.get("tool") or ""})
+        self._json(200, self.app.decorate(fresh or task))
+
     def _confirm(self, workspace_id, task):
         body = self._body()
         if body is None:
             return self._error(400, "bad_request", "the request body is not JSON")
+        if not task.get("needs_confirmation"):
+            # Replying twice to the same question must not queue the task
+            # twice: the answer is already there, so this is a no-op.
+            if task.get("pending_message"):
+                self._json(200, self.app.decorate(task))
+                return
+            return self._error(409, "not_waiting",
+                               "task %s is not waiting for an answer" % task.get("id"))
+        approval = task.get("approval") if isinstance(task.get("approval"), dict) else {}
+        if approval and str(approval.get("approval_id") or ""):
+            return self._confirm_approval(workspace_id, task, approval, body)
         message = str(body.get("message") or body.get("response") or "").strip()
         if not message:
             return self._error(400, "bad_request", "'message' is required")
@@ -4439,14 +4832,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(409, "bad_request",
                                "interaction %r is not the question that is open (%r)"
                                % (wanted, current))
-        if not task.get("needs_confirmation"):
-            # Replying twice to the same question must not queue the task
-            # twice: the answer is already there, so this is a no-op.
-            if task.get("pending_message"):
-                self._json(200, self.app.decorate(task))
-                return
-            return self._error(409, "not_waiting",
-                               "task %s is not waiting for an answer" % task.get("id"))
         # The answer goes back into the queue - at the end of the line, and
         # without interrupting whatever is running now. The task carries the
         # answer with it: the agent picks it up as the next turn in the same

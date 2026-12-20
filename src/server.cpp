@@ -737,6 +737,14 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
     options.allow_paths = turn_spec_ptr->allow_paths;
     options.exec_policy = turn_spec_ptr->exec_policy;
     options.budget = turn_spec_ptr->budget;
+    // The approval gate: the rules travel with the turn; the gate holds the
+    // action at the turn's handle until a person answers.
+    options.approval_policy = turn_spec_ptr->approval_policy;
+    if (options.approval_policy.enforces()) {
+      options.approval_gate = [turn](const ApprovalRequest& request) {
+        return turn->await_approval(request);
+      };
+    }
     options.knob_overrides = turn_spec_ptr->knob_overrides;
     // The audit trail is written under the handle's id, so one string
     // identifies this turn everywhere.

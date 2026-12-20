@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "approval.h"
 #include "config.h"
 #include "insert_queue.h"
 #include "llm.h"
@@ -105,6 +106,15 @@ struct TurnOptions {
   /// machine settings and over the model's own configuration. A null or empty
   /// object means "no overrides".
   nlohmann::json knob_overrides = nlohmann::json::object();
+  /// The approval rules of this turn: which actions need a person before they
+  /// run. Empty => nothing is gated (the open semantics). The rules travel
+  /// with the turn - see approval.h.
+  ApprovalPolicy approval_policy;
+  /// Where the turn waits for the person's decision. The HTTP layer's gate
+  /// publishes the request, blocks until somebody answers (or it times out,
+  /// or the turn is stopped) and returns the outcome. Without a gate an
+  /// action that needs a person is refused: nobody can be asked.
+  ApprovalGate approval_gate;
 };
 
 /// How much of the stored history actually made it into the model context.

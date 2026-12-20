@@ -437,7 +437,7 @@ void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, http
   features["turn_handles"] = true;   // GET /api/turns/{id}, .../events, .../stop
   features["limits"] = true;         // a turn may be given a budget
   features["policy"] = true;         // a turn may be given a tool whitelist
-  features["approvals"] = false;     // the agent cannot stop a turn and ask
+  features["approvals"] = true;      // approval_required: the turn holds an action until a person decides
   features["idempotency"] = true;    // idempotency_key / Idempotency-Key on /api/chat
   features["exec_fence"] = true;     // policy.exec allow/deny is enforced on toolkit_exec
   features["task_context"] = true;   // /api/chat takes task_id + task_context
@@ -471,6 +471,7 @@ void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, http
       {"GET", "/api/turns/{turn_id}", "0.19.0"},
       {"GET", "/api/turns/{turn_id}/events", "0.19.0"},
       {"POST", "/api/turns/{turn_id}/stop", "0.19.0"},
+      {"POST", "/api/turns/{turn_id}/approvals/{approval_id}", "0.19.1"},
       {"GET", "/api/turns/{turn_id}/trajectory", "0.18.5"},
       {"GET", "/api/recovery", "1.5.7"},
       {"POST", "/api/chat/stop", "0.16.0"},

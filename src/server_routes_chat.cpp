@@ -49,6 +49,13 @@ void ApiServer::Impl::install_chat_routes(httplib::Server& svr) {
             handle_chat_root_3(req, res);
   });
 
+  // The answer to an approval request: the turn is held at the gate of one
+  // action (see approval.h), and this is how a person lets it through
+  // (allow_once / allow_always) or stops it (deny).
+  svr.Post(R"(/api/turns/([^/]+)/approvals/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_chat_approval(req, res);
+  });
+
   // ---- re-attaching to a turn that is still running -----------------------
   // "Is this session's turn still running, and from which sequence number can I
   // replay it?" The UI asks when it opens a session - a reload, a second tab, a
@@ -467,6 +474,56 @@ void ApiServer::Impl::handle_chat_root_2(const httplib::Request& req, httplib::R
     j["ok"] = true;
     j["cancelled"] = was_running;
     if (was_running) j["state"] = "stopping";
+    send_json(res, j);
+}
+
+void ApiServer::Impl::handle_chat_approval(const httplib::Request& req, httplib::Response& res) {
+    const std::string turn_id = req.matches[1].str();
+    const std::string approval_id = req.matches[2].str();
+    if (!require_turn_id(turn_id, res)) return;
+    std::shared_ptr<ChatTurn> turn = find_turn_by_id(turn_id);
+    if (!turn) {
+      send_error(res, 404, "unknown_turn", "no turn with this id is known");
+      return;
+    }
+    nlohmann::json body;
+    if (!parse_json_body(req, &body, res)) return;
+    std::string decision = trim(json_string(body, "decision"));
+    if (decision.empty()) decision = trim(json_string(body, "outcome"));
+    ApprovalOutcome outcome = ApprovalOutcome::kDeny;
+    if (decision == "allow_once" || decision == "allow" || decision == "approve" ||
+        decision == "approve_once") {
+      outcome = ApprovalOutcome::kAllowOnce;
+    } else if (decision == "allow_always" || decision == "always") {
+      outcome = ApprovalOutcome::kAllowAlways;
+    } else if (decision == "deny" || decision == "reject") {
+      outcome = ApprovalOutcome::kDeny;
+    } else {
+      send_error(res, 400, "bad_request",
+                 "decision must be allow_once, allow_always or deny");
+      return;
+    }
+    std::string rule_id;
+    const int status = turn->resolve_approval(approval_id, outcome, &rule_id);
+    if (status == 404) {
+      send_error(res, 404, "unknown_approval",
+                 "no approval with this id is waiting on this turn");
+      return;
+    }
+    if (status == 409) {
+      send_error(res, 409, "already_decided", "this approval was already decided");
+      return;
+    }
+    if (outcome == ApprovalOutcome::kAllowAlways && !rule_id.empty() && config) {
+      const std::string path = path_join(config->tea_home, "approvals_always.json");
+      if (!remember_always_allowed_rule(path, rule_id)) {
+        LOG_WARN("chat: could not remember the always-allow rule ", rule_id, " in ", path);
+      }
+    }
+    nlohmann::json j = turn->handle_json(false);
+    j["ok"] = true;
+    j["approval_id"] = approval_id;
+    j["decision"] = approval_outcome_name(outcome);
     send_json(res, j);
 }
 
@@ -1103,6 +1160,37 @@ if (key == kKnobKeys[i]) { known = true; break; }
 if (!(*allow_it)[i].is_string()) continue;
 std::string one = trim((*allow_it)[i].get<std::string>());
 if (!one.empty()) spec->allow_paths.push_back(one);
+      }
+    }
+  }
+  // The approval rules of this turn: what needs a person before it runs.
+  // Empty => nothing is gated - a policy is opt-in, as is the exec fence.
+  {
+    nlohmann::json::const_iterator policy_it = body.find("policy");
+    if (policy_it != body.end() && policy_it->is_object()) {
+      nlohmann::json::const_iterator ap_it = policy_it->find("approvals");
+      if (ap_it != policy_it->end() && !ap_it->is_null()) {
+        std::string approval_error;
+        if (!parse_approval_policy(*ap_it, &spec->approval_policy, &approval_error)) {
+          send_error(res, 400, "invalid_policy", approval_error);
+          return false;
+        }
+        // A rule a person already said "always allow" to on this machine
+        // does not ask again. An explicit deny stays a deny.
+        if (!spec->approval_policy.rules.empty() && config) {
+          const std::vector<std::string> always = load_always_allowed_rules(
+              path_join(config->tea_home, "approvals_always.json"));
+          for (std::size_t r = 0; r < spec->approval_policy.rules.size(); ++r) {
+            ApprovalRule& rule = spec->approval_policy.rules[r];
+            if (rule.action != ApprovalAction::kAsk) continue;
+            for (std::size_t k = 0; k < always.size(); ++k) {
+              if (always[k] == rule.id) {
+                rule.action = ApprovalAction::kAllow;
+                break;
+              }
+            }
+          }
+        }
       }
     }
   }

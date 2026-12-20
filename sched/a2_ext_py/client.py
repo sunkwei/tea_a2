@@ -327,13 +327,23 @@ class Client:
             body["tools"] = allowed
         # The exec fence of this turn: which commands it may run. It goes as
         # it is - the agent keeps the open semantics when there is none.
+        turn_policy = {}
         exec_policy = (policy or {}).get("exec") or {}
         if isinstance(exec_policy, dict) and (exec_policy.get("allow") or
                                               exec_policy.get("deny")):
-            body["policy"] = {"exec": {
+            turn_policy["exec"] = {
                 "allow": list(exec_policy.get("allow") or []),
                 "deny": list(exec_policy.get("deny") or []),
-            }}
+            }
+        # The approval rules of this turn: which actions wait for a person
+        # before they run (see docs/mechanism-strategy.md). They travel with
+        # the turn as they are; the agent enforces them at the point where
+        # the action would run.
+        approvals = (policy or {}).get("approvals")
+        if isinstance(approvals, dict) and approvals:
+            turn_policy["approvals"] = dict(approvals)
+        if turn_policy:
+            body["policy"] = turn_policy
         if idempotency_key:
             # The key says "this is one request, however often it is sent".
             # It goes in the header (the usual place) and in the body (the
@@ -426,6 +436,17 @@ class Client:
         if idempotency_key:
             headers["Idempotency-Key"] = str(idempotency_key)
         return self._request("POST", "/api/chat", body, headers=headers)
+
+    def decide_approval(self, turn_id, approval_id, decision):
+        """Answer an approval request: allow_once / allow_always / deny.
+
+        The turn is held at the gate of one action until this answer arrives;
+        the same `approval_id` the `approval_required` event carried names it.
+        """
+        return self._request(
+            "POST",
+            "/api/turns/%s/approvals/%s" % (self._turn_path(turn_id), approval_id),
+            {"decision": str(decision)})
 
     def turn_trajectory(self, turn_id):
         """The full trajectory of one turn: the steps it took, tool by tool.
