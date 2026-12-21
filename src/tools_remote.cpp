@@ -287,6 +287,7 @@ add("toolkit_fleet",
       "运维机群：查看设备状态、下发批量命令、滚动升级。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "action": {
           "type": "string",

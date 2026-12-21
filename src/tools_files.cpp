@@ -273,9 +273,12 @@ add("toolkit_file",
       "content), write (create/overwrite), append, list (directory listing), mkdir, delete, move, "
       "stat. Relative paths resolve against the workspace root. Binary files (images) come back "
       "as bytes as text - use toolkit_load_image when you need to actually see a picture. "
+      "One thing the schema cannot check: writing over a file that is running right now fails "
+      "with ETXTBSY - write to a new name and rename it into place instead. "
       "文件读写与目录操作。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "op": {
           "type": "string",

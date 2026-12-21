@@ -3,6 +3,7 @@
 // server_routes_meta.cpp -- the server itself: its meta, the catalog, the static files, the peer
 /// channel, the fleet channel and the first-run configuration.
 #include "server_internal.h"
+#include "tool_diag.h"
 
 namespace tea {
 void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
@@ -107,6 +108,10 @@ void ApiServer::Impl::install_meta_routes(httplib::Server& svr) {
 
   svr.Get("/api/capabilities", [this](const httplib::Request& req , httplib::Response& res) {
     handle_meta_capabilities(req, res);
+  });
+
+  svr.Get("/api/tool-errors", [this](const httplib::Request& req , httplib::Response& res) {
+    handle_meta_tool_errors(req, res);
   });
 
   svr.Get("/api/status", [this](const httplib::Request& req, httplib::Response& res) {
@@ -425,6 +430,25 @@ void ApiServer::Impl::handle_meta_errors(const httplib::Request& req, httplib::R
   send_json(res, j);
 }
 
+void ApiServer::Impl::handle_meta_tool_errors(const httplib::Request& req, httplib::Response& res) {
+  // The catalog of the diagnostics a tool call can answer with - the same
+  // shape as /api/errors, so a caller reads one table for both.
+  nlohmann::json list = nlohmann::json::array();
+  const std::vector<ToolError>& all = tool_error_catalog();
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    nlohmann::json item = nlohmann::json::object();
+    item["code"] = all[i].code;
+    item["meaning"] = all[i].message;
+    item["hint"] = all[i].hint;
+    item["retryable"] = all[i].retryable;
+    list.push_back(item);
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["errors"] = list;
+  send_json(res, j);
+}
+
 void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, httplib::Response& res) {
   nlohmann::json j = nlohmann::json::object();
   j["ok"] = true;
@@ -447,6 +471,7 @@ void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, http
   features["mcp"] = true;            // MCP servers can add tools
   features["request_id"] = true;     // every answer carries X-Request-Id
   features["error_catalog"] = true;  // GET /api/errors
+  features["tool_error_catalog"] = true;  // GET /api/tool-errors
   features["turn_recovery"] = true;  // GET /api/recovery, and the disk fallback
   j["features"] = features;
   // The ceilings this machine imposes, so a caller can plan inside them.
@@ -466,6 +491,7 @@ void ApiServer::Impl::handle_meta_capabilities(const httplib::Request& req, http
       {"GET", "/api/health", "0.16.0"},
       {"GET", "/api/capabilities", "0.19.2"},
       {"GET", "/api/errors", "0.19.2"},
+      {"GET", "/api/tool-errors", "1.13.5"},
       {"POST", "/api/chat", "0.16.0"},
       {"GET", "/api/turns", "0.19.0"},
       {"GET", "/api/turns/{turn_id}", "0.19.0"},

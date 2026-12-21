@@ -514,6 +514,10 @@ void TrajectoryRecorder::record_tool(const std::string& name, const std::string&
   // shows the real call rather than a re-serialised guess.
   step["arguments"] = raw_arguments;
   step["ok"] = result.ok;
+  // The diagnosis of a failed call, with the code a program branches on.
+  if (result.meta.is_object() && result.meta.contains("error")) {
+    step["error"] = result.meta["error"];
+  }
   bool has_exit_code = false;
   const long long exit_code = meta_int(result.meta, "exit_code", &has_exit_code);
   if (has_exit_code) step["exit_code"] = exit_code;

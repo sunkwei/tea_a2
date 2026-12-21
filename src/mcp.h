@@ -200,6 +200,14 @@ class McpRegistry {
   /// (the value from mcp.yaml). 0 when the tool belongs to no known server.
   int timeout_ms_for(const std::string& full_name) const;
 
+  /// The schema of a tool, as the server that serves it published it.
+  ///
+  /// It is read from what the server already said: a server that is not up
+  /// yet has no schema to give, and asking it would mean starting it - and
+  /// the check must not have that side effect. False when the tool is
+  /// unknown or its server has not been asked yet.
+  bool schema_for(const std::string& full_name, nlohmann::json* schema) const;
+
   /// The state of every server: for the UI and for /api/mcp/servers.
   nlohmann::json status_json();
 

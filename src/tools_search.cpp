@@ -184,6 +184,7 @@ add("toolkit_workspace_search",
       "在工作区里搜文件与内容（完全字符串匹配）；regex=true 时按正则匹配文件内容。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "query": {
           "type": "string",
@@ -227,6 +228,7 @@ add("toolkit_history_search",
       "在历史对话与轨迹里搜索（完全字符串匹配）。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "query": {
           "type": "string",

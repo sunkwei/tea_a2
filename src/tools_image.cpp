@@ -139,6 +139,7 @@ add("toolkit_load_image",
       "vision support. 从磁盘加载图片并附加到对话中，让模型真正“看到”它。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "path": {
           "type": "string",

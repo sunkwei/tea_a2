@@ -578,6 +578,7 @@ add("toolkit_search",
       "this installation. 按查询词搜索网页并返回结构化结果。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "query": {
           "type": "string",
@@ -609,6 +610,7 @@ add("toolkit_fetch",
       "provider is configured for this installation. 抓取单个网页,返回 Markdown 正文。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "url": {
           "type": "string",

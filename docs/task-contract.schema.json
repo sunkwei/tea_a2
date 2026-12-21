@@ -236,7 +236,18 @@
         "cancelled": {"type": "boolean"},
         "elapsed_ms": {"type": "integer"},
         "output": {"type": "string"},
-        "truncated": {"type": "boolean"}
+        "truncated": {"type": "boolean"},
+        "error": {
+          "type": "object",
+          "description": "The diagnosis of a failed call: the code, what happened, what to do about it and whether trying again makes sense. The same shape as GET /api/tool-errors.",
+          "required": ["code"],
+          "properties": {
+            "code": {"type": "string"},
+            "message": {"type": "string"},
+            "hint": {"type": "string"},
+            "retryable": {"type": "boolean"}
+          }
+        }
       }
     },
     "event_artifacts": {

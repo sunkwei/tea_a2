@@ -263,6 +263,7 @@ add("toolkit_todo",
       "复杂任务分解为阶段任务列表，并记录完成情况。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "op": {
           "type": "string",
@@ -273,6 +274,10 @@ add("toolkit_todo",
           "type": "array",
           "description": "For op=set/replace: the ordered steps. Each item is a string or {\"text\": \"...\", \"status\": \"pending|active|done\"}.",
           "items": {}
+        },
+        "todos": {
+          "type": "array",
+          "description": "The same as 'items' (an older name for it)."
         },
         "text": {
           "type": "string",

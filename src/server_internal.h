@@ -2090,6 +2090,7 @@ struct ApiServer::Impl {
   void handle_meta_health(const httplib::Request& req, httplib::Response& res);
   void handle_meta_errors(const httplib::Request& req, httplib::Response& res);
   void handle_meta_capabilities(const httplib::Request& req, httplib::Response& res);
+  void handle_meta_tool_errors(const httplib::Request& req, httplib::Response& res);
   void handle_shell_shell(const httplib::Request& req, httplib::Response& res);
   void handle_shell_sessions(const httplib::Request& req, httplib::Response& res);
   void handle_config_config(const httplib::Request& req, httplib::Response& res);

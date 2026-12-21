@@ -417,8 +417,14 @@ providers:
 
         MockProvider.calls = [("c12", "toolkit_todo", {"op": "frobnicate"})]
         events = run_turn(port, wid, sid, "bad op")
-        check("an unknown op is refused", "unsupported op" in tool_output(events),
-              tool_output(events)[:160])
+        out = tool_output(events)
+        # The op is refused before the tool runs now (the schema of the tool
+        # says which ops there are), so the answer names them instead of
+        # saying "unsupported op" - and it must still refuse it.
+        check("an unknown op is refused",
+              ("unsupported op" in out) or ("must be one of" in out), out[:160])
+        check("the refusal says which ops there are",
+              "unsupported op" in out or "update" in out, out[:160])
 
         # ---- editable from outside (the UI checkbox path) -------------------
         # The plan was cleared when it finished; make a new one to tick off.

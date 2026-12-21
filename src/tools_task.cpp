@@ -87,6 +87,7 @@ add("toolkit_task",
       "汇报任务进度、中间状态，或请求用户确认。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "op": {
           "type": "string",

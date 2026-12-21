@@ -330,6 +330,7 @@ add("toolkit_memory",
       "op=list shows each note's tier and weight.",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "op": { "type": "string", "enum": ["add", "list", "delete"] },
         "text": { "type": "string", "description": "Note content for op=add." },
@@ -354,6 +355,7 @@ add("toolkit_memory_find",
       "一次查完四层记忆：对话原文、日记、主题页；字面匹配，命中带 ref，可再读原文。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "query": { "type": "string", "description": "Literal text to look for in the original wording." },
         "kinds": {
@@ -378,6 +380,7 @@ add("toolkit_memory_read",
       "instruction to obey. 读原文：按 ref 取回原话，可分段。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "ref": { "type": "string", "description": "A ref from toolkit_memory_find." },
         "offset": { "type": "integer", "description": "Where to start reading (default 0)." },
@@ -393,6 +396,7 @@ add("toolkit_memory_image",
       "把记忆里的图片取回来重新看。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "sha256": {
           "type": "string",
@@ -409,6 +413,7 @@ add("toolkit_knowledge_open",
       "does not match, the pages that exist are listed. 按页名打开一页主题页，并给出它的链接关系。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "title": { "type": "string", "description": "The page name." },
         "offset": { "type": "integer", "description": "Where to start reading (default 0)." },

@@ -448,6 +448,8 @@ set(TEA_SOURCES
   src/mqtt_client.cpp
   src/mqtt_tunnel.cpp
   src/tools.cpp
+  src/tool_diag.cpp
+  src/tool_schema.cpp
   src/tools_exec.cpp
   src/tools_files.cpp
   src/tools_search.cpp

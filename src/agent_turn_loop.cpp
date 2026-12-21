@@ -15,6 +15,8 @@
 #include "http.h"
 #include "log.h"
 #include "mcp.h"
+#include "tool_diag.h"
+#include "tool_schema.h"
 #include "trajectory.h"
 #include "util.h"
 #include "version.h"
@@ -655,6 +657,14 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
     }
   }
 
+  // The schema of the tool is what the model was shown, so the call is
+  // checked against it: a call that does not fit it never runs, and never
+  // reaches the approval gate either - there is no point in asking a person
+  // to approve a call that cannot work.
+  std::vector<SchemaIssue> schema_issues;
+  const bool schema_valid =
+      arguments_valid && agent.tools_->validate_call(call.name, parsed_arguments, &schema_issues);
+
   // The permissions of this turn: a tool the caller did not allow is
   // refused **even when the model asks for it**. The allowlist is not only
   // about what the model is shown (see the tool schema above) - it is the
@@ -681,7 +691,7 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   bool approval_refused = false;
   bool approval_cancelled = false;
   std::string approval_note;
-  if (arguments_valid && !tool_not_allowed && !tool_budget_exhausted &&
+  if (arguments_valid && schema_valid && !tool_not_allowed && !tool_budget_exhausted &&
       !(cancel && cancel->load()) && options.approval_policy.enforces()) {
     const ApprovalVerdict verdict =
         approval_verdict(options.approval_policy, call.name, parsed_arguments);
@@ -782,10 +792,9 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   }
 
   if (tool_budget_exhausted) {
-    tool_result.ok = false;
-    tool_result.output =
-        "budget: this turn has used up its tool-call budget (" +
-        std::to_string(budget.max_tool_calls) + " calls); the turn stops here.";
+    tool_fail(&tool_result, "budget_exhausted",
+              "budget: this turn has used up its tool-call budget (" +
+                  std::to_string(budget.max_tool_calls) + " calls); the turn stops here.");
     out.stop_reason = "budget";
     out.budget_used.limit = "tool_calls";
     budget_stopped = true;
@@ -794,30 +803,35 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   } else if (tool_not_allowed) {
     // The caller did not allow this tool. The model is told so (it may
     // pick another one); the tool does not run.
-    tool_result.ok = false;
-    tool_result.output = "this turn may not use the tool '" + call.name +
-                         "' (the caller of this turn allowed a different set of tools)";
+    tool_fail(&tool_result, "tool_not_allowed",
+              "this turn may not use the tool '" + call.name +
+                  "' (the caller of this turn allowed a different set of tools)");
     LOG_WARN("agent: the turn asked for the tool ", call.name,
              ", which this turn is not allowed to use - it does not run");
   } else if (approval_refused) {
-    tool_result.ok = false;
-    tool_result.output = approval_note;
+    tool_fail(&tool_result, "approval_denied", approval_note);
   } else if (approval_cancelled) {
     out.cancelled = true;
-    tool_result.ok = false;
     tool_result.cancelled = true;
-    tool_result.output =
-        "cancelled by user: the turn was stopped while it waited for approval";
+    tool_fail(&tool_result, "cancelled",
+              "cancelled by user: the turn was stopped while it waited for approval");
+  } else if (arguments_valid && !schema_valid) {
+    // The call does not fit the schema of the tool: it does not run, and the
+    // model is told exactly which argument was wrong - so its next call is
+    // the right one.
+    tool_result.ok = false;
+    tool_fail(&tool_result, schema_issue_code(schema_issues),
+              describe_schema_issues(call.name, schema_issues));
+    LOG_WARN("agent: the arguments of ", call.name, " do not fit its schema - the call does not run");
   } else if (arguments_valid && cancel && cancel->load()) {
     // The turn was stopped before this tool ran. The call still needs an
     // answer: a tool call without a result is a request no provider
     // accepts ("invalid params, 400 (2013)" on MiniMax), so an interrupt
     // that skipped the answer would break the session for the next turn.
     out.cancelled = true;
-    tool_result.ok = false;
     tool_result.cancelled = true;
-    tool_result.output =
-        "cancelled by user: the turn was interrupted before this tool ran";
+    tool_fail(&tool_result, "cancelled",
+              "cancelled by user: the turn was interrupted before this tool ran");
   } else if (arguments_valid) {
     tool_result = agent.tools_->execute(call.name, parsed_arguments, tool_ctx);
     ++budget_tool_calls;
@@ -952,6 +966,12 @@ void TurnRunner::run_one_tool(int iteration, std::size_t i) {
   result_event["timeout_ms"] = tool_message.timeout_ms;
   result_event["output"] = tool_result.output;
   result_event["truncated"] = tool_result.truncated;
+  // The diagnosis of a failed call: the code, what happened and what to do
+  // about it. A program branches on the code; a reader does not have to
+  // parse an English sentence to find out whether trying again makes sense.
+  if (tool_result.meta.is_object() && tool_result.meta.contains("error")) {
+    result_event["error"] = tool_result.meta["error"];
+  }
   emit(result_event);
 
   // Trajectory: the raw arguments the model emitted plus what the tool

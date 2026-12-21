@@ -5,6 +5,7 @@
 
 #include "command.h"
 #include "http.h"
+#include "tool_diag.h"
 #include "log.h"
 #include "output_filter.h"
 #include "util.h"
@@ -33,18 +34,31 @@ bool exec_pattern_matches(const std::string& pattern, const std::string& command
          command[p.size()] == ' ';
 }
 
+/// The commands the policy allows, as one line.
+std::string allowed_patterns(const std::vector<std::string>& allow) {
+  std::string out;
+  for (std::size_t i = 0; i < allow.size(); ++i) {
+    if (i) out += ", ";
+    out += allow[i];
+  }
+  return out.empty() ? "(none)" : out;
+}
+
 }  // namespace
 
 bool exec_command_allowed(const ExecPolicy& policy, const std::string& command,
-                          std::string* why) {
+                          std::string* why, std::string* code) {
   if (why) why->clear();
+  if (code) code->clear();
   if (policy.empty()) return true;
   const std::string cmd = trim(command);
   for (std::size_t i = 0; i < policy.deny.size(); ++i) {
     if (exec_pattern_matches(policy.deny[i], cmd)) {
       if (why) {
-        *why = "the policy of this turn forbids it (denied: " + policy.deny[i] + ")";
+        *why = "the policy of this turn forbids it (denied: " + policy.deny[i] +
+               "). The commands this turn may run are: " + allowed_patterns(policy.allow);
       }
+      if (code) *code = "exec_fenced";
       return false;
     }
   }
@@ -53,13 +67,10 @@ bool exec_command_allowed(const ExecPolicy& policy, const std::string& command,
     if (exec_pattern_matches(policy.allow[i], cmd)) return true;
   }
   if (why) {
-    std::string allowed;
-    for (std::size_t i = 0; i < policy.allow.size(); ++i) {
-      if (i) allowed += ", ";
-      allowed += policy.allow[i];
-    }
-    *why = "the policy of this turn does not allow it (allowed: " + allowed + ")";
+    *why = "the policy of this turn does not allow it (allowed: " + allowed_patterns(policy.allow) +
+           ")";
   }
+  if (code) *code = "exec_not_allowed";
   return false;
 }
 
@@ -79,9 +90,9 @@ ToolResult tool_exec(const nlohmann::json& args, const ToolContext& ctx) {
   // not run at all.
   if (ctx.exec_policy != nullptr && !ctx.exec_policy->empty()) {
     std::string why;
-    if (!exec_command_allowed(*ctx.exec_policy, command, &why)) {
-      result.ok = false;
-      result.output = "error: " + why;
+    std::string code;
+    if (!exec_command_allowed(*ctx.exec_policy, command, &why, &code)) {
+      tool_fail(&result, code, why);
       result.meta["command"] = command;
       result.meta["fenced"] = true;
       LOG_WARN("toolkit_exec: the policy fenced the command: ", sanitize_for_terminal(command));
@@ -92,9 +103,9 @@ ToolResult tool_exec(const nlohmann::json& args, const ToolContext& ctx) {
   // role's policy both have to allow the command.
   if (ctx.exec_policy_role != nullptr && !ctx.exec_policy_role->empty()) {
     std::string why;
-    if (!exec_command_allowed(*ctx.exec_policy_role, command, &why)) {
-      result.ok = false;
-      result.output = "error: " + why;
+    std::string code;
+    if (!exec_command_allowed(*ctx.exec_policy_role, command, &why, &code)) {
+      tool_fail(&result, code, why);
       result.meta["command"] = command;
       result.meta["fenced"] = true;
       LOG_WARN("toolkit_exec: the role fenced the command: ", sanitize_for_terminal(command));
@@ -215,9 +226,12 @@ add("toolkit_exec",
       "Run a shell command on the host machine and return its merged stdout/stderr and exit "
       "code. On Windows the command runs through cmd.exe (or PowerShell when shell=\"powershell\"); "
       "on Linux/macOS through sh. Use this for inspecting the environment, building, running tests "
-      "and any other system command. 执行系统命令并返回输出。",
+      "and any other system command. One thing the schema cannot check: a command that restarts "
+      "the service this session is attached to ends the session with it - start it detached "
+      "(setsid/systemd-run) instead. 执行系统命令并返回输出。",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "command": {
           "type": "string",

@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "config.h"
+#include "tool_schema.h"
 #include "workspace.h"
 
 namespace tea {
@@ -58,13 +59,15 @@ struct ToolResult {
 };
 
 /// Is this command allowed by the fence? `why` says why not (empty when it
-/// is allowed).
+/// is allowed) and `code` says which kind of refusal it is
+/// ("exec_fenced" for a denied pattern, "exec_not_allowed" for a command
+/// outside the allow list).
 ///
 /// A pattern is a prefix: "npm *" matches "npm install" and "npm", "git
 /// status" matches exactly that. The pattern is matched against the whole
 /// command, so "npm *" does not match "sudo npm install".
 bool exec_command_allowed(const ExecPolicy& policy, const std::string& command,
-                          std::string* why);
+                          std::string* why, std::string* code = nullptr);
 
 struct ToolContext {
   const AppConfig* config = nullptr;
@@ -155,6 +158,21 @@ class ToolRegistry {
                               const AppConfig* config = nullptr,
                               bool include_mcp = true) const;
   bool has(const std::string& name) const;
+
+  /// The definition of one tool (its name, its description and its schema),
+  /// or null when this agent has no tool with that name.
+  const ToolDef* def_for(const std::string& name) const;
+
+  /// Check the arguments of a call against the schema of the tool.
+  ///
+  /// The schema is what the model was shown, so it is also what the call is
+  /// checked against: a call that does not fit it never runs. `issues` says
+  /// what is wrong; the message is the sentence the model reads.
+  ///
+  /// A tool this agent does not own (an MCP tool) is not checked here: its
+  /// schema comes from the server that serves it, and that server checks it.
+  bool validate_call(const std::string& name, const nlohmann::json& arguments,
+                     std::vector<SchemaIssue>* issues) const;
 
   /// The time budget of one call of this tool, in milliseconds.
   /// 0 means the tool has no deadline of its own (a local file read, say).

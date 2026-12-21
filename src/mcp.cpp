@@ -1150,6 +1150,25 @@ int McpRegistry::timeout_ms_for(const std::string& full_name) const {
   return 0;
 }
 
+bool McpRegistry::schema_for(const std::string& full_name, nlohmann::json* schema) const {
+  if (schema == nullptr) return false;
+  std::lock_guard<std::mutex> lock(mu_);
+  for (std::size_t i = 0; i < entries_.size(); ++i) {
+    const Entry& entry = entries_[i];
+    if (!entry.client) continue;
+    // The published name carries the server name, so the owner of a tool is
+    // found without asking the server (which may not even be up yet).
+    if (!starts_with(full_name, mcp_server_prefix(entry.cfg.name))) continue;
+    const std::vector<McpTool>& tools = entry.client->tools();
+    for (std::size_t k = 0; k < tools.size(); ++k) {
+      if (tools[k].full_name != full_name) continue;
+      *schema = tools[k].schema;
+      return true;
+    }
+  }
+  return false;
+}
+
 nlohmann::json McpRegistry::status_json() {
   nlohmann::json j = nlohmann::json::object();
   std::lock_guard<std::mutex> lock(mu_);

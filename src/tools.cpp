@@ -5,6 +5,8 @@
 #include "tools_internal.h"
 
 #include "subagent.h"
+#include "tool_diag.h"
+#include "tool_schema.h"
 #ifdef TEA_AGENT_ANDROID
 #include "phone_tool.h"
 #endif
@@ -69,6 +71,7 @@ add("toolkit_subagent",
       "together and you write the answer to the user.",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "goal": {
           "type": "string",
@@ -116,6 +119,7 @@ add("toolkit_phone",
       "and action=global does back/home/recents.",
       R"JSON({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "action": {
           "type": "string",
@@ -249,6 +253,34 @@ bool ToolRegistry::has(const std::string& name) const {
   return false;
 }
 
+const ToolDef* ToolRegistry::def_for(const std::string& name) const {
+  for (std::size_t i = 0; i < defs_.size(); ++i) {
+    if (defs_[i].name == name) return &defs_[i];
+  }
+  return nullptr;
+}
+
+bool ToolRegistry::validate_call(const std::string& name, const nlohmann::json& arguments,
+                                 std::vector<SchemaIssue>* issues) const {
+  const ToolDef* def = def_for(name);
+  if (def == nullptr) {
+    // A tool this agent does not own is an MCP tool: its schema comes from
+    // the server that serves it, and the server checks it. The check here
+    // is the same one, run before the call - so the model is told what was
+    // wrong with the call in the shape it can act on, instead of in
+    // whatever words the server happens to use.
+    if (mcp_ == nullptr || !starts_with(name, "mcp__")) return true;
+    nlohmann::json schema;
+    if (!mcp_->schema_for(name, &schema)) return true;  // the server has not said yet
+    const std::vector<SchemaIssue> found = check_tool_arguments(schema, arguments);
+    if (issues != nullptr) *issues = found;
+    return found.empty();
+  }
+  const std::vector<SchemaIssue> found = check_tool_arguments(def->parameters, arguments);
+  if (issues != nullptr) *issues = found;
+  return found.empty();
+}
+
 int ToolRegistry::timeout_ms(const std::string& name, const nlohmann::json& arguments,
                             const ToolContext& ctx) const {
   // The workspace's settings are the layered ones (machine settings with the
@@ -297,6 +329,24 @@ int ToolRegistry::timeout_ms(const std::string& name, const nlohmann::json& argu
 ToolResult ToolRegistry::execute(const std::string& name, const nlohmann::json& arguments,
                                  const ToolContext& ctx) const {
   ToolResult result;
+  // The schema of a tool is what the model was shown, so it is also what the
+  // call is checked against: a call that does not fit it never runs. The
+  // model gets the complaint as the tool's answer, so it can fix the call
+  // in the next step instead of waiting for a human to notice.
+  {
+    std::vector<SchemaIssue> issues;
+    if (!validate_call(name, arguments, &issues)) {
+      tool_fail(&result, schema_issue_code(issues), describe_schema_issues(name, issues));
+      result.meta["schema_issues"] = nlohmann::json::array();
+      for (std::size_t i = 0; i < issues.size(); ++i) {
+        nlohmann::json one = nlohmann::json::object();
+        one["field"] = issues[i].field;
+        one["problem"] = issues[i].problem;
+        result.meta["schema_issues"].push_back(one);
+      }
+      return result;
+    }
+  }
   try {
     if (name == "toolkit_exec") result = tool_exec(arguments, ctx);
     else if (name == "toolkit_file") result = tool_file(arguments, ctx);
@@ -326,6 +376,11 @@ ToolResult ToolRegistry::execute(const std::string& name, const nlohmann::json& 
     result.ok = false;
     result.output = std::string("error: tool threw an exception: ") + e.what();
   }
+  // A failed tool answers in the standard shape: a code, what happened and
+  // what to do about it. The tools write their own sentences; this is where
+  // the sentence is given a code and a hint, so the model's next step can be
+  // a right one.
+  if (!result.ok) tool_error_finalize(&result);
   // Everything a tool hands back ends up in a JSON document: the model request,
   // the session file, the event stream. The JSON serialiser refuses bytes that
   // are not valid UTF-8, so a binary file, a command that prints raw bytes or
