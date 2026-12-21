@@ -196,11 +196,19 @@ if(WIN32)
   target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/shell_win32.cpp)
   # ... and the screen is taken with GDI.
   target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/tunnel_desktop_win.cpp)
+  # The sidecar logs through src/log.cpp, and that now also mirrors the
+  # lines into the Windows event log -- so the sidecar needs the same
+  # implementation the agent has (otherwise the link fails on
+  # event_log_wants / event_log_write).
+  target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/log_event_win32.cpp)
 else()
   # ... and on a pty everywhere else.
   target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/shell_posix.cpp)
   # The screen is taken with the compositor's own program.
   target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/tunnel_desktop_linux.cpp)
+  # The event log mirror is a Windows thing; everywhere else it is an
+  # empty implementation -- but the sidecar still has to link it.
+  target_sources(a2_tunnel PRIVATE ${TEA_ROOT}/src/log_event_posix.cpp)
 endif()
 if(TEA_TUNNEL_ASSETS_DIR)
   target_sources(a2_tunnel PRIVATE ${TEA_TUNNEL_ASSETS_DIR}/web_assets.cpp)
