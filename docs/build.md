@@ -286,17 +286,52 @@ qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 1.13.5
 传到**百度网盘**，远端路径写进发版记录。
 
 ```bash
-# 打包 + 上传 + 清理旧版本，一步到位（这台机器上的流程）
+# 打包 + 上传 + 清理 + 同步到隔壁仓库，一步到位（这台机器上的流程）
 .tea_agent_run/scripts/release.sh 0.18.5
 
-# 等价于这三步：
+# 等价于这几步：
 # 1. 打包（暂存目录里打，只 strip 暂存副本，release/ 里最后只剩那个 zip）
 .tea_agent_run/scripts/pack_release.sh 0.18.5
 # 2. 传到网盘 /tea_a2/releases/0.18.5/，并把网盘上旧版本清到只剩 5 个
 python3 sched/pan_publish.py release/tea_a2-0.18.5.zip --version 0.18.5 \
     --remote-dir /tea_a2/releases/0.18.5 --keep 5
-# 3. 提交源码（**不**提交 release/ 里的 zip —— .gitignore 已经挡了）
+# 3. 同步到隔壁两个仓库（见下面「隔壁两个仓库」一节）
+.tea_agent_run/scripts/sync_to_sibling_repos.sh 0.18.5
+# 4. 提交源码（**不**提交 release/ 里的 zip —— .gitignore 已经挡了）
 git add -A && git commit -m "release: 0.18.5"
+```
+
+### 隔壁两个仓库：二进制也要跟过去
+
+**这两个仓库把 tea_a2 的二进制签进自己的 git**（不是引用，是文件本体进版本库），
+它们的打包脚本从那里取件：设备升级包里的 A2 来自 `video_analyse`，ai server 的
+`.run` 来自 `zk_ai_server`。**tea_a2 发了新版而它们没跟上 ⇒ 打出去的包里还是旧版
+二进制**——所以发版之后有这第四步。
+
+两个仓库要的**不是同一批文件**：
+
+| 仓库 | 位置 | 要哪些件 |
+| --- | --- | --- |
+| `video_analyse` | `release/A2/` | `linux_aarch64` 的 `tea_a2`（**落地改名 `a2`**）与 `a2_tunnel`，权限 755 |
+| `zk_ai_server` | `tea_a2/` | `tea_a2` / `a2_tunnel` / `a2_broker` × `linux_x86_64` / `linux_aarch64`，外加 `tea_agent.buildinfo` |
+
+- 件的**来源是官方发布包**（`release/tea_a2-<版本>.zip`），不是 `build/` 目录：
+  这两个仓库的 README 与测试都写明「与官方 release 包里的文件逐字节相同」，而包里的
+  件是 strip 过的（`build/` 里的是没 strip 的，sha256 必然不同）。
+- `tea_agent.buildinfo` 要一起换：agent 从二进制【旁边】读它报 `git_hash`，不换就是
+  「版本新的、commit 旧的」。
+- ⚠️ **`zk_ai_server` 里还有三处钉着 sha256 的地方**（`tea_a2/README.md` 的校验表 +
+  `test/test_tea_a2_deploy.py` 的三张表）：只拷二进制不改它们，它自己的测试
+  （`test_sha256_matches_readme`）立刻挂。脚本用**从文件实算**的 sha256 改这三处，
+  不手抄。
+- ⚠️ **`video_analyse` 的 `release/` 在它的 .gitignore 里**（第 55 行），而
+  `release/A2/` 下那两个件是**故意被跟踪的** ⇒ `git add` 必须带 `-f`，否则报
+  "The following paths are ignored by one of your .gitignore files: release"。
+- 提交信息：两个仓库都是 `a2: ver: <版本>`。
+
+```bash
+.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.5            # 同步 + 提交 + 推送
+.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.5 --no-push  # 只提交不推
 ```
 
 ### 包里有什么
