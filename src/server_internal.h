@@ -2005,6 +2005,10 @@ struct ApiServer::Impl {
   /// costs one model call for a workspace that was used that day.
   std::thread journal_thread;
   std::mutex journal_mu;
+  /// The local day each workspace's old day pages were archived on. The
+  /// sweep runs once a day: the pages are the memory, and moving them is not
+  /// something to do every minute.
+  std::map<std::string, std::string> journal_archived;
   std::condition_variable journal_cv;
   bool journal_stop = false;
   /// The nightly rounds this process started, per workspace: the day they

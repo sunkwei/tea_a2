@@ -65,6 +65,14 @@ dsh-world 的实测（它自己写在 NOTES.md 里）：多跳回忆题，**没�
   做 nightly 触发（P2）。
 - **注入**：不注入正文。目录块里给最近 3~7 天的日期指针。
 - **检索**：字面扫描，和 L1/L3 一次查完。
+- **大小**：一页 **≤ 64 KB**（写入时拦下，API 和 `toolkit_file` 两条路同一个闸；
+  超了报「too big … 64 KB is the ceiling」）。页面正文**不进 prompt**，但
+  `toolkit_memory_read` 读它时整页进上下文——一页中文 64 KB 约 21000 字，
+  所以一次读只给 **8000 字节**，剩下的用 `nextOffset` 翻页。读被切断时
+  `truncated: true`，不装作整页。
+- **保留**：超过 180 天的页面**归档**（移到 `.tea_agent_run/journal_archive/`，
+  不删）。归档页仍可被 `memory_find` 搜到（家务活不是失忆），但不再占工作集
+  的指针位。
 
 ### 2.3 L3 主题层
 

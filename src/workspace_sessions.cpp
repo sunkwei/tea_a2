@@ -618,7 +618,21 @@ bool Workspace::gc_history(const HistoryGcLimits& limits, HistoryGcReport* repor
     }
   }
 
-  // ---- 3. over budget: the oldest sessions go --------------------------
+  // ---- 3. the day pages that are old enough ----------------------------
+  // The day pages are memory, but they cannot grow for ever: the ones that
+  // document a day older than the retention leave the working set. They are
+  // MOVED to journal_archive/, never deleted - the day is still on disk, it
+  // just stops being part of what the agent reads.
+  {
+    std::string archive_err;
+    report->journal_pages_archived +=
+        gc_journal_pages(kJournalRetentionDays, limits.dry_run, &archive_err);
+    if (!archive_err.empty()) {
+      report->notes.push_back("cannot archive the old day pages: " + archive_err);
+    }
+  }
+
+  // ---- 4. over budget: the oldest sessions go --------------------------
   if (limits.max_bytes > 0) {
     // The budget is about the *history*: the roles are the user's own files
     // (like settings.yaml), the cleaner never removes them, so

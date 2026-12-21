@@ -730,11 +730,18 @@ bool layer_slug_ok(const std::string& slug) {
 }
 
 /// Write one markdown page (a topic page or a journal day) into a directory.
-/// Both kinds have the same ceiling and the same atomic write.
+/// Both kinds have the same atomic write; the ceilings differ, because the
+/// pages are read back into the context: a day page is read far more often
+/// than a topic page, so it gets the tighter ceiling.
 bool write_layer_page(const std::string& dir, const std::string& file_name,
-                      const std::string& content, std::string* err) {
-  if (content.size() > 512u * 1024u) {
-    if (err) *err = "the page is too big (512 KB is the ceiling)";
+                      const std::string& content, std::size_t max_bytes,
+                      std::string* err) {
+  if (max_bytes > 0 && content.size() > max_bytes) {
+    if (err) {
+      *err = "the page is too big (" + std::to_string(max_bytes / 1024) +
+             " KB is the ceiling - keep what happened and what got in the way, " +
+             "and let the rest go)";
+    }
     return false;
   }
   if (!make_dirs(dir, err)) return false;
@@ -1321,6 +1328,10 @@ std::vector<nlohmann::json> Workspace::recent_evictions(std::size_t max) const {
 
 std::string Workspace::journal_dir() const { return path_join(run_dir_, "journal"); }
 
+std::string Workspace::journal_archive_dir() const {
+  return path_join(run_dir_, "journal_archive");
+}
+
 std::string Workspace::knowledge_dir() const { return path_join(run_dir_, "knowledge"); }
 
 std::string Workspace::image_fingerprint(const ImageAttachment& att) const {
@@ -1585,10 +1596,18 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
     const char* dir_kind;  ///< "journal" | "knowledge"
   };
   const WrittenLayer written[] = {{"journal", "journal"}, {"knowledge", "knowledge"}};
+  // The directories of the written layers: the journal has two - the pages
+  // in the working set and the ones that were archived out of it. Both are
+  // searched: housekeeping is not amnesia.
+  std::vector<std::string> journal_dirs;
+  journal_dirs.push_back(journal_dir());
+  journal_dirs.push_back(journal_archive_dir());
   for (std::size_t w = 0; w < 2; ++w) {
     const bool want = (w == 0) ? want_journal : want_knowledge;
     if (!want) continue;
-    const std::string dir = (w == 0) ? journal_dir() : knowledge_dir();
+    const std::size_t dir_count = (w == 0) ? journal_dirs.size() : 1;
+    for (std::size_t d = 0; d < dir_count; ++d) {
+    const std::string dir = (w == 0) ? journal_dirs[d] : knowledge_dir();
     const std::vector<LayerFile> files = layer_files(dir);
     for (std::size_t i = 0; i < files.size(); ++i) {
       if (hits.size() >= kLayerMaxCollected) {
@@ -1639,6 +1658,7 @@ MemoryLayerResults Workspace::memory_find_layers(const MemoryLayerQuery& query) 
         hits.push_back(item);
         ++taken;
       }
+    }
     }
   }
 
@@ -1699,6 +1719,10 @@ MemoryLayerRead Workspace::memory_read_layer(const std::string& ref, std::size_t
   const std::string kind = r.substr(0, colon);
   const std::string rest = r.substr(colon + 1);
   if (limit == 0 || limit > kLayerReadMax) limit = kLayerReadMax;
+  // The journal pages get a tighter read ceiling than the topic pages: they
+  // are read on demand and paged, so one read hands back a piece, not the
+  // whole page - and the piece says where the next one starts.
+  if (kind == "journal" && limit > kJournalReadMaxBytes) limit = kJournalReadMaxBytes;
 
   if (kind == "conv") {
     std::string sid = rest;
@@ -1774,22 +1798,38 @@ MemoryLayerRead Workspace::memory_read_layer(const std::string& ref, std::size_t
     std::string path;
     if (kind == "journal") {
       path = path_join(journal_dir(), name);
+      // The page may have been archived out of the working set: it is still
+      // on disk, and a read that named it still finds it.
+      if (!path_exists(path)) {
+        const std::string archived = path_join(journal_archive_dir(), name);
+        if (path_exists(archived)) path = archived;
+      }
     } else {
       path = path_join(knowledge_dir(), name + ".md");
       if (!path_exists(path)) path = path_join(knowledge_dir(), name);
     }
     std::string text;
-    if (!read_file(path, &text, kLayerMaxFileBytes, nullptr)) {
+    bool cut = false;
+    if (!read_file(path, &text, kLayerMaxFileBytes, &cut)) {
       out.error = "cannot read " + kind + " '" + name + "'";
       return out;
     }
+    // The page on disk is bigger than the ceiling: what came back is its
+    // head. Said out loud, so nobody mistakes it for the whole page.
+    out.truncated = cut;
     out.kind = kind;
     out.title = kind == "journal" ? name : layer_title(text, name);
     out.time = file_mtime_iso(path);
     out.total_chars = text.size();
     std::size_t next = 0;
-    out.content = layer_slice(text, at, limit, &out.has_next, &next);
-    out.offset = at;
+    // Where the read starts: the offset the caller asked for, or the
+    // position the ref carries (`journal:<file>.md#c<offset>`). The offset
+    // wins, because it is what the previous read handed back as its
+    // nextOffset - without that, a long page could not be paged through and
+    // the rest of it was unreachable.
+    const std::size_t start = offset > 0 ? offset : at;
+    out.content = layer_slice(text, start, limit, &out.has_next, &next);
+    out.offset = start;
     out.ok = true;
     return out;
   }
@@ -2106,7 +2146,8 @@ bool Workspace::knowledge_write(const std::string& slug, const std::string& cont
     if (err) *err = "bad page name";
     return false;
   }
-  return write_layer_page(knowledge_dir(), slug + ".md", content, err);
+  return write_layer_page(knowledge_dir(), slug + ".md", content,
+                            kKnowledgePageMaxBytes, err);
 }
 
 bool Workspace::knowledge_delete(const std::string& slug, std::string* err) const {
@@ -2122,16 +2163,102 @@ bool Workspace::knowledge_delete(const std::string& slug, std::string* err) cons
   return remove_path(path, false, err);
 }
 
+/// Is `child` inside `dir`?
+///
+/// The two paths are compared as ABSOLUTE paths, not as canonical ones: a
+/// file that does not exist yet has no canonical form (the platform cannot
+/// open it), and comparing a canonical parent with a lexical child is how a
+/// ceiling quietly stops applying to the very file it was written for.
+static bool path_under_dir(const std::string& child, const std::string& dir) {
+  std::string c = path_absolute(child);
+  std::string d = path_absolute(dir);
+  for (std::size_t i = 0; i < c.size(); ++i) if (c[i] == '\\') c[i] = '/';
+  for (std::size_t i = 0; i < d.size(); ++i) if (d[i] == '\\') d[i] = '/';
+#ifdef _WIN32
+  c = to_lower(c);
+  d = to_lower(d);
+#endif
+  if (!d.empty() && d[d.size() - 1] != '/') d += '/';
+  return c.size() > d.size() && c.compare(0, d.size(), d) == 0;
+}
+
+std::size_t Workspace::page_write_ceiling(const std::string& absolute_path) const {
+  if (absolute_path.empty()) return 0;
+  const std::string name = path_filename(absolute_path);
+  const std::string stem = path_stem(name);
+  // The day pages: one page per day, and the page is read back into the
+  // context, so a page that grew without a bound is a page that eats the
+  // window. Two places hold them: the layer's own directory, and the one
+  // the nightly round is told to write (.tea_agent_run/journal under the
+  // workspace root).
+  if (layer_date_ok(stem)) {
+    const std::string dirs[2] = {journal_dir(),
+                                 path_join(path_join(root_, ".tea_agent_run"), "journal")};
+    for (std::size_t i = 0; i < 2; ++i) {
+      if (path_under_dir(absolute_path, dirs[i])) return kJournalPageMaxBytes;
+    }
+  }
+  // The topic pages: the ceiling is higher (a topic page is a thing, a day
+  // page is a day), but it is not unbounded either.
+  if (path_under_dir(absolute_path, knowledge_dir())) return kKnowledgePageMaxBytes;
+  return 0;
+}
+
+int Workspace::gc_journal_pages(int max_age_days, bool dry_run, std::string* err) const {
+  return gc_journal_pages_at(run_dir_, max_age_days, dry_run, err);
+}
+
+int Workspace::gc_journal_pages_at(const std::string& run_dir, int max_age_days,
+                                   bool dry_run, std::string* err) {
+  if (max_age_days <= 0) return 0;
+  const std::vector<LayerFile> files = layer_files(path_join(run_dir, "journal"));
+  // The days, newest first.
+  std::vector<std::pair<std::string, std::string>> dated;
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    if (!layer_date_ok(files[i].slug)) continue;
+    dated.push_back(std::make_pair(files[i].slug, files[i].path));
+  }
+  std::sort(dated.begin(), dated.end(),
+            [](const std::pair<std::string, std::string>& a,
+               const std::pair<std::string, std::string>& b) { return a.first > b.first; });
+  const std::string cutoff = local_date_offset_days(now_ms(), -max_age_days);
+  const std::string archive = path_join(run_dir, "journal_archive");
+  int archived = 0;
+  for (std::size_t i = 0; i < dated.size(); ++i) {
+    if (i < kJournalKeepRecentPages) continue;   // the newest days stay
+    if (dated[i].first >= cutoff) continue;       // not old enough yet
+    if (dry_run) {
+      ++archived;
+      continue;
+    }
+    std::string make_err;
+    if (!make_dirs(archive, &make_err)) {
+      if (err) *err = make_err;
+      return archived;
+    }
+    std::string move_err;
+    if (!move_path(dated[i].second, path_join(archive, path_filename(dated[i].second)),
+                   &move_err)) {
+      if (err) *err = move_err;
+      continue;
+    }
+    ++archived;
+  }
+  return archived;
+}
+
 std::vector<nlohmann::json> Workspace::journal_days() const {
   std::vector<nlohmann::json> out;
   const std::vector<LayerFile> files = layer_files(journal_dir());
   for (std::size_t i = 0; i < files.size(); ++i) {
     if (!layer_date_ok(files[i].slug)) continue;
+    // Only the head of the page is read: the listing wants the title, and a
+    // year of day pages is a lot of bytes to read for a list.
     std::string text;
-    if (!read_file(files[i].path, &text, kLayerMaxFileBytes, nullptr)) continue;
+    if (!read_file(files[i].path, &text, kJournalPageMaxBytes, nullptr)) continue;
     nlohmann::json day = nlohmann::json::object();
     day["date"] = files[i].slug;
-    day["bytes"] = static_cast<long long>(text.size());
+    day["bytes"] = static_cast<long long>(file_size(files[i].path));
     day["mtime"] = files[i].time;
     // The first heading of the page, if there is one: what the day was about.
     const std::string title = layer_title(text, std::string());
@@ -2480,17 +2607,22 @@ bool Workspace::journal_nightly_mark_at(const std::string& run_dir,
 }
 
 bool Workspace::journal_read(const std::string& date, std::string* content,
-                             std::string* err) const {
+                             std::string* err, bool* truncated) const {
   if (!layer_date_ok(date)) {
     if (err) *err = "a day is YYYY-MM-DD";
     return false;
   }
   const std::string path = path_join(journal_dir(), date + ".md");
   std::string text;
-  if (!read_file(path, &text, kLayerMaxFileBytes, nullptr)) {
+  bool cut = false;
+  if (!read_file(path, &text, kLayerMaxFileBytes, &cut)) {
     if (err) *err = "no journal page for " + date;
     return false;
   }
+  // The page on disk is bigger than the ceiling the layer reads with: what
+  // came back is its head. Said out loud - a silent cut looks like a whole
+  // page, and the caller would write a half page back.
+  if (truncated) *truncated = cut;
   if (content) *content = text;
   return true;
 }
@@ -2501,7 +2633,8 @@ bool Workspace::journal_write(const std::string& date, const std::string& conten
     if (err) *err = "a day is YYYY-MM-DD";
     return false;
   }
-  return write_layer_page(journal_dir(), date + ".md", content, err);
+  return write_layer_page(journal_dir(), date + ".md", content,
+                            kJournalPageMaxBytes, err);
 }
 
 }  // namespace tea

@@ -22,6 +22,38 @@
 
 namespace tea {
 
+/// The ceiling of one journal day page, in bytes.
+///
+/// A day page is not in the prompt - it is read on demand (toolkit_memory_read)
+/// - but when it IS read it lands in the context, and a page that grew
+/// without a bound is a page that eats the window. 64 KB is about 21000
+/// Chinese characters: a long day, and no more.
+constexpr std::size_t kJournalPageMaxBytes = 64u * 1024u;
+
+/// The ceiling of one topic page (L3), in bytes. A topic page is the
+/// distilled understanding of one thing - it is small by nature, and the
+/// ceiling only catches a runaway write.
+constexpr std::size_t kKnowledgePageMaxBytes = 512u * 1024u;
+
+/// How long a journal day page stays in the working memory, in days.
+///
+/// The page is ARCHIVED (moved to `<run_dir>/journal_archive/`), never
+/// deleted: the day stops being part of what the agent reads, but it is
+/// still on disk. The newest 30 pages are kept whatever their age.
+constexpr int kJournalRetentionDays = 180;
+
+/// How many of the newest day pages are kept whatever their age. A quiet
+/// workspace must not lose its memory in one sweep.
+constexpr std::size_t kJournalKeepRecentPages = 30;
+
+/// How much of a journal page one read hands back, in bytes.
+///
+/// The page is read on demand and in pieces (the read says where the next
+/// piece starts), so one read must not be the whole page: 8000 bytes of
+/// Chinese is about 2600 characters, about 2600 tokens - a tenth of a
+/// small window, and the page can still be paged through.
+constexpr std::size_t kJournalReadMaxBytes = 8000;
+
 struct WorkspaceEntry {
   std::string id;
   std::string name;
@@ -443,6 +475,10 @@ struct MemoryLayerRead {
   std::size_t offset = 0;
   std::size_t total_chars = 0;
   bool has_next = false;
+  /// The source was bigger than the ceiling the layer reads with, so what
+  /// came back is only its head. Said out loud: a silent cut looks like a
+  /// whole page.
+  bool truncated = false;
   nlohmann::json related;  ///< the links of a knowledge page
   bool ok = false;
   std::string error;
@@ -502,6 +538,9 @@ class Workspace {
   std::string sessions_dir() const;
   /// The journal directory (L2): one page per day.
   std::string journal_dir() const;
+  /// Where the old day pages are archived: out of the working set (the
+  /// pointer list), but still on disk and still findable.
+  std::string journal_archive_dir() const;
   /// The knowledge directory (L3 and L4): one page per thing understood, and
   /// the catalog of them.
   std::string knowledge_dir() const;
@@ -533,6 +572,26 @@ class Workspace {
   bool knowledge_delete(const std::string& slug, std::string* err) const;
   /// The days that have a journal page (L2), newest first.
   std::vector<nlohmann::json> journal_days() const;
+  /// The ceiling a page written with the file tools may have, in bytes.
+  ///
+  /// 0 = no ceiling (an ordinary file of the workspace). A journal day page
+  /// gets 64 KB and a topic page 512 KB - the same ceilings the API holds
+  /// them to. The agent writes today's page with toolkit_file, so a ceiling
+  /// that only the API knows about is a ceiling the agent walks around.
+  std::size_t page_write_ceiling(const std::string& absolute_path) const;
+  /// Archive the journal day pages that were last touched more than
+  /// `max_age_days` days ago (0 = keep them all).
+  ///
+  /// They are MOVED to `<run_dir>/journal_archive/`, not deleted: the day
+  /// stops being part of the working memory (the pointer list, the search),
+  /// but nothing is lost - the page is still there to be read. The newest
+  /// 30 pages are never archived, whatever their age: a quiet workspace must
+  /// not lose its memory in one sweep. Returns how many pages were archived.
+  int gc_journal_pages(int max_age_days, bool dry_run, std::string* err) const;
+  /// The same, addressed by run directory: the daily sweep must not open
+  /// every workspace to archive its old day pages.
+  static int gc_journal_pages_at(const std::string& run_dir, int max_age_days,
+                                 bool dry_run, std::string* err);
   /// The turns of the OTHER sessions of this workspace, quoted as they were
   /// said (docs/memory-design.md R2). A person works in more than one
   /// conversation; a turn that starts in one of them is often a continuation
@@ -565,7 +624,12 @@ class Workspace {
   static bool journal_nightly_mark_at(const std::string& run_dir,
                                       const NightlyJournalState& state);
   /// Read one day's page. The date is `YYYY-MM-DD`.
-  bool journal_read(const std::string& date, std::string* content, std::string* err) const;
+  ///
+  /// `truncated` (optional) says the page on disk is bigger than the ceiling
+  /// the layer reads with, so the text is only its head - the caller has to
+  /// say so instead of passing a half page off as the whole one.
+  bool journal_read(const std::string& date, std::string* content, std::string* err,
+                    bool* truncated = nullptr) const;
   /// Write one day's page.
   bool journal_write(const std::string& date, const std::string& content,
                      std::string* err) const;

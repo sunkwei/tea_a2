@@ -4874,3 +4874,35 @@ HKCU 那条要做对照实验才能下结论：同一个 `wer.dll`、同一事�
 - PowerShell 里 `$home` 是**只读**变量（`$HOME`），拿它当临时目录名会报错。
 
 **验证**：`tests/smoke_event_log.py`（Windows 专属）4/4；`tests/e2e.ps1` 159/159。
+
+## 记忆层给页面上限：日记页 64 KB，读一次只给 8000 字节（2026-12-21）
+
+日记层（L2）的页面**正文不进 prompt**（注入的只是最近几天的日期指针），但
+`toolkit_memory_read` 读它时整页进上下文。一页没有上限地长，就是一页把窗口
+吃掉的量。
+
+| 常量 | 值 | 落点 |
+| --- | --- | --- |
+| `kJournalPageMaxBytes` | 64 KB | `src/workspace.h` |
+| `kKnowledgePageMaxBytes` | 512 KB | `src/workspace.h`（主题页天生小，这个上限只抓跑飞的写） |
+| `kJournalReadMaxBytes` | 8000 | 一次读给的量，剩下的用 `nextOffset` 翻页 |
+| `kJournalRetentionDays` | 180 | 超过这个岁数的页**归档**（移到 `journal_archive/`，不删） |
+| `kJournalKeepRecentPages` | 30 | 最新 30 页无论多老都留着 |
+
+**为什么写闸要下到文件工具里**：页是 agent 用 `toolkit_file` 写的，不是 API 写的。
+只在 API 上设上限，等于 agent 绕过它——所以 `tool_write` 也查
+`Workspace::page_write_ceiling()`，超了报「too big … 64 KB is the ceiling」。
+
+**几个决定**：
+
+- **截断要说出来**：读被切断时给 `truncated: true`（API 的 `journal/{date}` 和
+  `toolkit_memory_read` 都带）。静默截断看起来像整页，模型会以为那就是全部。
+- **归档不是删除**：超过 180 天的页移到 `.tea_agent_run/journal_archive/`，还在磁盘上、
+  `memory_find` 还搜得到（家务活不是失忆），只是不再占工作集的指针位。
+- **最新 30 页无条件留着**：安静的���作区不能一次扫描就把记忆扫没。
+- **按 run_dir 归档**（`gc_journal_pages_at`）：每日扫描不该为了归档去打开每个工作区。
+- **修了一个真 bug**：`memory_read_layer` 的 journal/knowledge 分支**忽略了 `offset`**，
+  翻页时又从头读了一遍；现在优先用 `offset`。
+
+**验证**：`tests/smoke_memory_journal_limits.py`（18 项）、`tests/smoke_memory_journal_nightly.py`
+（55 项）、`tests/smoke_memory_layers.py`（30 项）、`tests/e2e.ps1`（159 项）。

@@ -376,7 +376,8 @@ void ApiServer::Impl::handle_memory_root_12(const httplib::Request& req, httplib
   std::string err;
   if (!route_workspace(req, res, &ws, &err)) return;
   std::string content;
-  if (!ws.journal_read(req.matches[2].str(), &content, &err)) {
+  bool truncated = false;
+  if (!ws.journal_read(req.matches[2].str(), &content, &err, &truncated)) {
     send_error(res, 404, "not_found", err);
     return;
   }
@@ -384,6 +385,10 @@ void ApiServer::Impl::handle_memory_root_12(const httplib::Request& req, httplib
   j["date"] = req.matches[2].str();
   j["content"] = content;
   j["bytes"] = static_cast<long long>(content.size());
+  // The page on disk was bigger than the ceiling the layer reads with: what
+  // came back is its head. Said out loud, so a half page is never passed off
+  // as the whole one.
+  j["truncated"] = truncated;
   send_json(res, j);
 }
 

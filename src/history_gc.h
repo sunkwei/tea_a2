@@ -52,6 +52,9 @@ struct HistoryGcReport {
   int64_t compressed_saved = 0;
   int sessions_removed = 0;
   int trajectories_removed = 0;
+  /// The journal day pages that left the working set (moved to
+  /// journal_archive/, never deleted).
+  int journal_pages_archived = 0;
   int sessions_compressed = 0;
   int trajectories_compressed = 0;
   std::vector<std::string> removed_sessions;

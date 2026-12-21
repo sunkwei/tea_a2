@@ -336,7 +336,9 @@ std::string Agent::build_tail_block(const Workspace& workspace, const Session& s
       << journal.today
       << ".md). The process, not the "
          "conclusion (a conclusion you will need every time is a note above). Use the "
-         "file tools; keep today's page, do not rewrite an earlier one.\n";
+         "file tools; keep today's page, do not rewrite an earlier one. Keep the page "
+         "short - about 8 KB is plenty, and the file tool refuses a page over 64 KB: the "
+         "page is read back into a window, so it has to earn its place there.\n";
 
   // The recent turns of the OTHER sessions (docs/memory-design.md R2).
   //

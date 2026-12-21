@@ -1025,6 +1025,35 @@ void ApiServer::Impl::journal_nightly_check() {
   std::vector<WorkspaceEntry> entries = snapshot_entries();
 
   for (std::size_t i = 0; i < entries.size(); ++i) {
+    // The day pages that are old enough leave the working set - once a day
+    // per workspace, and whether the nightly round is switched on or not
+    // (the sessions of the day write the page as they go).
+    {
+      bool sweep = false;
+      {
+        std::lock_guard<std::mutex> lock(journal_mu);
+        std::map<std::string, std::string>::iterator it = journal_archived.find(entries[i].id);
+        sweep = (it == journal_archived.end() || it->second != today);
+      }
+      if (sweep) {
+        const std::string sweep_run_dir =
+            entries[i].run_dir.empty() ? path_join(entries[i].path, ".tea_agent_run")
+                                       : entries[i].run_dir;
+        std::string sweep_err;
+        const int archived = Workspace::gc_journal_pages_at(
+            sweep_run_dir, kJournalRetentionDays, false, &sweep_err);
+        if (archived > 0) {
+          LOG_INFO("journal: archived ", archived, " old day page(s) in workspace ",
+                   entries[i].id);
+        }
+        if (!sweep_err.empty()) {
+          LOG_WARN("journal: cannot archive the old day pages of workspace ",
+                   entries[i].id, ": ", sweep_err);
+        }
+        std::lock_guard<std::mutex> lock(journal_mu);
+        journal_archived[entries[i].id] = today;
+      }
+    }
     const int hour = journal_nightly_hour_for(entries[i]);
     if (hour < 0 || hour > 23) continue;   // the round is switched off
     if (hour_now < hour) continue;         // not yet today
@@ -1230,6 +1259,9 @@ nlohmann::json ApiServer::Impl::journal_nightly_fire(const std::string& workspac
       "nothing) and stop - do not go back and re-verify what the page already says.\n"
       "- There is no shell and no git in this round, and the repository history is not "
       "searchable here, so a commit id cannot be looked up. Do not try to find one.\n"
+      "The page itself has a size: keep it around 8 KB, and under 64 KB - the file "
+      "tool refuses a bigger one. What belongs in it is what happened and what got in "
+      "the way, not a transcript of the day.\n"
       "Hard limit: this round MUST finish within " + std::to_string(kNightlyMaxIterations) +
       " rounds (model calls) and within " + std::to_string(kNightlyMaxWallMs / 60000) +
       " minutes of wall clock. Write the page and stop before the limit is reached - do not keep "

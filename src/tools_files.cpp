@@ -61,6 +61,24 @@ ToolResult tool_write(const std::string& path, const ToolContext& ctx, const nlo
   }
   const std::string content = arg_str(args, "content");
   std::string err;
+  // The pages of the memory layers have a ceiling: they are read back into
+  // the context, so a page that grew without a bound is a page that eats the
+  // window. The API holds them to the same ceiling - a limit only the API
+  // knows about is a limit the agent walks around.
+  if (ctx.workspace) {
+    const std::size_t ceiling = ctx.workspace->page_write_ceiling(path);
+    if (ceiling > 0) {
+      std::size_t total = content.size();
+      if (append) total += static_cast<std::size_t>(file_size(path));
+      if (total > ceiling) {
+        result.output = "error: the page would be " + std::to_string(total) +
+                        " bytes; the ceiling is " + std::to_string(ceiling) +
+                        " bytes (" + std::to_string(ceiling / 1024) +
+                        " KB) - keep what happened and what got in the way, and let the rest go";
+        return result;
+      }
+    }
+  }
   const std::string parent = path_parent(path);
   if (!parent.empty() && !make_dirs(parent)) {
     result.output = "error: cannot create directory " + parent;

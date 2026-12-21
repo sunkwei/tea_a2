@@ -19,6 +19,7 @@ nlohmann::json HistoryGcReport::to_json() const {
   j["compressed_saved"] = compressed_saved;
   j["sessions_removed"] = sessions_removed;
   j["trajectories_removed"] = trajectories_removed;
+  j["journal_pages_archived"] = journal_pages_archived;
   j["sessions_compressed"] = sessions_compressed;
   j["trajectories_compressed"] = trajectories_compressed;
   j["removed_sessions"] = removed_sessions;
