@@ -255,6 +255,43 @@ scripts\install-autostart.bat -DryRun
   `systemctl --user enable --now tea_agent`，条件不合适（没有 systemd）时用 `@reboot` 的
   crontab 也能达到同样效果。
 
+## Windows 事件查看器（应用程序组）
+
+Windows 版把日志行**同时**写进事件查看器的「应用程序」（Application）组，来源名
+`tea_agent`：
+
+| 项 | 值 |
+| --- | --- |
+| 组 | 应用程序（Application） |
+| 来源 | `tea_agent` |
+| 等级 | 与日志行一致（`[WARN]` → 警告，`[ERROR]` → 错误，`[INFO]` → 信息） |
+| 事件 ID | 1=信息 2=警告 3=错误 |
+| 文字 | 事件的 data 字段（整行：时间 + 等级 + 标签 + 消息） |
+
+打开方式：事件查看器 → Windows 日志 → 应用程序 → 右侧「筛选当前日志」→ 来源 =
+`tea_agent`。
+
+**不需要安装过程，也不需要管理员。** `RegisterEventSourceW()` 只拿到一个句柄，
+不写注册表；事件日志服务把没注册过的源的事件照样放进「应用程序」组
+（MS-EVEN 3.1.1.3）。代价是**描述列为空**：源没配消息表就没有描述可渲染，
+文字在事件的 data 字段里（`EventData` / 导出 XML 能看到）。给源配消息表要在
+`HKLM\SYSTEM\CurrentControlSet\Services\EventLog` 下建键，那是管理员的事，
+这个程序不干。
+
+调档用 `--event-log-level`（默认 `warn`）：
+
+```
+a2.exe --event-log-level info     # 连 INFO 行也写进去
+a2.exe --event-log-level off      # 只留日志文件，事件日志一个字不写
+```
+
+事件日志是**全机器共享**的资源（默认 20 MB，满了就覆盖旧的），所以默认只写
+`warn` 以上，而且每个进程每分钟最多 120 条 —— 超出的行不写（还在日志文件里），
+下一条写出去的事件会带上「+N line(s) not written」的计数。
+
+其它平台没有事件日志可写，这段是 Windows 专属；代码里 `src/log_event_posix.cpp`
+是空实现。
+
 ## Windows 托盘宿主（appstub）
 
 想在 Windows 上有个图标管着这几样东西（agent、任务队列……），仓库里带了 **appstub**：

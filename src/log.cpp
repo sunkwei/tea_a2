@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 
+#include "log_event.h"
 #include "util.h"
 
 #ifdef _WIN32
@@ -294,7 +295,10 @@ void Logger::write(LogLevel level, const std::string& tag, const std::string& me
   const bool console =
       console_ && static_cast<int>(level) >= static_cast<int>(console_level_);
   const bool file = static_cast<int>(level) >= static_cast<int>(level_);
-  if (!file && !console) return;
+  // The event log has a threshold of its own: the mirror is a copy for the
+  // operator, not the place where the lines are kept.
+  const bool event = event_log_wants(level);
+  if (!file && !console && !event) return;
 
   std::string line = timestamp_for_log();
   line += " [";
@@ -308,21 +312,27 @@ void Logger::write(LogLevel level, const std::string& tag, const std::string& me
   line += message;
   if (line.empty() || line.back() != '\n') line += '\n';
 
-  std::lock_guard<std::mutex> lock(mu_);
-  if (file) {
-    if (global_file_.is_open()) {
-      rotate_if_needed(global_file_);
-      global_file_.write(line);
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (file) {
+      if (global_file_.is_open()) {
+        rotate_if_needed(global_file_);
+        global_file_.write(line);
+      }
+      for (size_t i = 0; i < sinks_.size(); ++i) {
+        if (!sinks_[i].file.is_open()) continue;
+        rotate_if_needed(sinks_[i].file);
+        sinks_[i].file.write(line);
+      }
     }
-    for (size_t i = 0; i < sinks_.size(); ++i) {
-      if (!sinks_[i].file.is_open()) continue;
-      rotate_if_needed(sinks_[i].file);
-      sinks_[i].file.write(line);
+    if (console) {
+      console_write(sanitize_for_terminal(line));
     }
   }
-  if (console) {
-    console_write(sanitize_for_terminal(line));
-  }
+  // Outside the lock: writing to the event log is a system call, and holding
+  // the logger's lock across it would hold up every other thread that logs
+  // something in the meantime.
+  if (event) event_log_write(level, line);
 }
 
 }  // namespace tea

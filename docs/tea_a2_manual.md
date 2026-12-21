@@ -118,6 +118,7 @@ broker 按 `keepalive × 1.5 = 450 秒` 判超时，所以最长的心跳也踩�
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
 | `--log-level <level>` | 写进日志文件的级别：`trace`/`debug`/`info`/`warn`/`error`/`off` | `info` |
+| `--event-log-level <level>` | 写进 Windows 事件日志的级别（事件查看器 → Windows 日志 → 应用程序，来源 `tea_agent`）。不需要安装过程，也不需要管理员；代价是「描述」列为空，文字在事件的 data 字段里。`off` 关闭 | `warn`（仅 Windows） |
 | `--console-level <level>` | 回声到终端的级别（同一组取值） | `warn` |
 | `--log-file <path>` | 全局日志文件 | `$HOME/.tea_agent/logs/tea_agent.log` |
 | `--no-console` / `--quiet` | 终端什么都不回声（`--quiet` 连启动横幅也不打） | 关 |

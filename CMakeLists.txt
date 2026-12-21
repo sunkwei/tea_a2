@@ -502,6 +502,10 @@ if(WIN32)
   list(APPEND TEA_SOURCES src/http_winhttp.cpp)
   # The interactive shell runs on a ConPTY (a pseudo console) here.
   list(APPEND TEA_SOURCES src/shell_win32.cpp)
+  # The same lines also go into the Windows event log ("Application" group of
+  # the Event Viewer).  The other platforms have their own logging and
+  # nothing to write into.
+  list(APPEND TEA_SOURCES src/log_event_win32.cpp)
   # A Windows application carries its icon in a resource, not in the source: the
   # teacup (web/icon.svg -> web/favicon.ico, the same artwork as the tray host and
   # the APK) plus a version block, so Properties -> Details on a binary that came
@@ -516,6 +520,7 @@ if(WIN32)
 else()
   # ... and on a pty everywhere else.
   list(APPEND TEA_SOURCES src/shell_posix.cpp)
+  list(APPEND TEA_SOURCES src/log_event_posix.cpp)
 endif()
 
 # The Windows build is a **Windows application**, not a console program: on a

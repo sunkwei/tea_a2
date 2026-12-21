@@ -15,6 +15,7 @@
 #include "config.h"
 #include "http.h"
 #include "log.h"
+#include "log_event.h"
 #include "output_filter.h"
 #include "server.h"
 #include "mcp.h"
@@ -312,6 +313,9 @@ void print_usage() {
                   "                             trace|debug|info|warn|error|off (default info)\n"
                   "  --console-level <level>    what is echoed to the console:\n"
                   "                             trace|debug|info|warn|error|off (default warn)\n"
+                  "  --event-log-level <level>  what also goes into the Windows event log:\n"
+                  "                             trace|debug|info|warn|error|off (default warn)\n"
+                  "                             (the Application group of the Event Viewer)\n"
                   "  --log-file <path>          global log file (default $HOME/.tea_agent/logs/tea_agent.log)\n"
                   "  --no-console               do not echo log lines to the console at all\n"
 "  --no-reload-on-rebuild     do not hand the port over when the binary changes\n"
@@ -492,6 +496,19 @@ int tea_agent_main(int argc, char** argv) {
   if (!is_log_level_name(log_level_arg)) {
     console_write_line("warning: --log-level '" + log_level_arg + "' is not a level; using info");
   }
+  // The Windows event log: the same lines also go into the "Application"
+  // group of the Event Viewer, so an operator sees them without opening a
+  // terminal.  It has a threshold of its own - the file log keeps the whole
+  // story, the event log is for the problems (and the Application log is a
+  // machine-wide resource of a limited size).
+  const std::string event_log_level_arg = args.get("event-log-level", "warn");
+  if (!is_log_level_name(event_log_level_arg)) {
+    console_write_line("warning: --event-log-level '" + event_log_level_arg +
+                       "' is not a level; using warn");
+    event_log_set_level(LogLevel::Warn);
+  } else {
+    event_log_set_level(log_level_from_string(event_log_level_arg));
+  }
   const std::string log_file = args.get("log-file", path_join(path_join(tea_home, "logs"),
                                                               "tea_agent.log"));
   Logger::instance().configure(log_file, level, console);
@@ -500,6 +517,10 @@ int tea_agent_main(int argc, char** argv) {
   LOG_INFO("=== ", TEA_AGENT_NAME, " ", std::string(tea::version_string()), " starting ===");
   LOG_INFO("console: ", console ? log_level_name(console_level) : "off", " (log file: ",
            log_level_name(level), ")");
+  if (event_log_available()) {
+    LOG_INFO("event log: the Application group of the Event Viewer (level ",
+             log_level_name(event_log_level()), ")");
+  }
   LOG_INFO("tea home: ", tea_home);
   LOG_INFO("log file: ", log_file);
   if (!tea_home_writable) {

@@ -4821,3 +4821,56 @@ as soon as no turn is running`，而不是 `turn finished ok=false`。
 **基线对照**：同一套 harness 跑旧代码 ⇒ 服务端 3 项红（旧 `role.cpp` 复制 400）、前端 4 项红
 （旧 `web/` 没有对话框，harness 找不到输入框就中断）。前端基线用
 `TEA_TEST_WEB_DIR=<旧 web/>`（`--web-dir` 的出口）：新二进制 + 旧前端就能跑同一套断言。
+
+## Windows 事件日志：没有安装过程也能写进去（2026-12-21）
+
+需求：Windows 版的日志写进事件查看器的「应用程序」（Application）组。常规做法是
+「安装时注册事件源 + 编译消息表」，但本项目的 Windows 部署**没有安装过程**，
+也没有提权的机会 —— 源键在 `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\`
+下面，写它要管理员。所以先证明「不注册能不能写」。
+
+**实测的结论**（PowerShell + P/Invoke 探针）：
+
+| 测的东西 | 结果 |
+| --- | --- |
+| `RegisterEventSourceW(NULL, "tea_agent")` 要不要管理员 | **不要** |
+| 事件落到哪 | **Application** 组，源名 `tea_agent`（MS-EVEN 3.1.1.3：没注册的源照样进 Application） |
+| 等级映射 | type 1/2/4 → Level 2/3/4（错误/警告/信息），对 |
+| 没有消息表时的描述列 | **空的**，文字只在 `EventData` 里 |
+| HKLM 源键 | 建不了（非管理员） |
+| HKCU 每用户源键 | 建得了，但**读取端不认** |
+| `EventLogRegisterEx` / `EventReport` | 本机（Win10 19045）**没有**，没有官方的 per-user 注册通道 |
+
+HKCU 那条要做对照实验才能下结论：同一个 `wer.dll`、同一事件 ID、同一组插入串，
+**HKLM 已注册的源**渲染出完整消息表文本，**HKCU 的源**只得到一句 `N/A`。
+读取端只认 HKLM —— 所以 per-user 注册这条路是死的。
+
+另外：GNU 的 `windmc` 解析不了 MS 格式 `.mc`（`missing end of message text`；它要
+`LanguageNames=(English=0x409:MSG00409)` 且消息块结构不同，试了十几种组合都不成）。
+消息表这条路本来也断了 —— 但既然不注册就能写，它也不需要。
+
+**最终形态**：经典 API 直写，不碰注册表。
+
+- `src/log_event.h` + `src/log_event_win32.cpp` + `src/log_event_posix.cpp`
+  （其它平台空实现），挂在 `tea::Logger::write()` 上。
+- 独立阈值 `--event-log-level`（默认 `warn`）：日志文件留全量，事件日志只留问题。
+- 事件日志是**全机器共享**、有大小上限的资源（默认 20MB，满了覆盖旧的），所以
+  默认不写 INFO，且每进程每分钟最多 120 条；被挡掉的行数写进下一条成功事件里，
+  不静默丢。
+- 每个线程一个句柄（经典 API 要一个线程一个），线程结束时 `DeregisterEventSource`。
+- 事件日志的写调用**放在 logger 的锁外** —— 它是系统调用，握着锁等它会把别的
+  线程一起拖住。
+
+**踩过的坑**：
+
+- 用 `EventLogReader`/`Get-WinEvent` 读回来看渲染结果会误导：`Get-WinEvent` 要遍历
+  所有日志，非管理员下会因 Security 日志直接失败；`.NET EventLogReader` 的
+  `FormatDescription()` 对没消息表的源返回**空**。要看清到底渲染成什么，用
+  `wevtutil qe Application /q:... /f:text`，并且**先把控制台代码页改成 65001**
+  （`chcp 65001`），否则中文兜底句会被打成 `????`。
+- `cmd` 里 `for %v in (a b)` 那套语法在 `.bat` 之外不成立，写成 bat 文件跑。
+- Python 多行脚本别用 `python -c "..."` 经 cmd 传（`;` `(` `)` 会被 cmd 拆开），
+  写成 `.py` 文件再跑。
+- PowerShell 里 `$home` 是**只读**变量（`$HOME`），拿它当临时目录名会报错。
+
+**验证**：`tests/smoke_event_log.py`（Windows 专属）4/4；`tests/e2e.ps1` 159/159。

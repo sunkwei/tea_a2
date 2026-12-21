@@ -605,6 +605,7 @@ tea_a2 --mqtt 203.0.113.10:8382 --mqtt_user u --mqtt_pass p \
 | `--workspace-root <dir>` | 把 `<dir>` 下所有一级子目录都注册成工作区 |
 | `--allow-outside-workspace` | 取消文件工具的目录围栏（**慎用**） |
 | `--log-level <level>` | 写日志文件的级别：`trace/debug/info/warn/error/off`，默认 `info` |
+| `--event-log-level <level>` | 写进 Windows 事件日志的级别（事件查看器的「应用程序」组，来源 `tea_agent`），默认 `warn`；`off` 关闭。其它平台没有事件日志可写 |
 | `--console-level <level>` | 回声到终端的级别，默认 `warn` |
 | `--log-file <path>` | 默认 `~/.tea_agent/logs/tea_agent.log` |
 | `--no-console` / `--quiet` | 终端不回声 / 连启动横幅也不打 |
