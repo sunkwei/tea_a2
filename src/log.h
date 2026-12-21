@@ -4,6 +4,7 @@
 // (used to keep a per-workspace log alongside the global one).
 #pragma once
 
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -55,7 +56,18 @@ class Logger {
     AppendFile file;
   };
 
-  static void rotate_if_needed(AppendFile& file);
+  /// Rotate the file when it grew past the threshold: the log becomes the
+  /// backup `.1` and a fresh one takes its place.
+  ///
+  /// It has to survive a backup that cannot be replaced (on Windows a file
+  /// another process holds open can be neither removed nor renamed) - then the
+  /// next generation takes it, and only if that fails too the content is
+  /// copied out and the log emptied in place.
+  ///
+  /// The size is read from the disk, not from the handle's own bookkeeping:
+  /// the file may have been truncated or replaced by something else, and the
+  /// handle would not know.
+  void rotate_if_needed(AppendFile& file);
 
   mutable std::mutex mu_;
   std::string global_path_;
@@ -64,6 +76,10 @@ class Logger {
   LogLevel console_level_ = LogLevel::Warn;
   bool console_ = true;
   std::vector<Sink> sinks_;
+  /// For a file whose rotation failed: the size it has to reach before the
+  /// next attempt. Without it a failing rotation would be retried on every
+  /// single line.
+  std::map<std::string, uint64_t> rotate_retry_after_;
 };
 
 /// Console/UTF-8 aware writer used by the logger and by --help output.

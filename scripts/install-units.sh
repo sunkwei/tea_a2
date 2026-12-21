@@ -22,7 +22,7 @@ esc=$(printf '%s' "$repo" | sed -e 's/[&|]/\\&/g')
 
 # a2_wechat@ is the template unit: one instance per WeChat account
 # (a2_wechat@alice.service). a2_wechat_pair is the pairing page.
-for unit in a2 a2_task a2_bus a2_bus_pump a2_wechat 'a2_wechat@' a2_wechat_mul a2_wechat_pair a2_telegram a2_fleet a2_fleet_collect a2_watchdog a2_router; do
+for unit in a2 a2_task a2_bus a2_bus_pump a2_wechat 'a2_wechat@' a2_wechat_mul a2_wechat_pair a2_telegram a2_fleet a2_fleet_collect a2_watchdog a2_router a2_log_rotate; do
     src="scripts/$unit.service"
     [ -f "$src" ] || continue
     out="$dest/$unit.service"
@@ -30,12 +30,13 @@ for unit in a2 a2_task a2_bus a2_bus_pump a2_wechat 'a2_wechat@' a2_wechat_mul a
     echo "wrote $out"
 done
 
-# The timer is not a .service file, but it needs the same path rewrite.
-if [ -f "scripts/a2_fleet_collect.timer" ]; then
-    out="$dest/a2_fleet_collect.timer"
-    sed -e "s|%h/work/git/tea_a2|$esc|g" scripts/a2_fleet_collect.timer > "$out"
+# The timers are not .service files, but they need the same path rewrite.
+for timer in a2_fleet_collect a2_log_rotate; do
+    [ -f "scripts/$timer.timer" ] || continue
+    out="$dest/$timer.timer"
+    sed -e "s|%h/work/git/tea_a2|$esc|g" "scripts/$timer.timer" > "$out"
     echo "wrote $out"
-fi
+done
 
 # The trigger rules: the chat front ends go through the trigger entry (the
 # units carry --triggers), and without a rules file every message would ask
@@ -57,3 +58,4 @@ echo "     systemctl --user enable --now a2_wechat_pair          # the pairing p
 echo "     systemctl --user enable --now a2_wechat_mul           # every account in one process"
 echo "     systemctl --user start a2_wechat@alice               # one account"
 echo "     systemctl --user enable --now a2_fleet a2_fleet_collect.timer   # the fleet"
+echo "     systemctl --user enable --now a2_log_rotate.timer     # rotate the logs systemd appends to"

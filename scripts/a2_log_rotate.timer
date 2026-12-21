@@ -1,0 +1,16 @@
+# 模板：路径里的 %h 是「运行这个单元的用户的主目录」，所以这份文件跟机器无关。
+# 仓库不在 ~/work/git/tea_a2 的话，用 scripts/install-units.sh [仓库路径] 装。
+[Unit]
+Description=Rotate the a2 logs that systemd writes into with append:
+
+[Timer]
+# 每小时一次：日志涨到 8 MiB 才真的回绕，平时这一趟只是看一眼大小。
+# 放在整点之后一点，免得跟别的定时任务挤在一起。
+OnCalendar=*-*-* *:07:00
+# 机器那时关着：开机后补跑一次。
+Persistent=true
+AccuracySec=1min
+Unit=a2_log_rotate.service
+
+[Install]
+WantedBy=timers.target

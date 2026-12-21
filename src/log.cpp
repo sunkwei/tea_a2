@@ -3,6 +3,7 @@
 #include "log.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 #include "util.h"
@@ -15,6 +16,54 @@ namespace tea {
 namespace {
 
 const uint64_t kRotateBytes = 8ull * 1024 * 1024;
+
+/// The size at which a log file is rotated.
+///
+/// `TEA_LOG_ROTATE_BYTES` overrides it (minimum 1 KB). It exists for two
+/// reasons: a device with a small disk wants a smaller log, and the test
+/// needs a threshold it can actually reach.
+uint64_t rotate_bytes() {
+  static const uint64_t value = [] {
+    const char* raw = std::getenv("TEA_LOG_ROTATE_BYTES");
+    if (raw == nullptr || *raw == '\0') return kRotateBytes;
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(raw, &end, 10);
+    if (end == raw || parsed < 1024ull) return kRotateBytes;
+    return static_cast<uint64_t>(parsed);
+  }();
+  return value;
+}
+
+/// Copy the content of `from` into `to`, replacing what was there.
+///
+/// The copy goes through in chunks: a log that grew far past the threshold
+/// must not have to fit in memory.
+///
+/// The destination keeps **its own inode** (we write into it, we do not
+/// replace it) and the source is emptied in place afterwards. That matters
+/// on Windows, where a file another process holds open can be neither
+/// removed nor renamed - but it can usually still be written into.
+bool copy_file_chunked(const std::string& from, const std::string& to) {
+  std::FILE* in = std::fopen(from.c_str(), "rb");
+  if (in == nullptr) return false;
+  std::string chunk;
+  chunk.resize(1u << 20);
+  uint64_t offset = 0;
+  bool ok = true;
+  while (ok) {
+    const size_t got = std::fread(&chunk[0], 1, chunk.size(), in);
+    if (got == 0) break;
+    if (!write_file_at(to, offset, chunk.substr(0, got))) {
+      ok = false;
+      break;
+    }
+    offset += got;
+  }
+  std::fclose(in);
+  if (!ok) return false;
+  if (offset == 0) return write_file_at(to, 0, "");  // an empty source empties the target too
+  return true;
+}
 
 std::string timestamp_for_log() {
   const std::time_t t = std::time(nullptr);
@@ -92,13 +141,82 @@ Logger& Logger::instance() {
 
 void Logger::rotate_if_needed(AppendFile& file) {
   if (!file.is_open()) return;
-  if (file.size() < kRotateBytes) return;
+  const uint64_t threshold = rotate_bytes();
+
+  // The cheap trigger: what this handle has written. It is checked first so
+  // that the common case costs no system call at all.
+  if (file.size() < threshold) return;
+
   const std::string path = file.path();
+
+  // The size that decides is the one on the disk: the file may have been
+  // truncated or replaced behind our back (a logrotate on the host, an
+  // operator's `>`), and the handle would not know - it only knows what it
+  // wrote itself.
+  const uint64_t size = file_size(path);
+  if (size < threshold) {
+    // Somebody shrank the file. Start the accounting over, otherwise the
+    // handle would keep believing it is over the threshold and would look
+    // at the disk on every single line.
+    file.open(path, false);
+    return;
+  }
+
+  // A rotation that failed is not retried on every single line: the file
+  // has to grow by another threshold first.
+  auto wait = rotate_retry_after_.find(path);
+  if (wait != rotate_retry_after_.end() && size < wait->second) return;
+
+  const std::string newest = path + ".1";
+  const std::string older = path + ".2";
+
   file.close();
-  const std::string backup = path + ".1";
-  std::remove(backup.c_str());
-  std::rename(path.c_str(), backup.c_str());
+
+  // Step the generations down: the backup of last becomes the older one.
+  // `move_path` replaces the target on Windows (MoveFileEx with
+  // REPLACE_EXISTING) and renames over it on POSIX, so the step-down works
+  // even when the target is already there.
+  std::string step_err;
+  remove_path(older, false, nullptr);
+  move_path(newest, older, &step_err);
+
+  // The normal way: the log becomes the backup and a fresh one takes its
+  // place.
+  //
+  // On Windows this used to be `remove(.1)` followed by `rename(.1)`, and
+  // that is exactly where it broke: `remove` fails when somebody else
+  // holds the backup open, and `rename` cannot overwrite an existing target
+  // - so the rotation failed silently and the log grew without bound.
+  // MoveFileEx with REPLACE_EXISTING replaces the backup directly and does
+  // not need it to be removable first.
+  std::string err;
+  bool rotated = move_path(path, newest, &err);
+  if (!rotated) {
+    // Even that can fail: a file another process holds open without
+    // FILE_SHARE_DELETE cannot be replaced either. So the content is copied
+    // into the backup and the log is emptied **in place** - its inode
+    // stays, so whoever follows it keeps following it and whoever writes it
+    // keeps writing to the same file.
+    if (copy_file_chunked(path, newest) && write_file_at(path, 0, "")) {
+      rotated = true;
+    }
+  }
+
   file.open(path, false);
+  if (rotated) {
+    rotate_retry_after_.erase(path);
+  } else {
+    // Say so in the log itself: a log that keeps growing because its
+    // rotation fails is a problem nobody should have to guess at.
+    rotate_retry_after_[path] = size + threshold;
+    std::string note = timestamp_for_log();
+    note += " [WARN] log: the rotation of ";
+    note += path;
+    note += " failed (";
+    note += err;
+    note += "); the file keeps growing until it can be rotated\n";
+    file.write(note);
+  }
 }
 
 void Logger::configure(const std::string& file_path, LogLevel level, bool console) {

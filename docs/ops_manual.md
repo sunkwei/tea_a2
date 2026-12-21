@@ -979,6 +979,60 @@ curl -s http://127.0.0.1:8383/api/health
 ~/bin/tea_a2 --selftest
 ```
 
+#### 3.7.4 日志回绕（设备上的日志没有上限，得有人定期收）
+
+设备上的磁盘小，日志涨满了别的就写不进去。这一层有**三套**回绕，分工不同：
+
+| 谁写日志 | 谁回绕 | 怎么回绕 | 留几份 |
+| --- | --- | --- | --- |
+| a2 自己的日志 `tea_agent.log` | **agent 自己**（`src/log.cpp`） | 改名（`.1`/`.2`），满了自动换一份 | 2 代 |
+| 队列的日志 `a2_task.log` | **队列自己**（`sched/task_server.py` 的 `LogRotator`） | 按天归档（`a2_task.log.2026-11-19`） | 5 天 |
+| systemd `append:` 收的那批（`a2.console.log`、`a2_broker.log`、`a2_wechat*.log` …） | **定时器跑脚本**（`scripts/a2_log_rotate.sh`） | **复制 + 截断** | 2 代 |
+
+为什么第三种不能用改名：unit 里写的是 `StandardOutput=append:%h/.tea_agent/logs/a2.console.log`，
+**systemd 一直攥着那个 fd**。把文件改名，服务还在往老 inode 写，新名字会一直是空的。
+所以那一批的轮转是「复制 + 截断」：文件的名字与 inode 都不变，进程一点不用管
+（这跟队列的 `LogRotator` 是同一个道理）。
+
+装法（仓库安装，`scripts/install-units.sh` 会一并写好单元）：
+
+```bash
+systemctl --user enable --now a2_log_rotate.timer
+systemctl --user list-timers a2_log_rotate.timer     # 看下一次什么时候跑
+```
+
+自己装的 a2（用 `linux_a2_install.run`）**已经带上了**：安装器会把回绕脚本装到
+`<prefix>/scripts/a2_log_rotate.sh`，并按形态装好定时器——
+有 systemd 装 `a2_log_rotate.{service,timer}`（system 或 user scope 跟着主服务走），
+没有 systemd 的嵌入式机器装 `/etc/cron.d/a2_log_rotate`（每小时一次）。
+
+脚本的行为（`scripts/a2_log_rotate.sh`）：
+
+* 超过 `TEA_LOG_MAX_BYTES`（默认 8 MiB）才回绕；每小时跑一趟，平时只是看一眼大小；
+* 备份逐代下移：`.1` → `.2`，最老的丢掉（`TEA_LOG_KEEP`，默认 2）；
+* `tea_agent.log` 与 `a2_task.log` **不在它的管辖范围**（那两份各自有主人，别抢）；
+* `--dry-run` 只说要做什么，不动文件。
+
+自己改阈值与目录：
+
+```ini
+# ~/.tea_agent/scripts/a2_log_rotate.env   （没有就用手改单元）
+TEA_LOG_DIR=/home/me/.tea_agent/logs:/var/log/a2
+TEA_LOG_MAX_BYTES=16777216
+TEA_LOG_KEEP=3
+```
+
+> `/var/log` 放的是整个系统的日志，**不能整个目录扫**——要单独点名回绕的文件
+> 用 `TEA_LOG_FILES`（安装器就是这么处理 `/var/log/a2_auto_update.log` 的）。
+
+回绕失败时（比如目录不让写、文件被别的进程占着），日志里会有一句明说：
+
+```
+[WARN] log: the rotation of /path/to/a2.console.log failed (...); the file keeps growing until it can be rotated
+```
+
+看到这句就要去查权限/占用，**别等它把磁盘塞满**。
+
 ### 3.8 安全边界（必须知道）
 
 | 项 | 事实 | 建议 |
@@ -2073,6 +2127,8 @@ bot 会立即回一条 `a2_tunnel --role client --session ...`（死命令，不
 | `~/.tea_agent/tunnel/a2_broker.db` | broker/侧载 | 账号簿 + 用量（sqlite） |
 | `~/.tea_agent/tunnel/broker.txt` | 侧载 | broker 地址/指纹 |
 | `~/.tea_agent/logs/a2_broker.log` | broker | broker 日志 |
+| `~/.tea_agent/logs/*.log.1` / `.2` | 各机器 | 日志备份（回绕留下的旧内容） |
+| `~/.config/systemd/user/a2_log_rotate.timer` | 各机器 | 日志回绕定时器（systemd scope 时在 `/etc/systemd/system/`） |
 | `sched/mqtt_cli.py` | 运维机/VPS | 运维 CLI |
 
 ### 7.3 命令速查
