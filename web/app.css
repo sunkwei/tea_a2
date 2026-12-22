@@ -54,8 +54,8 @@ button{font-family:inherit}
   border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;
   background:var(--dsw-alias-bg-layer-1);padding:5px 10px 6px;
 }
-.ws-tokens-head{font-size:11px;letter-spacing:.04em;color:var(--dsw-alias-label-caption);margin-bottom:2px}
-.ws-tokens-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;line-height:19px}
+.ws-tokens-row{font-size:12px;line-height:18px;white-space:nowrap}
+.ws-tokens-hit{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .ws-tokens-k{color:var(--dsw-alias-label-caption)}
 .ws-tokens-v{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .side-label{

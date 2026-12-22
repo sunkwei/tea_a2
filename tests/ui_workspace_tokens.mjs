@@ -141,6 +141,8 @@ providers:
     prompt: document.getElementById('ws-tokens-prompt').textContent,
     cached: document.getElementById('ws-tokens-cached').textContent,
     completion: document.getElementById('ws-tokens-completion').textContent,
+    hit: document.getElementById('ws-tokens-hit').textContent,
+    lines: document.querySelectorAll('#ws-tokens .ws-tokens-row').length,
     title: document.getElementById('ws-tokens').title,
     hidden: document.getElementById('ws-tokens-block').classList.contains('hidden'),
     ws: document.getElementById('ws-chip-text').textContent,
@@ -154,6 +156,8 @@ providers:
   let v = await vals();
   check('boot: the three numbers match the seeded trajectory (1.0k / 600 / 40)',
     v.prompt === '1.0k' && v.cached === '600' && v.completion === '40', JSON.stringify(v));
+  check('boot: the hit rate is cached / prompt (60.0%)', v.hit === '60.0%', JSON.stringify(v));
+  check('the card is two lines: hit rate + P/C/O', v.lines === 2, JSON.stringify(v));
   check('boot: the tooltip carries the exact numbers and the counts',
     v.title.indexOf('1,000') >= 0 && v.title.indexOf('600') >= 0 && v.title.indexOf('40') >= 0
       && v.title.indexOf('共 1 轮 / 1 个会话') >= 0, v.title);
@@ -172,6 +176,7 @@ providers:
   }, 15000, 200);
   v = await vals();
   check('after the turn ends the card adds the turn usage (3.0k / 2.1k / 340)', updated, JSON.stringify(v));
+  check('after the turn the hit rate follows (70.0%)', v.hit === '70.0%', JSON.stringify(v));
   check('the tooltip follows the counts (2 turns / 2 sessions)',
     v.title.indexOf('3,000') >= 0 && v.title.indexOf('2,100') >= 0 && v.title.indexOf('340') >= 0
       && v.title.indexOf('共 2 轮 / 2 个会话') >= 0, v.title);
@@ -191,6 +196,8 @@ providers:
   }, 10000, 200);
   check('switching workspace loads that workspace totals (500 / 400 / 20)',
     switched, JSON.stringify(await vals()));
+  check('the switched workspace shows its own hit rate (80.0%)',
+    (await vals()).hit === '80.0%', JSON.stringify(await vals()));
 } catch (e) {
   console.error('harness error:', e && e.stack ? e.stack : e);
   results.push({ name: 'harness', ok: false });

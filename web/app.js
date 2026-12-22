@@ -5041,6 +5041,11 @@
     var d = state.wsTokens;
     var has = !!(d && state.workspace && d.workspace_id === state.workspace.id);
     box.classList.toggle('hidden', !state.workspace);
+    var prompt = has ? num(d.prompt_tokens) : 0;
+    var cached = has ? num(d.cached_tokens) : 0;
+    $('ws-tokens-hit').textContent = has && prompt > 0
+      ? (Math.round(cached / prompt * 1000) / 10).toFixed(1) + '%'
+      : '—';
     $('ws-tokens-prompt').textContent = has ? fmtTokenBig(d.prompt_tokens) : '—';
     $('ws-tokens-cached').textContent = has ? fmtTokenBig(d.cached_tokens) : '—';
     $('ws-tokens-completion').textContent = has ? fmtTokenBig(d.completion_tokens) : '—';

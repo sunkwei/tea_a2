@@ -47,13 +47,12 @@
     </div>
 
     <!-- 当前工作区的累计 token 用量（从轨迹汇总）：输入 = 每次模型请求的 prompt 累加，
-         缓存输入 = 其中命中前缀缓存的部分，输出 = completion。每个会话（轮次）结束后刷新。 -->
+         缓存输入 = 其中命中前缀缓存的部分，输出 = completion。每个会话（轮次）结束后刷新。
+         两行：① 缓存命中率（缓存输入 ÷ 输入）；② P 输入 / C 缓存输入 / O 输出。 -->
     <div class="side-block ws-tokens-block" id="ws-tokens-block">
       <div class="ws-tokens" id="ws-tokens">
-        <div class="ws-tokens-head">本工作区 tokens</div>
-        <div class="ws-tokens-row"><span class="ws-tokens-k">输入</span><span class="ws-tokens-v" id="ws-tokens-prompt">—</span></div>
-        <div class="ws-tokens-row"><span class="ws-tokens-k">缓存输入</span><span class="ws-tokens-v" id="ws-tokens-cached">—</span></div>
-        <div class="ws-tokens-row"><span class="ws-tokens-k">输出</span><span class="ws-tokens-v" id="ws-tokens-completion">—</span></div>
+        <div class="ws-tokens-row ws-tokens-hit"><span class="ws-tokens-k">缓冲命中率:</span><span class="ws-tokens-v" id="ws-tokens-hit">—</span></div>
+        <div class="ws-tokens-row ws-tokens-nums"><span class="ws-tokens-k">P:</span> <span class="ws-tokens-v" id="ws-tokens-prompt">—</span>, <span class="ws-tokens-k">C:</span> <span class="ws-tokens-v" id="ws-tokens-cached">—</span>, <span class="ws-tokens-k">O:</span> <span class="ws-tokens-v" id="ws-tokens-completion">—</span></div>
       </div>
     </div>
 
