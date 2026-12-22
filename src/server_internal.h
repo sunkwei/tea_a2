@@ -2108,7 +2108,9 @@ struct ApiServer::Impl {
   bool chat_same_session_policy(httplib::Response& res, const std::string& message,
                                     const nlohmann::json& images_json,
                                     const std::string& requested_session, bool interrupt,
-                                    InsertMode insert_mode, bool async_submit);
+                                    InsertMode insert_mode, bool async_submit,
+                                    const std::string& provider,
+                                    const std::string& model);
   bool chat_build_turn_spec(const httplib::Request& req, httplib::Response& res,
                               const nlohmann::json& body, const std::string& message,
                               const std::string& workspace_id,

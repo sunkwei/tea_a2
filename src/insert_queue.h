@@ -59,6 +59,12 @@ struct QueuedPrompt {
   std::string text;
   std::string created_at;
   InsertMode mode = InsertMode::kAfter;
+  // The model the message asked for. Empty means "the one the session was
+  // using": a caller that did not name a model gets the session's, and a
+  // caller that did (the UI's model menu) gets exactly that one - the same
+  // contract the message itself has on /api/chat.
+  std::string provider;
+  std::string model;
 };
 
 /// Thread-safe FIFO. The HTTP thread pushes/removes, the agent worker pops;

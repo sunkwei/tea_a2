@@ -257,7 +257,8 @@ return;
     if (!parse_insert_mode_field(body, &insert_mode, res)) return;
 
     if (chat_same_session_policy(res, message, images_json, requested_session, interrupt,
-                           insert_mode, async_submit)) return;
+                           insert_mode, async_submit,
+                           json_string(body, "provider"), json_string(body, "model"))) return;
     TurnSpec spec;
     if (!chat_build_turn_spec(req, res, body, message, workspace_id, requested_session, &spec)) return;
     // ---- image attachments ------------------------------------------------
@@ -699,6 +700,11 @@ void ApiServer::Impl::handle_chat_queue(const httplib::Request& req, httplib::Re
     prompt.text = trim(message);
     prompt.created_at = now_iso8601();
     prompt.mode = insert_mode;
+    // The model this message asks for. It waits for a turn of its own, and
+    // that turn must run on the model the caller named - switching the model
+    // while a turn was running was meant for the turn that follows it.
+    prompt.provider = json_string(body, "provider");
+    prompt.model = json_string(body, "model");
 
     // No pruning here: this endpoint must stay fast, and destroying a retired
     // turn joins its worker (which can be stuck in a long tool call). A finished
@@ -940,7 +946,9 @@ bool ApiServer::Impl::chat_same_session_policy(httplib::Response& res,
                                             const nlohmann::json& images_json,
                                             const std::string& requested_session,
                                             bool interrupt, InsertMode insert_mode,
-                                            bool async_submit) {
+                                            bool async_submit,
+                                            const std::string& provider,
+                                            const std::string& model) {
   // ---- same-session policy: queue by default, replace only on request -----
   //
   // Two windows on one topic are a feature, so a second message must not
@@ -972,6 +980,10 @@ queued.id = make_id("q_");
 queued.text = trim(message);
 queued.created_at = now_iso8601();
 queued.mode = insert_mode;
+// The model this message asks for (see the other queueing site): the turn
+// that starts for it later runs on it.
+queued.provider = provider;
+queued.model = model;
 if (!queue_message(requested_session, queued)) {
 // The turn closed between the check and the push: fall through and
 // start a fresh turn instead of dropping the message.

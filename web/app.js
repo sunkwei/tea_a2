@@ -4051,7 +4051,11 @@
     var mode = forceMode || state.insertMode;
     api('api/chat/queue', {
       method: 'POST',
-      body: { session_id: state.session.id, message: text, insert: mode }
+      // The model goes with the message: a queued message waits for a turn of
+      // its own, and that turn runs on the model that is selected now.
+      body: { session_id: state.session.id, message: text, insert: mode,
+              provider: state.model ? state.model.provider : undefined,
+              model: state.model ? state.model.model : undefined }
     }).then(function (res) {
       if (fromBox) { ta.value = ''; autoGrow(); clearChoice(); }
       var q = (res && res.queued) || {};

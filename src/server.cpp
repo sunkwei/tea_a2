@@ -856,6 +856,12 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::start_next_queued_turn(
   // while a turn was running was meant for the turn that follows it.
   spec.role_id.clear();
   spec.role.reset();
+  // The same for the model: a message that named one (the UI's model menu
+  // sends it with every message) runs on it. Without this the hand-over
+  // copied the previous turn's model and the queued message answered with a
+  // model nobody asked for. A message that named none keeps the session's.
+  if (!next.provider.empty()) spec.provider = next.provider;
+  if (!next.model.empty()) spec.model = next.model;
   spec.image_payloads.clear();
   spec.request_id.clear();
   // The hand-over is a different turn: the round's accounting belongs to
