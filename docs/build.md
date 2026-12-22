@@ -253,7 +253,7 @@ readelf -d build-arm64/bin/tea_agent | head -1
 aarch64 产物在宿主上跑不了，装了 qemu-user 可以先冒烟一次，再拿到真机上验证：
 
 ```bash
-qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 1.13.5
+qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 1.13.6
 ```
 
 ### 常见错误的对照表
@@ -330,8 +330,8 @@ git add -A && git commit -m "release: 0.18.5"
 - 提交信息：两个仓库都是 `a2: ver: <版本>`。
 
 ```bash
-.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.5            # 同步 + 提交 + 推送
-.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.5 --no-push  # 只提交不推
+.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.6            # 同步 + 提交 + 推送
+.tea_agent_run/scripts/sync_to_sibling_repos.sh 1.13.6 --no-push  # 只提交不推
 ```
 
 ### 包里有什么
