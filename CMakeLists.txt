@@ -267,6 +267,32 @@ set(TEA_ASSET_SPECS
     icon-32.png=web/icon-32.png
     icon-180.png=web/icon-180.png
     favicon.ico=web/favicon.ico
+    # KaTeX (LaTeX 公式渲染): the library, its stylesheet, and the woff2
+    # fonts it names.  The virtual names are flat (katex.min.css, the font
+    # basenames) because the asset route matches a single path segment;
+    # the CSS was rewritten to url(./<font>.woff2) to match.
+    katex.min.js=web/katex/katex.min.js
+    katex.min.css=web/katex/katex.min.css
+    KaTeX_AMS-Regular.woff2=web/katex/fonts/KaTeX_AMS-Regular.woff2
+    KaTeX_Caligraphic-Bold.woff2=web/katex/fonts/KaTeX_Caligraphic-Bold.woff2
+    KaTeX_Caligraphic-Regular.woff2=web/katex/fonts/KaTeX_Caligraphic-Regular.woff2
+    KaTeX_Fraktur-Bold.woff2=web/katex/fonts/KaTeX_Fraktur-Bold.woff2
+    KaTeX_Fraktur-Regular.woff2=web/katex/fonts/KaTeX_Fraktur-Regular.woff2
+    KaTeX_Main-Bold.woff2=web/katex/fonts/KaTeX_Main-Bold.woff2
+    KaTeX_Main-BoldItalic.woff2=web/katex/fonts/KaTeX_Main-BoldItalic.woff2
+    KaTeX_Main-Italic.woff2=web/katex/fonts/KaTeX_Main-Italic.woff2
+    KaTeX_Main-Regular.woff2=web/katex/fonts/KaTeX_Main-Regular.woff2
+    KaTeX_Math-BoldItalic.woff2=web/katex/fonts/KaTeX_Math-BoldItalic.woff2
+    KaTeX_Math-Italic.woff2=web/katex/fonts/KaTeX_Math-Italic.woff2
+    KaTeX_SansSerif-Bold.woff2=web/katex/fonts/KaTeX_SansSerif-Bold.woff2
+    KaTeX_SansSerif-Italic.woff2=web/katex/fonts/KaTeX_SansSerif-Italic.woff2
+    KaTeX_SansSerif-Regular.woff2=web/katex/fonts/KaTeX_SansSerif-Regular.woff2
+    KaTeX_Script-Regular.woff2=web/katex/fonts/KaTeX_Script-Regular.woff2
+    KaTeX_Size1-Regular.woff2=web/katex/fonts/KaTeX_Size1-Regular.woff2
+    KaTeX_Size2-Regular.woff2=web/katex/fonts/KaTeX_Size2-Regular.woff2
+    KaTeX_Size3-Regular.woff2=web/katex/fonts/KaTeX_Size3-Regular.woff2
+    KaTeX_Size4-Regular.woff2=web/katex/fonts/KaTeX_Size4-Regular.woff2
+    KaTeX_Typewriter-Regular.woff2=web/katex/fonts/KaTeX_Typewriter-Regular.woff2
     api.md=docs/api.md)
 set(TEA_ASSET_FILES "")
 foreach(_spec ${TEA_ASSET_SPECS})

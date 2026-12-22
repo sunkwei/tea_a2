@@ -83,7 +83,18 @@ static bool raw_literal_is_safe(const std::string& data) {
   static const char* kDelim = "TEA_ASSET_8f3c1d";
   const std::string terminator = std::string(")") + kDelim + "\"";
   if (data.find(terminator) != std::string::npos) return false;
-  return data.find('\r') == std::string::npos;
+  // Binary assets (woff2 fonts, png) carry NUL and other control bytes: a raw
+  // literal would put a real NUL into the C++ source, which some compilers
+  // warn about - and a stray 0x1a or 0x7f is equally at home in a font.  Those
+  // go through the escaped path, which spells every such byte out as \xNN.
+  for (size_t i = 0; i < data.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(data[i]);
+    if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) return false;
+  }
+  // "??/" (or any trigraph pair) in a literal makes GCC warn about trigraphs
+  // ignored - binary data hits it by chance.
+  if (data.find("??") != std::string::npos) return false;
+  return true;
 }
 
 static std::string to_literal(const std::string& data) {
@@ -101,6 +112,7 @@ static std::string to_literal(const std::string& data) {
       case '\n': out += "\\n"; break;
       case '\r': out += "\\r"; break;
       case '\t': out += "\\t"; break;
+      case '?': out += "\\?"; break;  // keep "??/" from looking like a trigraph
       default:
         if (c < 0x20 || c == 0x7f) {
           // Close and reopen the literal so a following hex digit cannot be

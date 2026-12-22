@@ -44,6 +44,7 @@ src/
   version.{h,cpp}           版本号（唯一手改的真相）；commit 在二进制旁边的
                             tea_agent.buildinfo 里，程序启动时读它
 web/                        index.html / tokens.css / app.css / app.js（构建期嵌入）
+web/katex/                  KaTeX 0.19.1 的 katex.min.js / katex.min.css / fonts/*.woff2（公式渲染，同样嵌入）
 provider.example.yaml        provider.yaml 的模板（模型提供方、search/asr 段）
 tea_agent.example.yaml         tea_agent.yaml 的模板（设置：输出上限、超时、压缩、peers…）
 mcp.yaml.example            mcp.yaml 的模板（MCP 服务器：程序、参数、环境变量）

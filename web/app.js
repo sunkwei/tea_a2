@@ -425,8 +425,113 @@
       esc((lang || '代码').toLowerCase()) + '</span><button class="code-copy" type="button">复制</button></div>' +
       '<pre><code>' + lines.join('\n') + '</code></pre></div>';
   }
+  /* ---------- 公式（内置 KaTeX）----------
+     模型用 LaTeX 写公式：$...$ / \(...\) 行内，$$...$$ / \[...\] 块级。
+     公式必须在 esc 和 markdown 解析之前抽出来，换成占位符：
+       * esc 会把 & < > 改成实体，KaTeX 要的是原始 TeX；
+       * inlineMd 会把 * 和 _ 当成强调标记（$a*b*c$ 里的 * 会被吃掉）。
+     代码块和行内代码里的 $ 不当公式（shell 里太常见）。整块 html 拼好之后再把
+     占位符换回 KaTeX 的输出。没闭合的定界符保持原文（流式回答时常见）。
+  */
+  var MATH_TOKEN_OPEN = '\uE000', MATH_TOKEN_CLOSE = '\uE001';
+  var MATH_TOKEN_RE = /\uE000(\d+)\uE001/g;
+  function katexRender(tex, display) {
+    try {
+      if (typeof katex !== 'undefined' && katex && katex.renderToString) {
+        return katex.renderToString(tex, {
+          displayMode: !!display, throwOnError: false, strict: 'ignore',
+        });
+      }
+    } catch (e) { /* fall through to the source text */ }
+    return null;
+  }
+  /// 把公式抽成占位符：返回 { text, items }；items[i] 是第 i 个占位符的 HTML。
+  function extractMath(src) {
+    var items = [], out = '', i = 0, n = src.length;
+    function eol(p) { var q = src.indexOf('\n', p); return q < 0 ? n : q; }
+    function add(tex, display) {
+      var html = katexRender(tex, display);
+      if (html == null) return false;
+      out += MATH_TOKEN_OPEN + items.length + MATH_TOKEN_CLOSE;
+      items.push(html);
+      return true;
+    }
+    while (i < n) {
+      // 行首：围栏代码块整块原样跳过（里面没有公式）
+      if (i === 0 || src.charAt(i - 1) === '\n') {
+        var le = eol(i), line = src.slice(i, le);
+        var fm = line.match(/^\s*(```+|~~~+)\s*([^\s`]*)\s*$/);
+        if (fm) {
+          out += line; i = le;
+          if (i < n) { out += '\n'; i++; }
+          var marker = fm[1].charAt(0);
+          while (i < n) {
+            var le2 = eol(i), line2 = src.slice(i, le2);
+            out += line2; i = le2;
+            if (i < n) { out += '\n'; i++; }
+            var cm = line2.match(/^\s*(```+|~~~+)\s*$/);
+            if (cm && cm[1].charAt(0) === marker) break;
+          }
+          continue;
+        }
+      }
+      var c = src.charAt(i);
+      // 行内代码：`...` 里原样保留
+      if (c === '`') {
+        var j = i;
+        while (j < n && src.charAt(j) === '`') j++;
+        var ticks = src.slice(i, j);
+        var close = src.indexOf(ticks, j);
+        if (close >= 0) { out += src.slice(i, close + ticks.length); i = close + ticks.length; }
+        else { out += ticks; i = j; }
+        continue;
+      }
+      // 反斜杠定界符 \( \) 行内，\[ \] 块级；\$ 是字面美元
+      if (c === '\\') {
+        var nx = src.charAt(i + 1);
+        if (nx === '(') {
+          var e1 = src.indexOf('\\)', i + 2);
+          if (e1 >= 0 && add(src.slice(i + 2, e1), false)) { i = e1 + 2; continue; }
+        } else if (nx === '[') {
+          var e2 = src.indexOf('\\]', i + 2);
+          if (e2 >= 0 && add(src.slice(i + 2, e2), true)) { i = e2 + 2; continue; }
+        } else if (nx === '$') {
+          out += '\\$'; i += 2; continue;
+        }
+        out += c; i++; continue;
+      }
+      if (c === '$') {
+        if (src.charAt(i + 1) === '$') {
+          // 块级 $$...$$，可跨行
+          var d = src.indexOf('$$', i + 2);
+          if (d > i + 1 && add(src.slice(i + 2, d), true)) { i = d + 2; continue; }
+          out += '$$'; i += 2; continue;
+        }
+        // 行内 $...$：开 $ 后不能是空白，闭 $ 前不能是空白、后不能是数字
+        // （这样 "$100 和 $200" 这种金额还是普通文字）
+        var endLine = eol(i), k = i + 1, matched = -1;
+        if (k < n && !/\s/.test(src.charAt(k))) {
+          while (k < endLine) {
+            if (src.charAt(k) === '$') {
+              var prevc = src.charAt(k - 1), nextc = src.charAt(k + 1);
+              if (!/\s/.test(prevc) && !/[0-9]/.test(nextc)) {
+                if (add(src.slice(i + 1, k), false)) matched = k;
+                break;
+              }
+            }
+            k++;
+          }
+        }
+        if (matched >= 0) { i = matched + 1; continue; }
+        out += '$'; i++; continue;
+      }
+      out += c; i++;
+    }
+    return { text: out, items: items };
+  }
   function renderMarkdown(src) {
-    var lines = esc(src == null ? '' : src).split('\n');
+    var mt = extractMath(src == null ? '' : String(src));
+    var lines = esc(mt.text).split('\n');
     var out = [], i = 0;
     var isUl = function (s) { return /^\s*[-*+]\s+/.test(s); };
     var isOl = function (s) { return /^\s*\d+[.)]\s+/.test(s); };
@@ -499,7 +604,11 @@
       }
       out.push('<p>' + inlineMd(p.join('<br>')) + '</p>');
     }
-    return out.join('');
+    var html = out.join('');
+    if (mt.items.length) {
+      html = html.replace(MATH_TOKEN_RE, function (m, k) { return mt.items[Number(k)]; });
+    }
+    return html;
   }
 
   /* ---------- 4) 对话渲染 ---------- */
@@ -1425,7 +1534,7 @@
          文本，所以不会少显示内容。
   */
   var MD_RENDER_MS = 100;
-  var MD_INLINE_MARKERS = /[*_`\[\]()!~]/;
+  var MD_INLINE_MARKERS = /[*_`\[\]()!~$\\]/;
   /// 这段文字会不会被 markdown 改写？不会的话就能当成纯文本直接写进文本节点。
   function isPlainText(t) {
     if (!t) return true;

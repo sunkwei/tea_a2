@@ -10,6 +10,7 @@
 <link rel="icon" href="./icon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./katex.min.css">
 <link rel="stylesheet" href="./app.css">
 </head>
 <body>
@@ -681,6 +682,8 @@
 <!-- 跳转索引的悬停提示：fixed 定位，避免被索引条的滚动容器裁掉 -->
 <div class="turn-tip hidden" id="turn-tip" role="tooltip"></div>
 
+<!-- 公式：KaTeX 内置在二进制里（无 CDN、离线可用）。必须排在 app.js 前面。 -->
+<script src="./katex.min.js"></script>
 <!-- The VT engine is shared with the terminal the tunnel carries. -->
 <script src="./term.js"></script>
 <script src="./app.js"></script>

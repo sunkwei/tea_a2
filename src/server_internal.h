@@ -3037,9 +3037,10 @@ struct ApiServer::Impl {
     // app.js, which is a JS syntax error and left the UI stuck on 连接中.
     std::size_t n = asset->size;
     // 但这条兜底只对文本资产成立：png/ico 里本来就有 NUL，strlen 会把它从第一个
-    // 0 字节处截断（图标发出去就是半张图）。图片的尺寸有构建期的 static_assert
-    // 保证，不需要再算一次。
-    if (std::strncmp(asset->mime, "image/", 6) != 0) {
+    // 0 字节处截断（图标发出去就是半张图）。woff2 字体也一样是二进制（NUL 遍地）⇒
+    // font/ 同样豁免。二进制资产的尺寸有构建期的 static_assert 保证，不需要再算一次。
+    if (std::strncmp(asset->mime, "image/", 6) != 0 &&
+        std::strncmp(asset->mime, "font/", 5) != 0) {
       const std::size_t term = std::strlen(asset->data);
       if (n > term) n = term;
     }
