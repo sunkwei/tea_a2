@@ -102,6 +102,14 @@ endif()
 set(TEA_AGENT_CXX_STANDARD "17" CACHE STRING "C++ standard to build with (14 or 17)")
 set_property(CACHE TEA_AGENT_CXX_STANDARD PROPERTY STRINGS 14 17)
 option(TEA_AGENT_USE_MBEDTLS "Use the bundled mbedTLS for https:// on non-Windows" ON)
+option(TEA_AGENT_ANDROID_LIB
+       "Build liba2.so (the JNI library the Android app loads) instead of the CLI" OFF)
+option(TEA_AGENT_EMBED_TUNNEL
+       "Compile the a2_tunnel sidecar features into tea_agent (tea_a2 tunnel ...)" ON)
+if(TEA_AGENT_ANDROID_LIB)
+  # Android ships the agent inside the APK; the tunnel sidecar is not part of it.
+  set(TEA_AGENT_EMBED_TUNNEL OFF CACHE BOOL "" FORCE)
+endif()
 
 # ---------------------------------------------------------------------------
 # Global settings
@@ -137,8 +145,8 @@ if(WIN32)
   # machine.  The vendored cpp-httplib is patched for the same reason (see
   # 3rd/cpp-httplib/httplib.h).
   add_compile_definitions(_WIN32_WINNT=0x0601 WINVER=0x0601 NTDDI_VERSION=0x06010000)
-  # A smaller windows.h, and no MSVC-only macros.
-  add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+  # WIN32_LEAN_AND_MEAN / NOMINMAX are set on the agent targets below, not
+  # globally: usrsctp (inside libdatachannel) uses the min/max macros.
 endif()
 
 # ---------------------------------------------------------------------------
@@ -232,6 +240,56 @@ if(TEA_HAVE_MBEDTLS)
 endif()
 
 # ---------------------------------------------------------------------------
+# The tunnel sidecar's dependencies (compiled into tea_agent when
+# TEA_AGENT_EMBED_TUNNEL is on).
+# ---------------------------------------------------------------------------
+# libdatachannel (the WebRTC data channel), x264 (H.264) and sqlite3 (the
+# TURN/account book) used to live only in the nested tunnel/ project. They
+# are added here too, in the same project, so tea_agent can carry the full
+# a2_tunnel functionality (tea_a2 tunnel ...). The nested project remains for
+# the standalone a2_broker/a2_tunnel compatibility binaries.
+if(TEA_AGENT_EMBED_TUNNEL)
+  if(NOT TEA_HAVE_MBEDTLS)
+    message(FATAL_ERROR
+      "TEA_AGENT_EMBED_TUNNEL=ON needs the bundled mbedTLS "
+      "(configure with TEA_AGENT_USE_MBEDTLS=ON)")
+  endif()
+  if(NOT TARGET MbedTLS::MbedTLS)
+    add_library(MbedTLS::MbedTLS INTERFACE IMPORTED)
+    target_link_libraries(MbedTLS::MbedTLS INTERFACE mbedtls mbedx509 mbedcrypto)
+  endif()
+  find_package(Threads REQUIRED)
+
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(USE_MBEDTLS ON CACHE BOOL "" FORCE)
+  set(USE_NETTLE OFF CACHE BOOL "" FORCE)
+  set(NO_MEDIA ON CACHE BOOL "" FORCE)
+  set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+  set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+  set(NO_TESTS ON CACHE BOOL "" FORCE)
+  set(WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${TEA_3RD}/libdatachannel ${CMAKE_BINARY_DIR}/libdatachannel EXCLUDE_FROM_ALL)
+  add_subdirectory(${TEA_3RD}/x264 ${CMAKE_BINARY_DIR}/x264 EXCLUDE_FROM_ALL)
+
+  # SQLite (the TURN account book), with the same cut-down build as the
+  # sidecar project: a single static file, no extension loading.
+  add_library(tea_sqlite3 STATIC ${TEA_3RD}/sqlite3/sqlite3.c)
+  target_include_directories(tea_sqlite3 PUBLIC ${TEA_3RD}/sqlite3)
+  target_compile_definitions(tea_sqlite3 PRIVATE
+    SQLITE_OMIT_LOAD_EXTENSION=1
+    SQLITE_OMIT_DEPRECATED=1
+    SQLITE_DQS=0
+    SQLITE_THREADSAFE=1
+    SQLITE_DEFAULT_MEMSTATUS=0
+    SQLITE_OMIT_SHARED_CACHE=1
+    SQLITE_OMIT_TRACE=1
+    SQLITE_OMIT_PROGRESS_CALLBACK=1
+    SQLITE_OMIT_TCL_VARIABLE=1
+    SQLITE_OMIT_INCRBLOB=1)
+  target_link_libraries(tea_sqlite3 PUBLIC Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
 # Build-time embedder: turn web/* into a C++ translation unit so that the
 # produced binary is fully self-contained.
 # ---------------------------------------------------------------------------
@@ -294,6 +352,15 @@ set(TEA_ASSET_SPECS
     KaTeX_Size4-Regular.woff2=web/katex/fonts/KaTeX_Size4-Regular.woff2
     KaTeX_Typewriter-Regular.woff2=web/katex/fonts/KaTeX_Typewriter-Regular.woff2
     api.md=docs/api.md)
+if(TEA_AGENT_EMBED_TUNNEL)
+  # The tunnel terminal/desktop pages travel in the agent's asset table too:
+  # the tunnel code included in tea_a2 serves them from the same lookup.
+  list(APPEND TEA_ASSET_SPECS
+      tunnel_terminal.html=web/tunnel_terminal.html
+      tunnel_terminal.js=web/tunnel_terminal.js
+      tunnel_desktop.html=web/tunnel_desktop.html
+      tunnel_desktop.js=web/tunnel_desktop.js)
+endif()
 set(TEA_ASSET_FILES "")
 foreach(_spec ${TEA_ASSET_SPECS})
   string(REPLACE "=" ";" _pair ${_spec})
@@ -549,6 +616,26 @@ else()
   list(APPEND TEA_SOURCES src/log_event_posix.cpp)
 endif()
 
+if(TEA_AGENT_EMBED_TUNNEL)
+  # The a2_tunnel sidecar is part of this executable too (tea_a2 tunnel ...).
+  # Its platform code is picked here, the same way the standalone project
+  # does it.
+  list(APPEND TEA_SOURCES
+    src/tunnel_sidecar.cpp
+    src/tunnel_term.cpp
+    src/tunnel_video.cpp
+    src/tunnel_desktop.cpp
+    src/tunnel_png.cpp
+    src/tunnel_screen.cpp
+    src/tunnel_desktop_service.cpp
+    src/tunnel_control_service.cpp)
+  if(WIN32)
+    list(APPEND TEA_SOURCES src/tunnel_desktop_win.cpp)
+  else()
+    list(APPEND TEA_SOURCES src/tunnel_desktop_linux.cpp)
+  endif()
+endif()
+
 # The Windows build is a **Windows application**, not a console program: on a
 # machine that runs the agent as a service, starting it (a shortcut, the
 # autostart entry, a double-click) must not leave a black console window behind.
@@ -570,7 +657,23 @@ endif()
 target_include_directories(tea_agent PRIVATE ${TEA_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tea_agent PRIVATE tea_3rd)
 
+if(TEA_AGENT_EMBED_TUNNEL)
+  target_compile_definitions(tea_agent PRIVATE
+    TEA_AGENT_WITH_TUNNEL=1
+    TEA_TUNNEL_VERSION="${_tea_version_raw}")
+  target_include_directories(tea_agent PRIVATE ${TEA_3RD}/libdatachannel/include)
+  target_link_libraries(tea_agent PRIVATE
+    datachannel-static MbedTLS::MbedTLS x264 tea_sqlite3)
+  if(WIN32)
+    # The desktop role: GDI, SendInput, GDI+ and the Media Foundation H.264
+    # codecs are in Windows itself. wtsapi32 reads the session lock state.
+    target_link_libraries(tea_agent PRIVATE
+      gdi32 user32 ole32 uuid gdiplus mfplat mf mfreadwrite mfuuid wtsapi32 bcrypt)
+  endif()
+endif()
+
 if(WIN32)
+  target_compile_definitions(tea_agent PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   # winhttp: https via schannel; ws2_32: sockets; advapi32: mbedTLS entropy;
   # iphlpapi: GetAdaptersAddresses (the MAC in the MQTT registration name)
   target_link_libraries(tea_agent PRIVATE winhttp ws2_32 advapi32 iphlpapi)
@@ -606,8 +709,6 @@ target_link_libraries(tea_agent PRIVATE Threads::Threads)
 #     -DTEA_ANDROID_NDK=$HOME/work/android-sdk/ndk/27.3.13750724 \
 #     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
 #     -DTEA_AGENT_ANDROID_LIB=ON -DTEA_AGENT_BUILD_TUNNEL=OFF
-option(TEA_AGENT_ANDROID_LIB
-       "Build liba2.so (the JNI library the Android app loads) instead of the CLI" OFF)
 if(TEA_AGENT_ANDROID_LIB)
   add_library(a2 SHARED ${TEA_SOURCES} src/android_jni.cpp src/phone_tool.cpp)
   # TEA_AGENT_NO_MAIN: the APK calls tea_agent_main() through JNI.

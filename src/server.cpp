@@ -1575,16 +1575,11 @@ bool ApiServer::start(const ServerOptions& options, std::string* err) {
     const MqttSettings& settings = impl_->config->mqtt;
     impl_->mqtt.reset(new MqttRuntime());
 
-    // a2_tunnel sits next to this binary.
-    std::string sidecar = executable_path();
-    const std::size_t slash = sidecar.find_last_of("/\\");
-    const std::string directory =
-        slash == std::string::npos ? std::string() : sidecar.substr(0, slash + 1);
-#ifdef _WIN32
-    sidecar = directory + "a2_tunnel.exe";
-#else
-    sidecar = directory + "a2_tunnel";
-#endif
+    // The tunnel sidecar is part of this binary now: tea_a2 understands the
+    // a2_tunnel command line (`--role agent ...`, see main.cpp), so spawn
+    // ourselves instead of looking for a sibling a2_tunnel. The standalone
+    // a2_tunnel executable is still built as a compatibility entry point.
+    const std::string sidecar = executable_path();
     const std::string target = "127.0.0.1:" + std::to_string(options_.port);
     impl_->mqtt->tunnel.configure(sidecar, target);
     // A tunnel nobody uses gives up on its own; the sidecar is told how long

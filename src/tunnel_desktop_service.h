@@ -50,6 +50,14 @@ class DesktopService {
   using PictureSink = std::function<void(const std::vector<ScreenPicture>&, const ScreenGeometry&)>;
   void set_picture_sink(PictureSink sink);
 
+  /// Whether anyone is watching. While this is false the capture loop does
+  /// not take pictures and the H.264 encoder does nothing (so a desktop side
+  /// waiting for its control peer is not busy encoding into the void). The
+  /// sidecar turns it on when the screen channel to the control side opens,
+  /// and off again when it closes. The default is true: a caller that does
+  /// not care keeps the old behaviour.
+  void set_capture_enabled(bool enabled);
+
   /// The state of the machine: is it locked, and why can there be no
   /// picture. The tunnel sets this: it tells the other side, which shows
   /// it instead of a picture that never changes.

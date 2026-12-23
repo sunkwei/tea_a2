@@ -1,16 +1,17 @@
 // Copyright (c) 2026 sunkwei
 // SPDX-License-Identifier: GPL-3.0-or-later
-// tunnel_sidecar.cpp -- the piece that sits next to a tea_a2 and gives it a
-// way out.
+// tunnel_sidecar.cpp -- the tunnel sidecar, now part of the tea_a2 binary.
 //
-// It is deliberately NOT part of a2: the agent keeps working when this is
-// not there, and this can be updated without touching the agent.
+// This used to be the separate a2_tunnel executable. It is compiled into
+// tea_a2 now and runs as `tea_a2 tunnel ...` (and the same options work as
+// `tea_a2 --role ...`). The standalone a2_tunnel executable is kept as a
+// compatibility entry point for existing scripts and devices.
 //
 //   agent side (next to the a2 inside the customer's network):
-//     a2_tunnel --role agent --broker <host:port> --room <name> --token <secret> \
+//     tea_a2 tunnel --role agent --broker <host:port> --room <name> --token <secret> \
 //                --target 127.0.0.1:8383
 //   client side (on the operator's machine):
-//     a2_tunnel --role client --broker <host:port> --room <name> --token <secret> \
+//     tea_a2 tunnel --role client --broker <host:port> --room <name> --token <secret> \
 //                --listen 127.0.0.1:9931
 //
 // The signalling carries the room token, so it should travel over TLS:
@@ -657,7 +658,9 @@ int parse_bitrate(const std::string& text) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+namespace tea {
+
+int tunnel_main(int argc, char** argv) {
   // A statically linked sidecar must pin the NSS "hosts" database before the
   // first getaddrinfo(): resolving a name would otherwise abort (glibc
   // dlopen()s the NSS modules named by /etc/nsswitch.conf). The broker
@@ -670,8 +673,8 @@ int main(int argc, char** argv) {
   // the command line, the configuration file, and the built-in default. The
   // file is the one to edit when the broker moves to another address.
   const BrokerConfig config = read_broker_config();
-  std::string broker_host = "103.232.92.54";
-  uint16_t broker_port = 8382;
+  std::string broker_host = "bjzk.zonekey.com.cn";
+  uint16_t broker_port = 58382;
   if (!config.address.empty()) {
     split_hostport(config.address, broker_host, broker_port);
   }
@@ -750,7 +753,7 @@ int main(int argc, char** argv) {
   // pixels); --width caps it when the bandwidth matters.
   int desktop_max_width = 0;
   int desktop_max_height = 0;
-  int desktop_bitrate = 100000;    // bits per second for the H.264 picture
+  int desktop_bitrate = 200000;    // bits per second for the H.264 picture
   int desktop_keyint = 10;         // a key frame every this many seconds
   double desktop_fps = 2.0;
   int desktop_quality = 50;
@@ -807,7 +810,7 @@ int main(int argc, char** argv) {
           "                     (for example 1280x720; the shape is kept, so\n"
           "                     nothing is stretched)\n"
           "  --bitrate <rate>  how many bits per second the H.264 picture may\n"
-          "                     use (100k, 500k, 2M; default 100k).  At 100k a\n"
+          "                     use (100k, 500k, 2M; default 200k).  At 100k a\n"
           "                     2560x1440 picture is about 6 KB and the text\n"
           "                     on it is soft - the mouse and the keyboard are\n"
           "                     not affected.  --resize 1280x720 makes it much\n"
@@ -1116,6 +1119,9 @@ int main(int argc, char** argv) {
   tea_tunnel::ControlService control_service;
   if (is_desktop) {
     std::string desktop_err;
+    // Nobody is connected yet: do not grab or H.264-encode until the
+    // screen channel to the control side opens.
+    desktop_service.set_capture_enabled(false);
     if (!desktop_service.start(desktop_max_width, desktop_max_height, desktop_fps,
                                desktop_bitrate, desktop_keyint, &desktop_err)) {
       log_line("sidecar: cannot start the desktop: %s\n", desktop_err.c_str());
@@ -1151,6 +1157,12 @@ int main(int argc, char** argv) {
   unsigned int next_conn = 1;
   std::atomic<bool> remote_ready{false};
   std::atomic<bool> tunnel_ready{false};   // the data channel is open
+  // The desktop side only grabs the screen and runs H.264 while a viewer can
+  // receive it. Both channels must be open: "a2" carries the control side's
+  // requests and "screen" carries the picture. When either one breaks the
+  // capture and encoder stop at once (the callbacks below keep these).
+  std::atomic<bool> data_channel_open{false};
+  std::atomic<bool> screen_channel_open{false};
   // When the wait for the peer started (steady_clock milliseconds). It is
   // reset every time the tunnel opens or closes, so "five minutes without a
   // peer" means five minutes *right now* - not five minutes since the process
@@ -1222,7 +1234,11 @@ int main(int argc, char** argv) {
   // The screen channel: the picture goes one way, the mouse and the
   // keyboard the other.
   auto send_screen_frame = [&](unsigned char type, const std::string& payload) {
-    if (!screen_dc) return;
+    // Before a peer connects (or after it leaves) the channel exists but is
+    // not open. Dropping the picture silently is right: the open/close is
+    // already logged once, and retrying every frame would only fill the log
+    // with "DataChannel not open".
+    if (!screen_dc || !screen_dc->isOpen()) return;
     note_activity();
     const std::string bytes = frame(type, payload);
     rtc::binary out;
@@ -1312,6 +1328,12 @@ int main(int argc, char** argv) {
     std::fflush(stderr);
   };
 
+  auto update_desktop_capture = [&]() {
+    if (!is_desktop) return;
+    desktop_service.set_capture_enabled(data_channel_open.load() &&
+                                         screen_channel_open.load());
+  };
+
   // The screen channel: the picture goes one way, the mouse and the
   // keyboard the other. It is a channel of its own, so a slow picture
   // cannot hold up the chat on the other one.
@@ -1320,10 +1342,17 @@ int main(int argc, char** argv) {
     screen_dc = channel;
     channel->onOpen([&, gen] {
       if (gen != pc_gen) return;
+      // The control side is there: its picture can start flowing once the
+      // data channel is open too.
+      screen_channel_open.store(true);
+      update_desktop_capture();
       log_line("sidecar: the screen channel is open (%s)\n", role.c_str());
     });
     channel->onClosed([&, gen] {
       if (gen != pc_gen) return;
+      // Nobody is watching any more: stop grabbing and encoding.
+      screen_channel_open.store(false);
+      update_desktop_capture();
       log_line("sidecar: the screen channel closed (%s)\n", role.c_str());
     });
     channel->onMessage([&, gen](std::variant<rtc::binary, std::string> msg) {
@@ -1454,6 +1483,8 @@ int main(int argc, char** argv) {
     channel->onOpen([&, gen] {
       if (gen != pc_gen) return;
       tunnel_ready = true;
+      data_channel_open.store(true);
+      update_desktop_capture();
       waiting_since = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::steady_clock::now().time_since_epoch())
                          .count();
@@ -1502,6 +1533,8 @@ int main(int argc, char** argv) {
     channel->onClosed([&, gen] {
       if (gen != pc_gen) return;
       tunnel_ready = false;
+      data_channel_open.store(false);
+      update_desktop_capture();
       // The peer is gone: the countdown for giving up starts now.
       waiting_since = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::steady_clock::now().time_since_epoch())
@@ -1594,6 +1627,11 @@ int main(int argc, char** argv) {
   // start a fresh negotiation instead of talking past each other.
   auto setup_pc = [&]() {
     const int gen = ++pc_gen;
+    // A fresh negotiation means both old channels are gone until the new
+    // pair opens: stop grabbing and encoding now.
+    data_channel_open.store(false);
+    screen_channel_open.store(false);
+    update_desktop_capture();
     remote_ready = false;
     pending_candidates.clear();
     local_candidates.clear();
@@ -2115,3 +2153,5 @@ int main(int argc, char** argv) {
 
   while (true) std::this_thread::sleep_for(std::chrono::seconds(3600));
 }
+
+}  // namespace tea

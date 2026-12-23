@@ -1,5 +1,8 @@
 # a2_tunnel 配置手册
 
+> **合并说明**：`a2_tunnel` 的全部功能已合并进 `tea_a2`：用 `tea_a2 tunnel --role ...`
+> 运行与下文相同的命令（`tea_a2 --role ...` 也可）；独立的 `a2_tunnel` 可执行文件保留作兼容入口。
+
 > 三件套（tea_a2 + a2_tunnel + a2_broker）怎么配合、三分钟怎么跑通：见 [内网穿透运维手册](ops_manual.md)。
 
 > 侧载（sidecar）是蹲在 a2 旁边的一个小进程，给那台 a2 开一条通向外网的隧道。

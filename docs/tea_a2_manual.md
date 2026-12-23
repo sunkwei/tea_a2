@@ -72,7 +72,8 @@ HTTP 引擎、可用工具、工作区列表。地址那行就是要打开的。
 **MQTT 控制通道**（可选；详见 [mqtt_control.md](mqtt_control.md)）
 
 内网设备没人守着也能被召唤出一条隧道：a2 注册到一个 `a2_broker`，运维在对面
-发 `tunnel.start`，设备自己拉起 `a2_tunnel`，把 session 码回执过去。
+发 `tunnel.start`，设备自己拉起 `tea_a2 tunnel`（兼容的 `a2_tunnel` 仍可用），
+把 session 码回执过去。
 
 一台设备**最多同时 4 条隧道**：每次 `tunnel.start` 都新建一条（新的 session 码），
 `stop` 必须带 session 才停得掉指定的那一条。隧道连续 30 分钟没有数据会**自己结束**

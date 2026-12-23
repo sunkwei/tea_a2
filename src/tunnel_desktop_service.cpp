@@ -72,6 +72,8 @@ struct DesktopService::Impl {
   int encoder_height = 0;
   int64_t last_picture_log_ms = 0;   // when the frame line was printed last
   std::atomic<bool> stopping{false};
+  // Nobody is watching until the screen channel opens.
+  std::atomic<bool> capture_enabled{true};
 
   /// Where the new pictures go (the tunnel's screen channel).
   PictureSink sink;
@@ -162,26 +164,30 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
   if (!impl_->desktop.start(max_width, max_height, err)) return false;
 
   // The pictures: take one right now so the first request does not wait.
-  ScreenFrame frame;
-  std::string why;
-  if (!impl_->desktop.grab(&frame, &why)) {
-    if (err) *err = why;
-    impl_->desktop.stop();
-    return false;
-  }
-  std::string encoded;
-  if (!impl_->encode(frame, &encoded, &why)) {
-    if (err) *err = why;
-    impl_->desktop.stop();
-    return false;
-  }
-  {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    impl_->picture.swap(encoded);
-    impl_->frame_width = frame.width;
-    impl_->frame_height = frame.height;
-    impl_->frame_at_ms = now_ms();
-    impl_->frames = 1;
+  // Nobody is connected yet in the tunnel, so when the capture is gated off
+  // do not grab or encode anything.
+  if (impl_->capture_enabled.load()) {
+    ScreenFrame frame;
+    std::string why;
+    if (!impl_->desktop.grab(&frame, &why)) {
+      if (err) *err = why;
+      impl_->desktop.stop();
+      return false;
+    }
+    std::string encoded;
+    if (!impl_->encode(frame, &encoded, &why)) {
+      if (err) *err = why;
+      impl_->desktop.stop();
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> lock(impl_->mu);
+      impl_->picture.swap(encoded);
+      impl_->frame_width = frame.width;
+      impl_->frame_height = frame.height;
+      impl_->frame_at_ms = now_ms();
+      impl_->frames = 1;
+    }
   }
 
   httplib::Server& server = impl_->server;
@@ -404,6 +410,10 @@ void DesktopService::set_picture_sink(PictureSink sink) {
   impl_->sink = std::move(sink);
 }
 
+void DesktopService::set_capture_enabled(bool enabled) {
+  impl_->capture_enabled.store(enabled);
+}
+
 void DesktopService::set_status_sink(StatusSink sink) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   impl_->status_sink = std::move(sink);
@@ -418,6 +428,13 @@ void DesktopService::capture_loop() {
   int interval = static_cast<int>(1000.0 / (impl_->fps > 0.0 ? impl_->fps : 2.0));
   if (interval < 1) interval = 1;
   while (!impl_->stopping.load()) {
+    // With no control side connected there is nobody to show the picture
+    // to: do not grab the screen and, above all, do not run H.264 on it.
+    if (!impl_->capture_enabled.load()) {
+      if (impl_->encoder.running()) impl_->encoder.stop();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      continue;
+    }
     const int64_t started = now_ms();
     ScreenFrame frame;
     std::string why;

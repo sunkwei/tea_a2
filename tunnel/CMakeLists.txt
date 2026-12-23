@@ -179,6 +179,7 @@ target_link_libraries(a2_broker PRIVATE tea_sqlite3)
 set(TEA_TUNNEL_ASSETS_DIR "" CACHE PATH "The directory with the generated web assets")
 
 add_executable(a2_tunnel
+  ${TEA_ROOT}/src/tunnel_entry.cpp
   ${TEA_ROOT}/src/tunnel_sidecar.cpp
   ${TEA_ROOT}/src/tunnel_term.cpp
   ${TEA_ROOT}/src/tunnel_video.cpp

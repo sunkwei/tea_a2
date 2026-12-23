@@ -22,6 +22,7 @@
 #include "mqtt_client.h"
 #include "net_nss.h"
 #include "tools.h"
+#include "tunnel_main.h"
 #include "util.h"
 #include "version.h"
 #include "workspace.h"
@@ -303,6 +304,13 @@ void print_usage() {
                   "                             0 = never)\n"
                   "  --print-registration       print the registration name and exit\n"
                   "\n"
+                  "Tunnel (the merged a2_tunnel; formerly a separate executable)\n"
+                  "  tea_a2 tunnel --role agent|client|desktop|control [options]\n"
+                  "                             run the tunnel sidecar: the same command line\n"
+                  "                             as a2_tunnel (run `tea_a2 tunnel --help` for\n"
+                  "                             every option). `tea_a2 --role ...` and being\n"
+                  "                             invoked as a2_tunnel are accepted as well.\n"
+                  "\n"
                   "Workspaces\n"
                   "  --workspace <path>         register a workspace (repeatable)\n"
                   "  --workspace-root <dir>     register every immediate subdirectory of <dir>\n"
@@ -417,6 +425,44 @@ int tea_agent_main(int argc, char** argv) {
              "name resolution may crash in this statically linked build");
   }
   attach_parent_console();
+#ifdef TEA_AGENT_WITH_TUNNEL
+  // The tunnel sidecar lives in this binary too now: `tea_a2 tunnel ...`
+  // runs the same program as the old a2_tunnel. The old name works as the
+  // program name (if this binary is copied to a2_tunnel(.exe)), and the bare
+  // --role option is recognised as well so an existing a2_tunnel command
+  // line only has to swap the executable name.
+  {
+    bool tunnel_mode = false;
+    bool skip_tunnel_word = false;
+    if (argc >= 2 && argv[1] != nullptr) {
+      const std::string first = argv[1];
+      if (first == "tunnel" || first == "a2_tunnel") {
+        tunnel_mode = true;
+        skip_tunnel_word = true;
+      }
+    }
+    if (!tunnel_mode && argc > 0 && argv[0] != nullptr) {
+      std::string self = argv[0];
+      const std::size_t slash = self.find_last_of("/\\");
+      if (slash != std::string::npos) self = self.substr(slash + 1);
+      self = to_lower(self);
+      if (self == "a2_tunnel" || self == "a2_tunnel.exe") tunnel_mode = true;
+    }
+    if (!tunnel_mode) {
+      for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i] ? argv[i] : "";
+        if (arg == "--role" || arg.compare(0, 7, "--role=") == 0) {
+          tunnel_mode = true;
+          break;
+        }
+      }
+    }
+    if (tunnel_mode) {
+      if (skip_tunnel_word) return tea::tunnel_main(argc - 1, argv + 1);
+      return tea::tunnel_main(argc, argv);
+    }
+  }
+#endif
   Args args;
   for (int i = 1; i < argc; ++i) {
     std::string token = argv[i];
