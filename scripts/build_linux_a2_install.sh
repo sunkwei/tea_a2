@@ -1,14 +1,14 @@
 #!/bin/bash
 # 打包 linux_a2_install.run（makeself 自解压安装包）。
 #
-#   ./build_run.sh [release.zip] [安装默认参数…]
+#   scripts/build_linux_a2_install.sh [release.zip] [安装默认参数…]
 #
 # 后面那些参数是**安装时的默认参数**，会被烘进包里（makeself 的 scriptargs）：
 # 现场直接 `./linux_a2_install.run` 就等于带了它们，不必再敲一遍中文描述
 # （BusyBox 的串口/telnet 上敲中文很麻烦）。运行时再给的参数排在后面、**覆盖**它们。
 #
-#   ./build_run.sh                                  # 通用包，什么都不烘
-#   ./build_run.sh release/tea_a2-1.12.8.zip \
+#   scripts/build_linux_a2_install.sh                          # 通用包，什么都不烘
+#   scripts/build_linux_a2_install.sh release/tea_a2-1.13.7.zip \
 #       --mqtt --name shuangliu --show_name "成都/双流中学"   # 设备专用包
 #
 # 能烘的是 install.sh 认的那几个：--auto_upgrade / --mqtt / --name / --show_name /
@@ -33,8 +33,10 @@
 set -eu
 
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
-# 仓库里的位置是 installer/linux_a2_install/ ⇒ 仓库根在上面两层。
-REPO=$(cd -- "$HERE/../.." && pwd)
+# 这个脚本在仓库的 scripts/ 下 ⇒ 仓库根在上面一层。
+REPO=$(cd -- "$HERE/.." && pwd)
+# 安装器本体（install.sh 与它的两个帮手）不在 scripts/ 下，在 installer/ 里。
+INSTALLER_DIR="$REPO/installer/linux_a2_install"
 OUT_DIR="${OUT_DIR:-$REPO/release}"
 OUT="$OUT_DIR/linux_a2_install.run"
 
@@ -126,7 +128,7 @@ done
 # ---- 2) 自动升级那套 ----
 install -m 644 "$REPO/sched/release_deploy.py" "$STAGE/payload/release_deploy.py"
 install -m 755 "$REPO/scripts/a2_auto_update.sh"     "$STAGE/payload/a2_auto_update.sh"
-install -m 755 "$HERE/a2_auto_update_initd.sh"       "$STAGE/payload/a2_auto_update_initd.sh"
+install -m 755 "$INSTALLER_DIR/a2_auto_update_initd.sh"       "$STAGE/payload/a2_auto_update_initd.sh"
 
 # ---- 2.5) 日志回绕那套 ----
 # 装在机器上的日志没有上限：init.d 的重定向与 systemd 的 append: 都只长不缩。
@@ -134,7 +136,7 @@ install -m 755 "$HERE/a2_auto_update_initd.sh"       "$STAGE/payload/a2_auto_upd
 install -m 755 "$REPO/scripts/a2_log_rotate.sh"      "$STAGE/payload/a2_log_rotate.sh"
 
 # ---- 3) 安装脚本 ----
-install -m 755 "$HERE/install.sh" "$STAGE/install.sh"
+install -m 755 "$INSTALLER_DIR/install.sh" "$STAGE/install.sh"
 
 # ---- 4) payload 自校验清单 ----
 # 清单不能把自己算进去（写清单时它还在被写）⇒ 排除掉
@@ -153,7 +155,7 @@ for cand in /usr/share/makeself/makeself-header.sh /usr/local/share/makeself/mak
 done
 [ -n "$MS_HDR" ] || { echo "找不到 makeself 的 header（/usr/share/makeself/makeself-header.sh）" >&2; exit 1; }
 cp "$MS_HDR" "$HDR"
-python3 "$HERE/patch_header.py" "$HDR"
+python3 "$INSTALLER_DIR/patch_header.py" "$HDR"
 
 # ---- 5.5) 删掉中间产物 ----
 # $STAGE 整个目录会交给 makeself 打包，而 $STAGE/unz 是「解 zip 的中间产物」
