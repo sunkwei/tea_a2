@@ -165,6 +165,7 @@ echo "NEW_PREFIX=$BASE/tea_a2"
 echo "NEW_BIN=$([ -x "$BASE/tea_a2/bin/a2" ] && echo yes || echo no)"
 echo "PROVIDER=$(cat "$BASE/tea_a2/tea_home/provider.yaml" 2>/dev/null | tr -d '\\n')"
 echo "INITD_DAEMON=$(grep '^DAEMON=' /etc/init.d/a2 2>/dev/null | head -n 1)"
+echo "INITD_START_DELAY=$(grep -c 'START_DELAY' /etc/init.d/a2 2>/dev/null || echo 0)"
 echo "CRON_HAS_OLD=$(grep -c '/opt/tea_a2' /etc/cron.d/a2_log_rotate 2>/dev/null || echo 0)"
 if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then echo "OLD_ALIVE=yes"; else echo "OLD_ALIVE=no"; fi
 """)
@@ -205,6 +206,8 @@ if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then echo "OLD_ALIVE=yes";
               vals.get("INITD_DAEMON"))
         check("the stale cron lines are gone", vals.get("CRON_HAS_OLD") in ("0", ""),
               vals.get("CRON_HAS_OLD"))
+        check("the init.d script waits for the network at boot (START_DELAY)",
+              int(vals.get("INITD_START_DELAY") or "0") >= 1, vals.get("INITD_START_DELAY"))
         check("the old service process was stopped", vals.get("OLD_ALIVE") == "no",
               vals.get("OLD_ALIVE"))
     finally:

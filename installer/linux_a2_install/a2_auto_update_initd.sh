@@ -66,7 +66,8 @@ if [ -z "$changed" ]; then
 fi
 
 log "agent updated ($want) - restarting $INITD_SCRIPT"
-"$INITD_SCRIPT" restart >> "$LOG" 2>&1
+# 升级在跑着的机器上做（网络早就就绪）⇒ START_DELAY=0 跳过开机那 10 秒等待
+START_DELAY=0 "$INITD_SCRIPT" restart >> "$LOG" 2>&1
 sleep 10
 
 got=""
@@ -81,7 +82,7 @@ if [ -n "$got" ] && [ -n "$want" ] && [ "$got" != "$want" ]; then
         mv "$prev" "$BIN_DIR/a2"
         log "rolled back $BIN_DIR/a2 from $(basename "$prev")"
     fi
-    "$INITD_SCRIPT" restart >> "$LOG" 2>&1
+    START_DELAY=0 "$INITD_SCRIPT" restart >> "$LOG" 2>&1
     exit 1
 fi
 

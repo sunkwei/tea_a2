@@ -661,6 +661,10 @@ MQTT_PASS='$MQTT_PASS'
 MQTT_NAME='$DEV_NAME'
 SHOW_NAME=$SHOW_Q
 TEA_HOME='$TEA_HOME_DIR'
+# 开机时 rcS 跑到 S99a2 只是「开始」，网络（DHCP）常常还没就绪：
+# a2 一起来就要连 provider / 注册 MQTT，早启会全失败 ⇒ 等一会儿再起。
+# 单位秒，默认 10；/etc/default/a2 里写 START_DELAY=0 可关掉。
+START_DELAY=\${START_DELAY:-10}
 
 [ -x "\$DAEMON" ] || exit 5
 [ -r /etc/default/\$NAME ] && . /etc/default/\$NAME
@@ -671,6 +675,11 @@ start() {
     if [ -f "\$PIDFILE" ] && kill -0 "\$(cat "\$PIDFILE")" 2>/dev/null; then
         echo "\$NAME already running"
         return 0
+    fi
+    # 等网络：开机时 DHCP 往往还在跑，等它拿到地址再起 agent
+    if [ "\${START_DELAY:-0}" -gt 0 ] 2>/dev/null; then
+        echo "waiting \${START_DELAY}s for the network..."
+        sleep "\$START_DELAY"
     fi
     # tea_home 显式指到安装前缀下（嵌入式设备的 $HOME 可能不可写）
     if [ "\$MQTT_ENABLE" = 1 ]; then
@@ -751,7 +760,12 @@ EOF
         run ln -sf "$UNIT_NAME" "/etc/init.d/S99$UNIT_NAME"
     fi
     log "starting $UNIT_NAME"
-    run "$UNIT_PATH" restart || true
+    # 装的时候网络是好的，用 START_DELAY=0 跳过开机那 10 秒的等待
+    if [ "$DRY_RUN" = 1 ]; then
+        echo "[dry-run] START_DELAY=0 $UNIT_PATH restart"
+    else
+        START_DELAY=0 "$UNIT_PATH" restart || true
+    fi
 else
     UNIT_PATH="$UNIT_DIR/$UNIT_NAME.service"
     TMPC=$(tmpfile "$PREFIX/.a2.unit.tmp")
