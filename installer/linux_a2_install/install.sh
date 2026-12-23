@@ -170,15 +170,18 @@ fstype_of_mp() {
 }
 
 # 这个目录现在真能写吗（探针文件；目录存在但只读时也会失败）
+# ⚠️ 这里的局部变量都带 _dw_ 前缀：POSIX sh 没有 local，写成 d/probe 会把
+# 调用方的同名变量覆盖掉（改坏过一次：ensure_writable 的 dir=$1 把
+# remove_cron_entries_for 的参数 dir 顶掉了，旧 cron 行一条没删）。
 dir_writable() {
-    d=$1
-    [ -d "$d" ] || return 1
-    probe="$d/.a2_wtest.$$"
-    if ( : > "$probe" ) 2>/dev/null; then
-        rm -f "$probe"
+    _dw_dir=$1
+    [ -d "$_dw_dir" ] || return 1
+    _dw_probe="$_dw_dir/.a2_wtest.$$"
+    if ( : > "$_dw_probe" ) 2>/dev/null; then
+        rm -f "$_dw_probe"
         return 0
     fi
-    rm -f "$probe" 2>/dev/null
+    rm -f "$_dw_probe" 2>/dev/null
     return 1
 }
 
@@ -301,50 +304,56 @@ fi
 
 # 保证 $1 可写：先真写一个探针文件（目录已存在但所在分区只读时也会失败），
 # 失败再按「所在挂载点只读」处理 ⇒ remount rw。
-REMOUNTED_MP=""
+# 为了写东西而 remount 成 rw 的挂载点（结束时统一恢复成只读）。
+# 是**列表**：一次安装可能动好几个挂载点（/etc 与 /opt 未必同一个 fs），
+# 只记最后一个 ⇒ 前面的会留在 rw 状态。
+REMOUNTED_MPS=""
 ensure_writable() {
-    dir=$1
-    [ -d "$dir" ] || return 0
-    probe="$dir/.a2_wtest.$$"
-    if ( : > "$probe" ) 2>/dev/null; then
-        rm -f "$probe"
+    _ew_dir=$1
+    [ -d "$_ew_dir" ] || return 0
+    _ew_probe="$_ew_dir/.a2_wtest.$$"
+    if ( : > "$_ew_probe" ) 2>/dev/null; then
+        rm -f "$_ew_probe"
         return 0
     fi
-    target=$(resolve_path "$dir")
-    mp=$(mount_point_of "$target")
-    [ -n "$mp" ] || die "cannot write to $dir (cannot find its mount point)"
-    if ! is_ro_mp "$mp"; then
-        die "cannot write to $dir (filesystem $mp is not writable)"
+    _ew_target=$(resolve_path "$_ew_dir")
+    _ew_mp=$(mount_point_of "$_ew_target")
+    [ -n "$_ew_mp" ] || die "cannot write to $_ew_dir (cannot find its mount point)"
+    if ! is_ro_mp "$_ew_mp"; then
+        die "cannot write to $_ew_dir (filesystem $_ew_mp is not writable)"
     fi
     if [ "$IS_ROOT" != 1 ]; then
-        die "cannot remount $mp rw: not root"
+        die "cannot remount $_ew_mp rw: not root"
     fi
-    have mount || die "no 'mount' command; cannot remount $mp rw"
-    log "filesystem of '$target' is read-only -> remount $mp rw"
-    mount -o remount,rw "$mp" || die "remount rw of $mp failed"
-    is_ro_mp "$mp" && die "$mp is still read-only after remount"
-    if ! ( : > "$probe" ) 2>/dev/null; then
-        die "still cannot write to $dir after remounting $mp rw"
+    have mount || die "no 'mount' command; cannot remount $_ew_mp rw"
+    log "filesystem of '$_ew_target' is read-only -> remount $_ew_mp rw"
+    mount -o remount,rw "$_ew_mp" || die "remount rw of $_ew_mp failed"
+    is_ro_mp "$_ew_mp" && die "$_ew_mp is still read-only after remount"
+    if ! ( : > "$_ew_probe" ) 2>/dev/null; then
+        die "still cannot write to $_ew_dir after remounting $_ew_mp rw"
     fi
-    rm -f "$probe"
-    REMOUNTED_MP="$mp"
-    log "remounted $mp rw"
+    rm -f "$_ew_probe"
+    case " $REMOUNTED_MPS " in
+        *" $_ew_mp "*) : ;;
+        *) REMOUNTED_MPS="$REMOUNTED_MPS $_ew_mp" ;;
+    esac
+    log "remounted $_ew_mp rw"
 }
 
 # 建目录：先直接建；失败（多半是只读挂载）就 remount 它的挂载点再试。
 prep_dir() {
-    dir=$1
+    _pd_dir=$1
     if [ "$DRY_RUN" = 1 ]; then
-        echo "[dry-run] mkdir -p $dir"
+        echo "[dry-run] mkdir -p $_pd_dir"
         return 0
     fi
-    mkdir -p "$dir" 2>/dev/null && return 0
-    parent=$dir
-    while [ ! -d "$parent" ] && [ "$parent" != "/" ]; do
-        parent=$(dirname "$parent")
+    mkdir -p "$_pd_dir" 2>/dev/null && return 0
+    _pd_parent=$_pd_dir
+    while [ ! -d "$_pd_parent" ] && [ "$_pd_parent" != "/" ]; do
+        _pd_parent=$(dirname "$_pd_parent")
     done
-    ensure_writable "$parent"
-    mkdir -p "$dir" || die "cannot create $dir"
+    ensure_writable "$_pd_parent"
+    mkdir -p "$_pd_dir" || die "cannot create $_pd_dir"
 }
 
 run() {
@@ -438,6 +447,128 @@ install_cron_entry() {
     return 1
 }
 
+
+# ------------------------------------------------------- 旧安装的清理 ----
+# 1.13.7 之前的安装器把安装目录写死在 /opt/tea_a2。嵌入式设备的落点现在改成
+# 「可写且持久的分区」（/app 优先）⇒ 升级时同一台设备上可能同时存在两套：
+#   * 旧的 /opt/tea_a2 —— 旧进程还占着 8383，开机脚本还指着它；
+#   * 新的 $PREFIX。
+# 两套并存 = 新的起不来（端口被占）+ 开机起来的是哪一版说不清。
+# 所以升级前要把旧的停掉、删掉，并确认服务文件指向新件。
+#
+# 只处理 init.d（嵌入式）范围：systemd 范围的安装目录一直是 /opt/tea_a2，
+# 没变过；user 范围在 ~/.local/share/tea_a2，也没变过。
+# TEA_INSTALL_LEGACY_PREFIXES 供测试覆盖（空格分隔）。
+LEGACY_PREFIXES="${TEA_INSTALL_LEGACY_PREFIXES:-/opt/tea_a2}"
+
+# 杀掉可执行文件在 $1 目录下的进程（老 init.d 脚本丢了/坏了时的兜底：
+# 端口被占着的话新的服务起不来）。
+# ⚠️ dry-run 不许真杀：那是别人的机器上的活进程。
+stop_processes_under() {
+    _sp_dir=$1
+    [ "$DRY_RUN" = 1 ] && return 0
+    for _p in /proc/[0-9]*; do
+        _exe=$(readlink "$_p/exe" 2>/dev/null) || continue
+        case "$_exe" in
+            "$_sp_dir"/*) kill "${_p#/proc/}" 2>/dev/null ;;
+        esac
+    done
+}
+
+# 把指向 $1 的 cron 条目删掉：旧的自动升级/日志回绕都指着旧脚本，
+# 旧脚本没了 ⇒ cron 每天去跑一个不存在的文件（刷错误日志）。
+remove_cron_entries_for() {
+    _rc_dir=$1
+    # vixie/debian 风格：/etc/cron.d/<名字> 一个文件就是一条
+    # 按**行**过滤（不整文件删：那个文件里可能有别人的条目）。
+    for _f in /etc/cron.d/*; do
+        [ -f "$_f" ] || continue
+        grep -q -F "$_rc_dir" "$_f" 2>/dev/null || continue
+        log "removing the stale cron lines in $_f (they point at $_rc_dir)"
+        if [ "$DRY_RUN" != 1 ]; then
+            ensure_writable "$(dirname "$_f")"
+            TMPC=$(tmpfile "$_f.stale.tmp")
+            grep -v -F "$_rc_dir" "$_f" > "$TMPC" 2>/dev/null || : > "$TMPC"
+            cat "$TMPC" > "$_f"
+            rm -f "$TMPC"
+        fi
+    done
+    # BusyBox 风格：每用户一个 crontab 文件，条目是文件里的一行
+    for _f in /etc/cron/crontabs/* /etc/crontabs/* /var/spool/cron/crontabs/*; do
+        [ -f "$_f" ] || continue
+        grep -q -F "$_rc_dir" "$_f" 2>/dev/null || continue
+        log "removing the stale cron lines in $_f (they point at $_rc_dir)"
+        if [ "$DRY_RUN" != 1 ]; then
+            ensure_writable "$(dirname "$_f")"
+            TMPC=$(tmpfile "$_f.stale.tmp")
+            grep -v -F "$_rc_dir" "$_f" > "$TMPC" 2>/dev/null || : > "$TMPC"
+            cat "$TMPC" > "$_f"
+            rm -f "$TMPC"
+        fi
+    done
+}
+
+# 旧 tea_home 里的模型配置挪到新的位置：那是**用户数据**，不能跟着旧目录
+# 一起删（删了 agent 就没法用了）。新的位置已经有了就不覆盖。
+migrate_legacy_config() {
+    _ml_old=$1
+    _ml_src="$_ml_old/tea_home"
+    [ -d "$_ml_src" ] || return 0
+    for _f in provider.yaml config.yaml; do
+        [ -f "$_ml_src/$_f" ] || continue
+        [ -f "$TEA_HOME_DIR/$_f" ] && continue
+        log "keeping the old $_f (copied to $TEA_HOME_DIR)"
+        prep_dir "$TEA_HOME_DIR"
+        run cp -f "$_ml_src/$_f" "$TEA_HOME_DIR/$_f" || true
+    done
+}
+
+# 停掉并删掉旧安装。
+cleanup_legacy_install() {
+    for _old in $LEGACY_PREFIXES; do
+        [ -n "$_old" ] || continue
+        [ "$_old" != "$PREFIX" ] || continue
+        [ -d "$_old" ] || continue
+        # 只认「装过 tea_a2」的目录：别把用户放在 /opt 下的别的东西删了
+        [ -x "$_old/bin/a2" ] || [ -d "$_old/tea_home" ] || continue
+        log "found an older installation at $_old -> removing it (this one installs into $PREFIX)"
+
+        # 1) 先停旧服务。端口被占着的话新的起不来。
+        #    用**旧的服务脚本**停（它认得自己的 pid 文件），脚本不在了就按
+        #    可执行文件路径杀。
+        if [ -x /etc/init.d/a2 ]; then
+            run /etc/init.d/a2 stop || true
+        fi
+        stop_processes_under "$_old"
+        sleep 1
+
+        # 2) 旧的 cron 条目还指着旧脚本 ⇒ 删掉
+        remove_cron_entries_for "$_old"
+
+        # 3) 旧的 systemd 单元（这台机后来才没有 systemd 的情形）
+        if [ -f /etc/systemd/system/a2.service ] && grep -q -F "$_old" /etc/systemd/system/a2.service 2>/dev/null; then
+            log "removing the stale systemd unit a2.service (it points at $_old)"
+            if [ "$DRY_RUN" != 1 ]; then
+                have systemctl && run systemctl disable --now a2.service || true
+                ensure_writable /etc/systemd/system
+                rm -f /etc/systemd/system/a2.service
+            fi
+        fi
+
+        # 4) 模型配置先挪走（用户数据）
+        migrate_legacy_config "$_old"
+
+        # 5) 删掉旧目录。只读根上要临时 remount rw（结尾统一恢复回去）。
+        #    护栏：路径必须是我们认得的 tea_a2 安装目录（上面已经判过），
+        #    且不能是空串/根目录 —— rm -rf 的代价太大，条件写死。
+        log "removing the old installation directory $_old"
+        if [ "$DRY_RUN" != 1 ]; then
+            ensure_writable "$_old"
+            rm -rf "$_old"
+        fi
+    done
+}
+
 # ------------------------------------------------------------ agent 参数 ----
 TEA_HOME_DIR="$PREFIX/tea_home"
 AGENT_ARGS="--host $HOST --port $PORT --tea-home $TEA_HOME_DIR"
@@ -461,6 +592,12 @@ fi
 
 log "tea_a2 $VERSION  ($ARCH_RAW)"
 log "scope=$SCOPE  prefix=$PREFIX  port=$PORT  host=$HOST"
+
+# 嵌入式设备升级：旧安装（在 /opt/tea_a2）要先停掉删掉，
+# 否则旧进程占着端口，新的起不来。
+if [ "$SCOPE" = "initd" ]; then
+    cleanup_legacy_install
+fi
 [ "$USE_MQTT" = 1 ] && log "mqtt: $BROKER  name=$DEV_NAME  show_name=$SHOW_NAME"
 
 # ------------------------------------------------------------ 装二进制 ----
@@ -863,14 +1000,14 @@ fi
 # ------------------------------------------------------------ 收尾输出 ----
 # 嵌入式设备的根分区出厂就是只读；我们为了写服务文件 remount 过 ⇒ 装完恢复回去，
 # 免得把「只读根」这个安全姿态留在那儿。
-if [ -n "$REMOUNTED_MP" ]; then
-    if mount -o remount,ro "$REMOUNTED_MP" 2>/dev/null; then
-        log "restored $REMOUNTED_MP to read-only"
+for _mp in $REMOUNTED_MPS; do
+    if mount -o remount,ro "$_mp" 2>/dev/null; then
+        log "restored $_mp to read-only"
     else
-        log "note: could not restore $REMOUNTED_MP to read-only"
+        log "note: could not restore $_mp to read-only"
     fi
-    REMOUNTED_MP=""
-fi
+done
+REMOUNTED_MPS=""
 
 log "installed tea_a2 $VERSION"
 log "  binaries : $BIN_DIR/{a2,a2_tunnel,tea_agent.buildinfo}"
