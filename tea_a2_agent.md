@@ -2793,7 +2793,7 @@ tea_a2-1.2.3.zip
 
 ```
 bump_version.py 1.2.2 1.2.3   →   提交（工作区必须干净！）   →   三个平台都构建
-   →   rm -rf release/tmp   →   pack_release.sh <版本>   →   pan_publish.py 传网盘
+   →   rm -rf release/tmp   →   scripts/pack_release.sh <版本>   →   pan_publish.py 传网盘
    →   提交 + push
 ```
 

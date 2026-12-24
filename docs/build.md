@@ -291,7 +291,7 @@ qemu-aarch64-static build-arm64/bin/tea_agent --version     # tea_agent 2.0.0
 
 # 等价于这几步：
 # 1. 打包（暂存目录里打，只 strip 暂存副本，release/ 里最后只剩那个 zip）
-.tea_agent_run/scripts/pack_release.sh 0.18.5
+scripts/pack_release.sh 0.18.5
 # 2. 传到网盘 /tea_a2/releases/0.18.5/，并把网盘上旧版本清到只剩 5 个
 python3 sched/pan_publish.py release/tea_a2-0.18.5.zip --version 0.18.5 \
     --remote-dir /tea_a2/releases/0.18.5 --keep 5
@@ -336,7 +336,8 @@ git add -A && git commit -m "release: 0.18.5"
 
 ### 包里有什么
 
-打包脚本（`.tea_agent_run/scripts/pack_release.sh`，**它不进 git**，每台机器各有一份）
+打包脚本（`scripts/pack_release.sh`，**它进 git**：以前每台发版机器各有一份、
+改一处别的机器就不知道，2026-12-24 起跟其它构建脚本一样进仓库）
 把下面这些放进**一个** zip（2026-11-10 起 a2 本体与隧道功能在同一个二进制里）：
 
 ```
