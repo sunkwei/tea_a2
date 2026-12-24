@@ -1,11 +1,9 @@
 // Copyright (c) 2026 sunkwei
 // SPDX-License-Identifier: GPL-3.0-or-later
-// tunnel_sidecar.cpp -- the tunnel sidecar, now part of the tea_a2 binary.
+// tunnel_sidecar.cpp -- the tunnel sidecar, built into the tea_a2 binary.
 //
-// This used to be the separate a2_tunnel executable. It is compiled into
-// tea_a2 now and runs as `tea_a2 tunnel ...` (and the same options work as
-// `tea_a2 --role ...`). The standalone a2_tunnel executable is kept as a
-// compatibility entry point for existing scripts and devices.
+// It runs as `tea_a2 tunnel ...` (and the same options work as
+// `tea_a2 --role ...`).
 //
 //   agent side (next to the a2 inside the customer's network):
 //     tea_a2 tunnel --role agent --broker <host:port> --room <name> --token <secret> \
@@ -591,7 +589,7 @@ int probe_ssh(const std::string& host, uint16_t port, int timeout_ms,
     // answer once they are spoken to (an a2's HTTP server answers a banner
     // with "HTTP/1.1 400 Bad Request"), and that answer is worth more than
     // "silence": it names the service that is actually there.
-    const char hello[] = "SSH-2.0-a2_tunnel_probe\r\n";
+    const char hello[] = "SSH-2.0-tea_a2_probe\r\n";
     tea_net_send(static_cast<tea_socket_t>(fd), hello, sizeof(hello) - 1);
     tea_net_set_recv_timeout(static_cast<tea_socket_t>(fd), timeout_ms);
     while (got.size() < 400 && got.find('\n') == std::string::npos) {
@@ -763,7 +761,7 @@ int tunnel_main(int argc, char** argv) {
   auto usage = [&](const char* why) {
     if (why) std::fprintf(stderr, "sidecar: %s\n", why);
     std::fprintf(stderr,
-          "a2_tunnel --role agent|client|desktop|control [--session <code>]\n"
+          "tea_a2 tunnel --role agent|client|desktop|control [--session <code>]\n"
           "          [--version]\n"
           "          [--broker <host:port>] [--broker_addr <host:port>]\n"
           "          [--room <name>] [--token <secret>]\n"
@@ -948,7 +946,7 @@ int tunnel_main(int argc, char** argv) {
     else if (a == "--version") {
       // The same version the agent reports (src/version.cpp is the one
       // truth; the build puts it in).
-      std::printf("a2_tunnel %s\n", TEA_TUNNEL_VERSION);
+      std::printf("tea_a2 tunnel %s\n", TEA_TUNNEL_VERSION);
       std::fflush(stdout);
       return 0;
     }
@@ -2080,7 +2078,7 @@ int tunnel_main(int argc, char** argv) {
     }
     std::fprintf(stderr, "  give this to whoever connects from the outside:\n");
     // The desktop role needs the control side: the picture is decoded there.
-    std::fprintf(stderr, "      a2_tunnel --role %s --session %s",
+    std::fprintf(stderr, "      tea_a2 tunnel --role %s --session %s",
                  is_desktop ? "control" : "client",
                  session.empty() ? token.c_str() : session.c_str());
     // The fingerprint goes along: it is what lets the other side check that

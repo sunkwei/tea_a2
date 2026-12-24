@@ -279,7 +279,7 @@ CPU 跑到 **29%**。
   先用桌面上的 `sched/asr_server.py`。
 - **只有一个进程**。agent 和 app 生死绑定：系统杀 app，agent 就没了。前台服务
   + 通知是为此存在的（用户可以随时划掉）。
-- **隧道（a2_tunnel）没编进 APK**：手机上直接走局域网更简单。
+- **隧道（tea_a2 tunnel）没编进 APK**：手机上直接走局域网更简单。
   想要跨网，走 broker + 侧载（见 `docs/tunnel.md`）。
 - **Android 14 的截屏规矩**：MediaProjection 必须先有 `mediaProjection` 类型的前台服务
   （app 已经这么做了），而且一个 projection 只能建一次虚拟显示。屏幕不变时不会产生新帧，

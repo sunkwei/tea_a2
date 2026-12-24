@@ -1,6 +1,6 @@
 # a2_broker 配置手册
 
-> 三件套（tea_a2 + a2_tunnel + a2_broker）怎么配合、三分钟怎么跑通：见 [内网穿透运维手册](ops_manual.md)。
+> 两件套（tea_a2 + a2_broker）怎么配合、三分钟怎么跑通：见 [内网穿透运维手册](ops_manual.md)。
 
 > broker 是隧道的中枢：**STUN + 信令 + TURN 中继**，一个进程。
 > 它是整个方案里**唯一必须站在公网上的东西**。
@@ -236,7 +236,7 @@ a2_broker list_users [--role device|operator]              [--turn-db <file>]
 
 `--broker_addr` 是 broker 对外的自我介绍：「对端请用这个地址找我」。它同时喂给三处：
 
-- `a2_tunnel` 的 `--broker_addr` / `--broker`（agent 侧与 client 侧都用它）；
+- `tea_a2 tunnel` 的 `--broker_addr` / `--broker`（agent 侧与 client 侧都用它）；
 - `mqtt_cli.py` 打印的 `broker_addr` 与 `next` 行（`next` 里直接带 `--broker_addr <host:port>`）；
 - MQTT 唤醒命令（broker 盖进 `args.broker_addr`），设备照它起侧载——**压过设备自己的 `--tunnel-broker`**。
 
@@ -251,7 +251,7 @@ a2_broker ... --broker_addr tunnel.example.com:8382
 
 启动横幅会回显它；如果是私有地址（10/172.16-31/192.168/169.254/127），横幅会多一句提醒——那通常意味着你漏了公网映射。写错了不会悄悄跑：空主机、非数字端口、端口越界、IPv6 都在启动时拒绝，退出码 2。
 
-> ⚠️ 域名要能解析得动。静态编译的 `a2_tunnel` 会把自己钉在 glibc **内置**的 `files dns` 上（`src/net_nss.h`），这是静态链接下解析域名的唯一办法；不带这个 pin，静态 arm64 侧载拿域名去 `getaddrinfo` 会直接 abort（`dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`，rc=134）。
+> ⚠️ 域名要能解析得动。静态编译的 `tea_a2` 会把自己钉在 glibc **内置**的 `files dns` 上（`src/net_nss.h`），这是静态链接下解析域名的唯一办法；不带这个 pin，静态 arm64 侧载拿域名去 `getaddrinfo` 会直接 abort（`dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`，rc=134）。
 
 ### 半断的链路：10 分钟没动静就放掉
 
@@ -494,7 +494,7 @@ pin=3f9a1c...
 也可以直接命令行覆盖：
 
 ```bash
-a2_tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c...
+tea_a2 tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c...
 ```
 
 ---

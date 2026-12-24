@@ -1,12 +1,12 @@
-# a2_tunnel 配置手册
+# tea_a2 tunnel 配置手册
 
-> **合并说明**：`a2_tunnel` 的全部功能已合并进 `tea_a2`：用 `tea_a2 tunnel --role ...`
-> 运行与下文相同的命令（`tea_a2 --role ...` 也可）；独立的 `a2_tunnel` 可执行文件保留作兼容入口。
+> **说明**：隧道侧载已编进 `tea_a2`，用 `tea_a2 tunnel --role ...` 启动（`tea_a2 --role ...` 也可）。
+> 不再有独立的侧载可执行文件。
 
-> 三件套（tea_a2 + a2_tunnel + a2_broker）怎么配合、三分钟怎么跑通：见 [内网穿透运维手册](ops_manual.md)。
+> 两件套（tea_a2 + a2_broker）怎么配合、三分钟怎么跑通：见 [内网穿透运维手册](ops_manual.md)。
 
-> 侧载（sidecar）是蹲在 a2 旁边的一个小进程，给那台 a2 开一条通向外网的隧道。
-> 它**不是** a2 的一部分 —— a2 停了、侧载没起，a2 照常工作。
+> 侧载（sidecar）是 `tea_a2 tunnel` 启动的隧道角色，给那台 a2 开一条通向外网的隧道。
+> 它已经编进 `tea_a2`：a2 正常服务时不会运行隧道模式。
 >
 > 这一页给运维/实施照着做：装、起、四种角色分别怎么用、参数、常见问题。
 
@@ -39,23 +39,23 @@
 把对应平台的二进制放到机器上：
 
 ```
-linux_x86_64/a2_tunnel     linux_aarch64/a2_tunnel     win_x86_64/a2_tunnel.exe
+linux_x86_64/tea_a2     linux_aarch64/tea_a2     win_x86_64/tea_a2.exe
 ```
 
 ```bash
-sudo install -m 755 a2_tunnel /usr/local/bin/a2_tunnel
+sudo install -m 755 tea_a2 /usr/local/bin/tea_a2
 ```
 
 设备上（a2 旁边）：
 
 ```bash
-a2_tunnel --role agent
+tea_a2 tunnel --role agent
 ```
 
 外面那台机器：
 
 ```bash
-a2_tunnel --role client --session <码>
+tea_a2 tunnel --role client --session <码>
 ```
 
 ---
@@ -63,7 +63,7 @@ a2_tunnel --role client --session <码>
 ## 三、agent 侧（设备上）
 
 ```bash
-a2_tunnel --role agent
+tea_a2 tunnel --role agent
 ```
 
 起来之后它会打印：
@@ -74,10 +74,10 @@ sidecar: ready. Waiting in room "s43910a0a" for the other side.
   room token    : 43910a0ab1600dc462b072114fe90132
   target        : 127.0.0.1:8383
   give this to whoever connects from the outside:
-      a2_tunnel --role client --session 43910a0ab1600dc462b072114fe90132
+      tea_a2 tunnel --role client --session 43910a0ab1600dc462b072114fe90132
 ```
 
-**把那行 `a2_tunnel --role client --session ...` 发给外面那个人**，他直接粘上跑就行。
+**把那行 `tea_a2 tunnel --role client --session ...` 发给外面那个人**，他直接粘上跑就行。
 
 > ⚠️ **这串 session 码就是房间的钥匙**：谁拿着它谁能进。
 > **别发到群里、别贴到工单上。**
@@ -86,7 +86,7 @@ sidecar: ready. Waiting in room "s43910a0a" for the other side.
 它默认连本机的 a2（`127.0.0.1:8383`）。a2 在别的端口就写上：
 
 ```bash
-a2_tunnel --role agent --target 127.0.0.1:8383
+tea_a2 tunnel --role agent --target 127.0.0.1:8383
 ```
 
 ### 要一个终端（不是 a2 的网页）
@@ -95,7 +95,7 @@ a2_tunnel --role agent --target 127.0.0.1:8383
 Windows 上是 ConPTY），隧道把它带到外面。
 
 ```bash
-a2_tunnel --role agent --target terminal
+tea_a2 tunnel --role agent --target terminal
 ```
 
 外面那个人照旧跑 client 侧，然后**浏览器打开 http://127.0.0.1:9931/** ——
@@ -120,7 +120,7 @@ sidecar: the other end is a terminal
 想一直等着：
 
 ```bash
-a2_tunnel --role agent --wait-timeout 0
+tea_a2 tunnel --role agent --wait-timeout 0
 ```
 
 ---
@@ -128,7 +128,7 @@ a2_tunnel --role agent --wait-timeout 0
 ## 四、client 侧（外面那台机器）
 
 ```bash
-a2_tunnel --role client --session <码>
+tea_a2 tunnel --role client --session <码>
 ```
 
 起来之后：
@@ -155,7 +155,7 @@ curl -s http://127.0.0.1:9931/api/health | head -c 200
 ### 想让别的机器也能用这个端口
 
 ```bash
-a2_tunnel --role client --session <码> --host 0.0.0.0 --port 9931
+tea_a2 tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 ```
 
 同网段任何机器都能打开 `http://<这台机器>:9931/`。
@@ -178,13 +178,13 @@ a2_tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 设备上（跟 `--role agent` 一样，它就是 agent 那边多了一台屏幕）：
 
 ```bash
-a2_tunnel --role desktop
+tea_a2 tunnel --role desktop
 ```
 
 外面那台机器：
 
 ```bash
-a2_tunnel --role control --session <码>
+tea_a2 tunnel --role control --session <码>
 ```
 
 然后浏览器打开 **http://127.0.0.1:9932/**（端口可以用 `--viewer-port` 改）。
@@ -266,7 +266,7 @@ a2_tunnel --role control --session <码>
 **例子**：
 
 ```bash
-a2_tunnel --role desktop --bitrate 100k --fps 2.0 --resize 1280x720
+tea_a2 tunnel --role desktop --bitrate 100k --fps 2.0 --resize 1280x720
 ```
 
 这样下来 1280x720 的画面一张 2~3 KB ✓，一秒两张 5 KB 出头 ✓（40 kbps ✓）。
@@ -310,7 +310,7 @@ pin=3f9a1c...
 也可以命令行覆盖：
 
 ```bash
-a2_tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c...
+tea_a2 tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c...
 ```
 
 **Windows 上的路径**是 `%USERPROFILE%\.tea_agent\tunnel\broker.txt`
@@ -345,7 +345,7 @@ a2_tunnel --role client --session <码> --broker 新地址:8382 --tls-pin 3f9a1c
 | `--wait-timeout <秒>` | 300 | agent 侧等多久没人连就退出（0 = 一直等） |
 | `--idle-timeout <秒>` | 1800 | 隧道连续多久**没有数据**就自己结束（0 = 永不）。窗口是滑动的：每过一字节重新计时；心跳（信令 ping）不算数据 |
 | `--verbose` | 关 | 打印 ICE 的详细日志 |
-| `--version` | — | 打印版本号（`a2_tunnel 1.5.2`），**和 a2 报的是同一个**（版本号只有一处真相：`src/version.cpp`） |
+| `--version` | — | 打印版本号（`tea_a2 tunnel 1.5.2`），**和 a2 报的是同一个**（版本号只有一处真相：`src/version.cpp`） |
 
 ---
 
@@ -367,7 +367,7 @@ broker 那边改完账号簿，**把同一个文件拷到这台机器上**（或
 
 ```bash
 # 侧载跟 broker 用同一个账号簿
-a2_tunnel --role client --session <码> --turn-db /etc/a2/a2_broker.db
+tea_a2 tunnel --role client --session <码> --turn-db /etc/a2/a2_broker.db
 ```
 
 日志里会有这样一行（说明用的是哪个账号）：

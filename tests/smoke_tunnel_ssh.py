@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 sunkwei
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Smoke test: the ssh target of a2_tunnel.
+"""Smoke test: the ssh target of the tunnel sidecar (tea_a2 tunnel).
 
 What it pins down:
   * "--role ssh" is not a side: it is a target, and the sidecar says so;
@@ -27,7 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
+from harness import (find_binary, find_build, free_port, wait_for_log, wait_for_port, find_tunnel_command)
 
 
 # A server that behaves like sshd for the part the tunnel cares about: it
@@ -89,9 +89,9 @@ def check(name, ok, detail=""):
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-ssh-")
     home = os.path.join(work, "home")
@@ -130,7 +130,7 @@ def main():
     def run_sidecar(args, seconds=12):
         """Run it until it exits (the interesting ones exit at startup)."""
         try:
-            done = subprocess.run([sidecar] + args, env=env, cwd=work, timeout=seconds,
+            done = subprocess.run(sidecar + args, env=env, cwd=work, timeout=seconds,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             return done.returncode, done.stdout.decode("utf-8", "replace")
         except subprocess.TimeoutExpired as expired:
@@ -221,14 +221,14 @@ def main():
         agent_log = os.path.join(work, "agent.log")
         with open(agent_log, "wb") as handle:
             procs.append(subprocess.Popen(
-                [sidecar, "--role", "agent", "--target", "auto",
+                sidecar + ["--role", "agent", "--target", "auto",
                  "--ssh-port", str(ssh_port),
                  "--broker", "127.0.0.1:%d" % signal_port,
                  "--stun", "127.0.0.1:%d" % stun_port,
                  "--turn", "127.0.0.1:%d" % stun_port,
                  "--tls-pin", pin.group(1), "--wait-timeout", "60"],
                 stdout=handle, stderr=subprocess.STDOUT, env=env, cwd=work))
-        text = wait_for_log(agent_log, r"a2_tunnel --role client --session [0-9a-f]+")
+        text = wait_for_log(agent_log, r"tea_a2 tunnel --role client --session [0-9a-f]+")
         found = re.search(r"--session ([0-9a-f]+)", text)
         if not found:
             check("the agent side hands out a session", False, text[-300:])
@@ -240,7 +240,7 @@ def main():
         client_log = os.path.join(work, "client.log")
         with open(client_log, "wb") as handle:
             procs.append(subprocess.Popen(
-                [sidecar, "--role", "client", "--session", session,
+                sidecar + ["--role", "client", "--session", session,
                  "--broker", "127.0.0.1:%d" % signal_port,
                  "--stun", "127.0.0.1:%d" % stun_port,
                  "--turn", "127.0.0.1:%d" % stun_port,

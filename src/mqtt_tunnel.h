@@ -1,6 +1,6 @@
 // Copyright (c) 2026 sunkwei
 // SPDX-License-Identifier: GPL-3.0-or-later
-// mqtt_tunnel.h -- turning a control message into running a2_tunnels.
+// mqtt_tunnel.h -- turning a control message into running tunnel sidecars.
 //
 // Two pieces:
 //   TunnelController  owns the sidecar processes (spawn, read their banner,

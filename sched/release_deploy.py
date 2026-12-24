@@ -3,13 +3,13 @@
 
 包里的布局是三个平台目录，每个目录放同一组可执行文件：
 
-    linux_x86_64/tea_a2       linux_x86_64/a2_tunnel       linux_x86_64/a2_broker
-    linux_aarch64/tea_a2      linux_aarch64/a2_tunnel      linux_aarch64/a2_broker
-    win_x86_64/tea_a2.exe     win_x86_64/a2_tunnel.exe     win_x86_64/a2_broker.exe
+    linux_x86_64/tea_a2       linux_x86_64/a2_broker
+    linux_aarch64/tea_a2      linux_aarch64/a2_broker
+    win_x86_64/tea_a2.exe     win_x86_64/a2_broker.exe
 
 **装哪些看本机装了什么**：
 
-* `tea_a2` 与 `a2_tunnel` 总是装（设备侧那两个）；
+* `tea_a2` 总是装（agent 与隧道侧载现在都在同一个二进制里）；
 * `a2_broker` **只在本地已经装了的时候才装**——它是中枢那端的程序，
   设备上用不到，往那儿放一份没人跑的东西没意思。
   `--with-broker` / `--no-broker` 可以强制。
@@ -60,8 +60,8 @@ DEFAULT_REPO = "sunkwei/tea_a2"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest"
 API_TAG = "https://api.github.com/repos/%s/releases/tags/%s"
 
-# 设备侧的两个，总是部署。
-BINARIES = ("tea_a2", "a2_tunnel")
+# 设备侧的那个，总是部署。
+BINARIES = ("tea_a2",)
 
 # 中枢那端的程序：**本地已经装了才跟着更新**（见 managed_targets）。
 BROKER = "a2_broker"
@@ -710,30 +710,26 @@ def managed_targets(dest, agent_install, exe_suffix, broker_mode,
     """这台机要更新哪些二进制。
 
     返回 [(标签, 包里的名字, 装出来的名字), ...]：
-      agent  = tea_a2（装成现场那个名字）
-      tunnel = a2_tunnel
+      agent  = tea_a2（装成现场那个名字；隧道侧载也在它里面）
       broker = a2_broker —— 默认**只在本地已经装了的时候**才带上
 
-    components 非空时按它给定的来（"agent,tunnel,broker"）。
+    components 非空时按它给定的来（"agent,broker"）。
     """
     if components:
         wanted = [c.strip() for c in components.split(",") if c.strip()]
-        unknown = [c for c in wanted if c not in ("agent", "tunnel", "broker")]
+        unknown = [c for c in wanted if c not in ("agent", "broker")]
         if unknown:
             raise SystemExit(
                 "--components 里认不出的组件：%s"
-                "（只有 agent、tunnel、broker）" % ", ".join(unknown))
+                "（只有 agent、broker）" % ", ".join(unknown))
         targets = []
         if "agent" in wanted:
             targets.append(("agent", "tea_a2", agent_install))
-        if "tunnel" in wanted:
-            targets.append(("tunnel", "a2_tunnel", "a2_tunnel" + exe_suffix))
         if "broker" in wanted:
             targets.append(("broker", BROKER, BROKER + exe_suffix))
         return targets
 
-    targets = [("agent", "tea_a2", agent_install),
-               ("tunnel", "a2_tunnel", "a2_tunnel" + exe_suffix)]
+    targets = [("agent", "tea_a2", agent_install)]
     if broker_mode == "auto":
         want_broker = os.path.exists(os.path.join(dest, BROKER + exe_suffix))
     else:
@@ -749,7 +745,7 @@ def managed_targets(dest, agent_install, exe_suffix, broker_mode,
 def build_parser():
     p = argparse.ArgumentParser(
         description="下载最新的 tea_a2 release 并按本机平台部署"
-                    "（tea_a2 / a2_tunnel，本地装过 a2_broker 就一起）。")
+                    "（tea_a2，本地装过 a2_broker 就一起）。")
     p.add_argument("--dest", default=None,
                    help="落地目录（默认 ~/bin；Windows 上是 %%USERPROFILE%%\\bin）")
     p.add_argument("--repo", default=DEFAULT_REPO,
@@ -776,8 +772,8 @@ def build_parser():
                    const=False,
                    help="不更新 a2_broker")
     p.add_argument("--components", default=None,
-                   help="只管这几个组件（逗号分隔：agent,tunnel,broker；"
-                        "默认 agent+tunnel，外加**本地已装**的 a2_broker。"
+                   help="只管这几个组件（逗号分隔：agent,broker；"
+                        "默认 agent，外加**本地已装**的 a2_broker。"
                         "bj_a2 那台机只跑 broker → --components broker")
     p.add_argument("--sched-dir", default=None,
                    help="把包里的 sched/ 下的 py 也更新到这个目录"
@@ -933,7 +929,6 @@ def main(argv=None):
 
     print("")
     print("完成。")
-    print("提醒：a2_tunnel 是侧载，换完要自己把它重启一遍才会用上新版本。")
     print("提醒：Linux 上换掉二进制不会自己生效——跑着的进程还占着旧文件，"
           "要让服务重启一次（新版本才换上）。")
     return 0

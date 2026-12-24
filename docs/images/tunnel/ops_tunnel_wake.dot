@@ -50,7 +50,7 @@ digraph ops_tunnel_wake {
     fillcolor="#e6f4e6"
   ];
   sidecar [
-    label="4. a2 拉起 a2_tunnel --role agent\n拿到 session 码",
+    label="4. a2 拉起 tea_a2 tunnel --role agent\n拿到 session 码",
     fillcolor="#d8edd8"
   ];
   resp [
@@ -62,7 +62,7 @@ digraph ops_tunnel_wake {
     fillcolor="#eef7ee"
   ];
   client [
-    label="7. 运维机跑\na2_tunnel --role client --session <码>",
+    label="7. 运维机跑\ntea_a2 tunnel --role client --session <码>",
     fillcolor="#d6e6f7"
   ];
   ready [

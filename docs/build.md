@@ -312,8 +312,8 @@ git add -A && git commit -m "release: 0.18.5"
 
 | 仓库 | 位置 | 要哪些件 |
 | --- | --- | --- |
-| `video_analyse` | `release/A2/` | `linux_aarch64` 的 `tea_a2`（**落地改名 `a2`**）与 `a2_tunnel`，权限 755 |
-| `zk_ai_server` | `tea_a2/` | `tea_a2` / `a2_tunnel` / `a2_broker` × `linux_x86_64` / `linux_aarch64`，外加 `tea_agent.buildinfo` |
+| `video_analyse` | `release/A2/` | `linux_aarch64` 的 `tea_a2`（**落地改名 `a2`**），权限 755 |
+| `zk_ai_server` | `tea_a2/` | `tea_a2` / `a2_broker` × `linux_x86_64` / `linux_aarch64`，外加 `tea_agent.buildinfo` |
 
 - 件的**来源是官方发布包**（`release/tea_a2-<版本>.zip`），不是 `build/` 目录：
   这两个仓库的 README 与测试都写明「与官方 release 包里的文件逐字节相同」，而包里的
@@ -337,15 +337,12 @@ git add -A && git commit -m "release: 0.18.5"
 ### 包里有什么
 
 打包脚本（`.tea_agent_run/scripts/pack_release.sh`，**它不进 git**，每台机器各有一份）
-把下面这些放进**一个** zip（2026-11-10 起 a2 本体与隧道侧载在同一个包里）：
+把下面这些放进**一个** zip（2026-11-10 起 a2 本体与隧道功能在同一个二进制里）：
 
 ```
-linux_aarch64/tea_a2           主程序（静态链接，aarch64）
-linux_aarch64/a2_tunnel        隧道侧载（aarch64）
-linux_x86_64/tea_a2            主程序（x86_64）
-linux_x86_64/a2_tunnel         隧道侧载（x86_64）
-win_x86_64/tea_a2.exe          主程序（Windows）
-win_x86_64/a2_tunnel.exe       隧道侧载（Windows）
+linux_aarch64/tea_a2           主程序（含隧道侧载，静态链接，aarch64）
+linux_x86_64/tea_a2            主程序（含隧道侧载，x86_64）
+win_x86_64/tea_a2.exe          主程序（含隧道侧载，Windows）
 linux_x86_64/a2_broker         broker（公网上那台，一个进程 STUN+信令+TURN）
 linux_aarch64/a2_broker        broker（aarch64 版）
 win_x86_64/a2_broker.exe       broker（Windows 版）
@@ -366,7 +363,7 @@ tea_agent.buildinfo            这个二进制是从哪个 commit 编出来的
 （运维同事写的那份，带网络结构图，**隧道怎么用以它为准**）。docx 也在包里，
 少了它打包脚本会中止发版。
 
-打包脚本会在打完包之后**自己再查一遍**：三个平台的 `tea_a2` + `a2_tunnel` 一个都不能少，
+打包脚本会在打完包之后**自己再查一遍**：三个平台的 `tea_a2` 一个都不能少，
 仓库里 `sched/`、`scripts/` 有的文件包里也必须都有，少一个就中止发版。
 
 **`sched/` 与 `scripts/` 是整个目录进去的，目录名跟仓库里一样。**

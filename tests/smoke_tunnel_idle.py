@@ -5,8 +5,8 @@ A tunnel that carries no data holds a process, a broker room, a TURN
 allocation and a relay port. The sidecar therefore counts the seconds since
 the last byte and leaves when they run out:
 
-    a2_tunnel --idle-timeout 1800     # the default: 30 minutes
-    a2_tunnel --idle-timeout 0        # never
+    tea_a2 tunnel --idle-timeout 1800     # the default: 30 minutes
+    tea_a2 tunnel --idle-timeout 0        # never
 
 The window slides: every byte that goes through the tunnel starts it over.
 The sidecar that leaves this way exits with the code 3, so the other end can
@@ -31,7 +31,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port
+from harness import (find_binary, find_build, free_port, find_tunnel_command)
 
 results = []
 
@@ -86,9 +86,9 @@ def log_text(path):
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-idle-")
     home = os.path.join(work, "home")
@@ -131,7 +131,7 @@ def main():
             print(log_text(broker_log))
             return 1
 
-        common = [sidecar, "--broker", "127.0.0.1:%d" % signal_port,
+        common = sidecar + ["--broker", "127.0.0.1:%d" % signal_port,
                   "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                   "--target", "127.0.0.1:%d" % a2_port]
 
@@ -162,13 +162,13 @@ def main():
         agent2_log = os.path.join(work, "agent-busy.log")
         agent2, agent2_path = spawn(common + ["--role", "agent", "--wait-timeout", "0",
                                               "--idle-timeout", "6"], "agent-busy.log")
-        match = wait_for_log(agent2_path, r"a2_tunnel --role client --session ([0-9a-f]+)")
+        match = wait_for_log(agent2_path, r"tea_a2 tunnel --role client --session ([0-9a-f]+)")
         if not match:
             check("the agent side prints a session code", False, log_text(agent2_path)[-300:])
             return 1
         session = match.group(1)
         client_log = os.path.join(work, "client.log")
-        spawn([sidecar, "--role", "client", "--session", session,
+        spawn(sidecar + ["--role", "client", "--session", session,
                "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--port", str(client_port)], "client.log")

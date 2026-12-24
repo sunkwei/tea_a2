@@ -1,6 +1,6 @@
 /* The terminal that the tunnel carries.
  *
- * The sidecar (a2_tunnel) hands out a real shell on the machine it runs on;
+ * The tunnel sidecar (tea_a2 tunnel) hands out a real shell on the machine it runs on;
  * this page is the browser half of it. The page is served *through the
  * tunnel* - the operator's browser talks to 127.0.0.1:<port> on their own
  * machine, the sidecar forwards the bytes, and the far end answers. So every

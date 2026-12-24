@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily self-update of a2 / a2_tunnel / a2_broker from the latest GitHub release
+Description=Daily self-update of a2 / a2_broker from the latest GitHub release
 Documentation=file://%h/a2/sched/release_deploy.py
 After=network-online.target
 

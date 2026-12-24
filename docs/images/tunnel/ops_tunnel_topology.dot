@@ -1,4 +1,4 @@
-// 内网穿透整体网络结构图：tea_a2 + a2_tunnel + a2_broker
+// 内网穿透整体网络结构图：tea_a2 + a2_broker
 // 渲染：dot -Tpng -Gdpi=150 ops_tunnel_topology.dot -o ops_tunnel_topology.png
 digraph ops_tunnel_topology {
   graph [
@@ -44,7 +44,7 @@ digraph ops_tunnel_topology {
       fillcolor="#e8f1fb"
     ];
     ops_client [
-      label="a2_tunnel --role client\n本地代理 127.0.0.1:9931",
+      label="tea_a2 tunnel --role client\n本地代理 127.0.0.1:9931",
       fillcolor="#d6e6f7",
       penwidth=1.5
     ];
@@ -95,7 +95,7 @@ digraph ops_tunnel_topology {
       penwidth=1.5
     ];
     agent [
-      label="a2_tunnel --role agent\n被 a2 拉起（或人工启动）\n默认等 300 秒",
+      label="tea_a2 tunnel --role agent\n被 a2 拉起（或人工启动）\n默认等 300 秒",
       fillcolor="#d8edd8",
       penwidth=1.5
     ];

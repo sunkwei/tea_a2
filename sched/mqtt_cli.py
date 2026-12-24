@@ -471,10 +471,10 @@ def print_tunnel(data, ssh_user=None):
         # the default is 9931. --broker_addr is where THIS side reaches the
         # broker (ip or name).
         if broker_addr:
-            print("next    : a2_tunnel --role client --session %s --broker_addr %s --port 9931"
+            print("next    : tea_a2 tunnel --role client --session %s --broker_addr %s --port 9931"
                   % (session, broker_addr))
         else:
-            print("next    : a2_tunnel --role client --session %s --port 9931" % session)
+            print("next    : tea_a2 tunnel --role client --session %s --port 9931" % session)
         print("          (every tunnel needs its own --port: 9931, 9932, ...)")
         if target == "ssh":
             # The far end is an ssh server: the client side's port is an ssh
@@ -488,7 +488,7 @@ def print_tunnel(data, ssh_user=None):
 def describe_note(note):
     return {
         "sshd_not_found": "no ssh server on that machine; the a2 is on the tunnel",
-        "sidecar_too_old": "that device's a2_tunnel is too old for ssh; the a2 is on the tunnel",
+        "sidecar_too_old": "that device's tea_a2 is too old for ssh; the a2 is on the tunnel",
         "no_ssh_target": "no ssh target",
     }.get(note, note)
 

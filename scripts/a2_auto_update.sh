@@ -1,8 +1,8 @@
 #!/bin/bash
-# 每天自动把本机的 a2 / a2_tunnel / a2_broker（以及 sched/ 下的 py）升到 GitHub 最新 release。
+# 每天自动把本机的 a2 / a2_broker（以及 sched/ 下的 py）升到 GitHub 最新 release。
 #
 # 一个脚本三台机通用：它看本机装了什么就管什么
-#   - tea_a2（装成 a2 还是 tea_a2，看现场）与 a2_tunnel：总在管
+#   - tea_a2（装成 a2 还是 tea_a2，看现场）：总在管
 #   - a2_broker：**本地装了才管**（中枢那端才有）
 #   - sched 下的 py：给了 --sched-dir 才管（设备与 VPS 有队列，bj_a2 没有）
 #
@@ -17,8 +17,7 @@
 #
 # 换哪些单元由部署脚本说的算（它打印 CHANGED <标签> <路径>），不写死单元名：
 #   找到哪些**在跑的**单元的 ExecStart 里用了那个文件，就重启它们
-#   （disabled 的按需单元别拉起来；a2_tunnel 是侧载，每次召唤都是新进程，
-#     用上新二进制，不用重启）。
+#   （disabled 的按需单元别拉起来）。
 #
 # 环境变量（都有默认值）：
 #   BIN_DIR         二进制目录（默认 ~/bin）
@@ -26,7 +25,7 @@
 #   DEPLOY          部署脚本（默认 $SCHED_DIR/release_deploy.py）
 #   LOG             日志（默认 ~/.tea_agent/logs/a2_auto_update.log）
 #   IDLE_WAIT_SECS  等空闲的秒数上限（默认 1200 = 20 分钟；0 = 不等）
-#   COMPONENTS      只管哪些组件（agent,tunnel,broker；默认按现场自动判断）
+#   COMPONENTS      只管哪些组件（agent,broker；默认按现场自动判断）
 #   API_TOKEN       读 /api/health 用的 Bearer（没有就从 peer-token.env 取）
 #
 # 也可以写一个 ~/.tea_agent/scripts/a_auto_update.env 放这台机特有的设置
@@ -218,7 +217,6 @@ changed_agent=$(grep -E '^CHANGED agent ' "$out" | awk '{print $3}' | head -1)
 changed_broker=$(grep -E '^CHANGED broker ' "$out" | awk '{print $3}' | head -1)
 changed_sched=$(grep -E '^CHANGED sched ' "$out" | awk '{print $3}' | head -1)
 want_agent=$(grep -E '^VERSION agent ' "$out" | awk '{print $3}' | head -1)
-changed_tunnel=$(grep -E '^CHANGED tunnel ' "$out" | awk '{print $3}' | head -1)
 rm -f "$out"
 
 if [ -z "$changed_agent" ] && [ -z "$changed_broker" ] && [ -z "$changed_sched" ]; then
@@ -236,9 +234,6 @@ for path in "$changed_agent" "$changed_broker"; do
     log "will restart $u (it runs $base)"
   done
 done
-if [ -n "$changed_tunnel" ]; then
-  log "a2_tunnel was updated - it is a sidecar, the next spawn picks it up"
-fi
 if [ -n "$changed_sched" ]; then
   # 队列脚本换过了：跑着这些脚本的单元都得重启才用得上新的。
   for u in $(units_using "/sched/"); do

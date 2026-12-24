@@ -31,7 +31,7 @@ cmake --build --preset arm64-linux -j"$(nproc)"
 | Linux x64（**全静态**，`posix-static` preset，**发版包里的 `linux_x86_64/` 就是它**） | 7.2 MB（1.5.2 实测，`strip` 后） | **完全静态**：不依赖目标机的 glibc 版本（glibc 2.31 的 Ubuntu 20.04 实测能跑） |
 | Linux aarch64（0.15.1 实测，`arm64-linux` preset） | 4.9 MB | 默认完全静态（Arm GNU 11.3 + 静态 glibc）；该工具链的 libstdc++ 自带调试信息，链接出来会大很多，部署前记得 `strip` |
 
-（发布包 `release/tea_a2-<版本>.zip` 里的三个二进制都是 `strip` 过的。语音输入的模型
+（发布包 `release/tea_a2-<版本>.zip` 里的二进制都是 `strip` 过的。语音输入的模型
 **不在包里**——那是 240 MB 的独立文件，按需下载。）
 
 想进一步压：`-DCMAKE_BUILD_TYPE=MinSizeRel` + `strip`；不需要 HTTPS 可
@@ -180,7 +180,7 @@ systemctl --user enable --now a2.service a2_task.service
 
 ### 把二进制挂到 `~/bin`（敲名字就能起）
 
-`%USERPROFILE%\bin` 已经在 PATH 里，所以挂上软连接之后，`tea_agent`、`a2_tunnel`、
+`%USERPROFILE%\bin` 已经在 PATH 里，所以挂上软连接之后，`tea_agent`、`tea_a2 tunnel`、
 `a2_broker` 就能直接敲名字起。**是软连接，不是复制**：复制的那份是旧的，重编之后
 不会跟着变；软连接指的是**路径**，重编完还是新的那个。
 

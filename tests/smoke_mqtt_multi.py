@@ -58,7 +58,7 @@ def add_accounts(db):
 
 
 def count_sidecars():
-    """How many a2_tunnel processes are running on this machine."""
+    """How many tunnel sidecar processes (tea_a2 tunnel --role agent ...) run here."""
     if not os.path.isdir("/proc"):
         return -1
     count = 0
@@ -66,9 +66,10 @@ def count_sidecars():
         if not entry.isdigit():
             continue
         try:
-            with open("/proc/%s/comm" % entry, "r", encoding="utf-8", errors="replace") as handle:
-                if handle.read().strip() == "a2_tunnel":
-                    count += 1
+            with open("/proc/%s/cmdline" % entry, "rb") as handle:
+                args = handle.read().split(b"\0")
+            if b"--role" in args and b"agent" in args:
+                count += 1
         except (IOError, OSError):
             continue
     return count

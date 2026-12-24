@@ -44,7 +44,6 @@ def make_payload(pay, arch):
     os.makedirs(os.path.join(pay, arch), exist_ok=True)
     files = {
         os.path.join(pay, arch, "a2"): b"#!/bin/sh\n",
-        os.path.join(pay, arch, "a2_tunnel"): b"#!/bin/sh\n",
         os.path.join(pay, arch, "tea_agent.buildinfo"): b"version=0.0.0-test\ncommit=deadbeef\n",
         os.path.join(pay, "a2_log_rotate.sh"): b"#!/bin/sh\n",
     }

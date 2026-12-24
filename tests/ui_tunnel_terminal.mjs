@@ -40,7 +40,8 @@ const binary = (name) => {
   return path.join(BUILD, 'bin', name);
 };
 const BROKER = binary('a2_broker');
-const SIDECAR = binary('a2_tunnel');
+const SIDECAR = ['tea_agent', 'tea_a2'].map(binary).find((p) => fs.existsSync(p)) || '';
+const TUNNEL = SIDECAR ? [...TUNNEL, 'tunnel'] : [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,8 +59,8 @@ const waitFor = async (fn, timeout = 25000, step = 250) => {
   return false;
 };
 
-if (!fs.existsSync(BROKER) || !fs.existsSync(SIDECAR)) {
-  skipAll('no a2_broker / a2_tunnel in ' + BUILD);
+if (!fs.existsSync(BROKER) || TUNNEL.length === 0) {
+  skipAll('no a2_broker / tea_a2 tunnel in ' + BUILD);
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tea_tunnelterm_'));
@@ -211,17 +212,17 @@ try {
   check('the broker starts', !!pin, text.slice(-300));
 
   // ---- agent 侧载（带终端）---------------------------------------------
-  const agent = spawnLog([SIDECAR, '--role', 'agent',
+  const agent = spawnLog([...TUNNEL, '--role', 'agent',
     '--broker', '127.0.0.1:' + signalPort, '--stun', '127.0.0.1:' + stunPort,
     '--turn', '127.0.0.1:' + stunPort, '--tls-pin', pin,
     '--target', 'terminal', '--wait-timeout', '120'], 'agent');
   text = await waitForLog(agent.log, 'the terminal is listening');
   check('the agent side starts a terminal', /the terminal is listening/.test(text), text.slice(-300));
-  const session = (text.match(/a2_tunnel --role client --session ([0-9a-f]+)/) || [])[1];
+  const session = (text.match(/tea_a2 tunnel --role client --session ([0-9a-f]+)/) || [])[1];
   check('the agent side prints a session code', !!session, text.slice(-300));
 
   // ---- client 侧载 ------------------------------------------------------
-  const client = spawnLog([SIDECAR, '--role', 'client', '--session', session,
+  const client = spawnLog([...TUNNEL, '--role', 'client', '--session', session,
     '--broker', '127.0.0.1:' + signalPort, '--stun', '127.0.0.1:' + stunPort,
     '--turn', '127.0.0.1:' + stunPort, '--tls-pin', pin,
     '--port', String(clientPort)], 'client');

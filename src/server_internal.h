@@ -385,7 +385,7 @@ inline void send_error(httplib::Response& res, int status, const std::string& co
 // gzip answers
 // ---------------------------------------------------------------------------
 //
-// The tunnel (a2_tunnel) carries these very bytes over a link that is often a
+// The tunnel sidecar carries these very bytes over a link that is often a
 // phone or a VPN: the bytes that do not have to travel are the bytes that do
 // not have to be paid for. So an answer is compressed when - and only when -
 // the client says it can decompress it.

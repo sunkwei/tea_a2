@@ -128,7 +128,7 @@ struct TunnelController::Impl {
 
   mutable std::mutex mutex;
   std::condition_variable cv;
-  std::string executable;  // path to a2_tunnel
+  std::string executable;  // path to tea_a2 (tunnel mode)
   std::string target;      // what the sidecar proxies (this agent)
   int idle_timeout = 1800;
   long long next_id = 1;

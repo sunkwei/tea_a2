@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The answers may be compressed - but only when the client can take them back.
 
-The tunnel (a2_tunnel) carries these very bytes over a link that is often a
+The tunnel sidecar carries these very bytes over a link that is often a
 phone or a VPN, so an answer that the client is willing to decompress travels
 smaller. What is pinned here:
 

@@ -21,7 +21,7 @@
 | A7 | VPS 上 `LimitNOFILE=1024`、`TasksMax=1008`、`rmem/wmem_default=212992` 是**当前实况**，必须由单元与 sysctl 修正 | 线上实测（103.232.92.54） |
 | A8 | **线协议不变**（STUN/TURN + 信令行协议） → 新 broker 对旧侧载完全兼容 | 本次不动协议 |
 
-**边界**：本方案只改 broker 与其 vendored 依赖；**侧载（a2_tunnel）零改动**（唯一影响是 `juice.h` 头文件新增类型 → 需同版本重编，见 §7）。
+**边界**：本方案只改 broker 与其 vendored 依赖；**侧载（tea_a2 tunnel）零改动**（唯一影响是 `juice.h` 头文件新增类型 → 需同版本重编，见 §7）。
 
 ---
 
@@ -458,7 +458,7 @@ broker 打一行（限流）→ 侧载 ICE 拿不到 relay 候选 → 若直连�
 | `docs/tunnel_broker_manual.md` / `docs/tunnel_broker.md` / `docs/ops_manual.md` | 端口表、参数表、容量口径、sysctl、迁移顺序、排错表 | 低 |
 | 线上 VPS | 防火墙、sysctl、单元、二进制 | **中**（顺序敏感，见 §5.4） |
 
-**对侧载（a2_tunnel）的影响**：**零代码改动**。`juice.h` 新增的是**新类型**（不动已有结构体布局，
+**对侧载（tea_a2 tunnel）的影响**：**零代码改动**。`juice.h` 新增的是**新类型**（不动已有结构体布局，
 `juice_server_config_t` 只有 broker 用），协议不变 → **旧侧载与新 broker 互相兼容**。
 唯一影响：仓里 libjuice 变了 → 侧载需要随版本一起重编（发版流程本来就是这样）。
 

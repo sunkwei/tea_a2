@@ -37,7 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # does not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
+from harness import (find_binary, find_build, free_port, wait_for_log, wait_for_port, find_tunnel_command)
 
 CHECKS = []
 
@@ -147,9 +147,9 @@ class FakeA2:
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-desktop-")
     home = os.path.join(work, "home")
@@ -195,7 +195,7 @@ def main():
 
         # ---- desktop 侧载（设备那边）------------------------------------
         agent_log = os.path.join(work, "desktop.log")
-        spawn([sidecar, "--role", "desktop", "--broker", "127.0.0.1:%d" % signal_port,
+        spawn(sidecar + ["--role", "desktop", "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--target", "127.0.0.1:%d" % a2_port,
                "--wait-timeout", "120"], "desktop.log")
@@ -211,9 +211,9 @@ def main():
               text[-400:])
         # 那行命令是「就绪」的时候才打的，比「桌面起来了」晚一点，所以
         # 单独等它。
-        text = wait_for_log(agent_log, r"a2_tunnel --role control --session [0-9a-f]+",
+        text = wait_for_log(agent_log, r"tea_a2 tunnel --role control --session [0-9a-f]+",
                             seconds=20)
-        match = re.search(r"a2_tunnel --role control --session ([0-9a-f]+)", text)
+        match = re.search(r"tea_a2 tunnel --role control --session ([0-9a-f]+)", text)
         check("the desktop side prints the command for the control side", bool(match),
               text[-300:] if not match else "")
         if not match:
@@ -222,7 +222,7 @@ def main():
 
         # ---- control 侧载（外面那边）------------------------------------
         client_log = os.path.join(work, "control.log")
-        spawn([sidecar, "--role", "control", "--session", session,
+        spawn(sidecar + ["--role", "control", "--session", session,
                "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--port", str(client_port),
@@ -457,7 +457,7 @@ def main():
         # room, and swapping a client in a room means the old connection
         # is closed while the new one is being set up (that races).
         multi = subprocess.Popen(
-            [sidecar, "--role", "desktop",
+            sidecar + ["--role", "desktop",
              "--broker", "127.0.0.1:%d" % signal_port,
              "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
              "--tls-pin", pin, "--wait-timeout", "60"],
@@ -466,11 +466,11 @@ def main():
         # The session code comes at the end of the "ready" block, so it
         # is waited for first; the note about the primary screen is
         # written before that.
-        text = wait_for_log(multi_log, r"a2_tunnel --role control --session [0-9a-f]+",
+        text = wait_for_log(multi_log, r"tea_a2 tunnel --role control --session [0-9a-f]+",
                             seconds=30)
         check("the desktop side looks for the primary screen",
               "the primary screen" in text, text[-300:])
-        match = re.search(r"a2_tunnel --role control --session ([0-9a-f]+)", text)
+        match = re.search(r"tea_a2 tunnel --role control --session ([0-9a-f]+)", text)
         check("the second desktop side prints a session code", bool(match), text[-300:])
         multi_session = match.group(1) if match else session
 
@@ -479,7 +479,7 @@ def main():
         multi_port = free_port()
         multi_viewer = free_port()
         client_log2 = os.path.join(work, "control2.log")
-        spawn([sidecar, "--role", "control", "--session", multi_session,
+        spawn(sidecar + ["--role", "control", "--session", multi_session,
                "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--port", str(multi_port),

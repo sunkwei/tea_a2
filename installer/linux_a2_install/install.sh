@@ -1,10 +1,9 @@
 #!/bin/sh
-# tea_a2 / a2_tunnel 安装器 —— linux_a2_install.run（makeself 自解压包）的启动脚本。
+# tea_a2 安装器 —— linux_a2_install.run（makeself 自解压包）的启动脚本。
 #
 # 做的事：
 #   1. 按本机架构（x86_64 / arm64）挑一份二进制，装到 <prefix>/bin
-#      （a2 + a2_tunnel + tea_agent.buildinfo 必须同目录：agent 就是按
-#       「自己所在目录」找 a2_tunnel 侧载的）
+#      （a2 + tea_agent.buildinfo 必须同目录：agent 从自己旁边读版本信息）
 #   2. 按「有没有 systemd」+「是不是 root」决定服务形态：
 #        有 systemd + root   -> system 单元 /etc/systemd/system/a2.service
 #        有 systemd + 非 root -> user 单元 ~/.config/systemd/user/a2.service
@@ -621,7 +620,6 @@ install_file() {
 
 log "installing binaries into $BIN_DIR"
 install_file "$SRC/a2"                "$BIN_DIR/a2"                755
-install_file "$SRC/a2_tunnel"         "$BIN_DIR/a2_tunnel"         755
 install_file "$SRC/tea_agent.buildinfo" "$BIN_DIR/tea_agent.buildinfo" 644
 
 # ------------------------------------------------------------ 服务文件 ----
@@ -851,7 +849,7 @@ SCHED_DIR=$PREFIX/sched
 DEPLOY=$SCRIPT_DIR/release_deploy.py
 A2_PORTS=$PORT
 QUEUE_PORT=8283
-COMPONENTS=agent,tunnel
+COMPONENTS=agent
 UNITS="$UNIT_NAME"
 LOG=$AUTO_LOG
 IDLE_WAIT_SECS=1200
@@ -877,7 +875,7 @@ EOF
         log "installing the auto-upgrade timer in $AUTO_UNIT_DIR"
         {
             echo "[Unit]"
-            echo "Description=Daily self-update of tea_a2 / a2_tunnel from the latest GitHub release"
+            echo "Description=Daily self-update of tea_a2 from the latest GitHub release"
             echo "Documentation=file://$SCRIPT_DIR/release_deploy.py"
             echo "After=network-online.target"
             echo ""
@@ -1024,7 +1022,7 @@ done
 REMOUNTED_MPS=""
 
 log "installed tea_a2 $VERSION"
-log "  binaries : $BIN_DIR/{a2,a2_tunnel,tea_agent.buildinfo}"
+log "  binaries : $BIN_DIR/{a2,tea_agent.buildinfo}"
 log "  rotation : $ROTATE_SCRIPT (systemd: a2_log_rotate.timer / initd: /etc/cron.d/a2_log_rotate)"
 if [ "$SCOPE" = "initd" ]; then
     log "  service  : /etc/init.d/a2  (start|stop|restart|status)"

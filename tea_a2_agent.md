@@ -83,7 +83,7 @@
 > [Linux x86_64 也改成静态链接（2026-11-16）](#linux-x86_64-也改成静态链接2026-11-16) ·
 > [思考档位加上 `none`：小米 MiMo 的「不思考」不叫 off（2026-11-16）](#思考档位加上-none小米-mimo-的不思考不叫-off2026-11-16) ·
 > [web 终端里输入中文（2026-11-17）](#web-终端里输入中文2026-11-17) ·
-> [把 a2_tunnel 部署到 zonekey，撞出终端的三个真问题（2026-11-17）](#把-a2_tunnel-部署到-zonekey撞出终端的三个真问题2026-11-17) ·
+> [把 tea_a2 tunnel 部署到 zonekey，撞出终端的三个真问题（2026-11-17）](#把-tea_a2 tunnel-部署到-zonekey撞出终端的三个真问题2026-11-17) ·
 > [中断之后：把状态从记录里恢复回来（1.5.7）](#中断之后把状态从记录里恢复回来157) ·
 > [工作区按「最近用过」排（1.5.8）](#工作区按最近用过排158) ·
 > [一个大任务拆成并行子任务（1.6.0 / 1.6.1；复审的七个修复在 1.6.2）](#一个大任务拆成并行子任务160--161复审的七个修复在-162) ·
@@ -492,14 +492,14 @@ turn ended」）。
 - 审批闸门不在本仓库：用户看到的「执行」确认框来自外层框架 `C:\Users\Hetin\work\git\tea_agent`（`tool_approval.py`）。放行来源优先级：env `TEA_APPROVAL_TOKEN` ②`<run>/approval_token` ③`<run>/approval_allow.json` ④运行时 toolkit_approve。
 - 「没有写权限」多半是工作区围栏（`path escapes the workspace`）；修法：设置页「文件访问范围」切「全局」或 `settings: {allow_outside_workspace: true}`。另有 `WorkspaceEntry` 带 `writable`/`write_error`（`refresh_flags()` 里**真的写一次**才知道）。
 - 下载菜单（右上角 → 二级菜单 4 项：「会话」= 一问一答按右侧索引当前那条，「主题」= 整个会话）：服务端 `GET /api/sessions/{sid}/export?scope=turn|topic&detail=brief|full&turn=N`；新渲染在 `src/html_export.cpp::export_conversation_html`。坑：「轮次」按**用户消息**切，turn=0 = 最新一条，越界 404；简版要清掉工具调用；工具输出不进新文件。
-- 隧道侧载（a2_tunnel/a2_broker）：`tunnel/` 是独立 CMake 工程，父工程的 `tea_tunnel_binaries` 目标**不在 ALL 里** → 要 `--target tea_tunnel_binaries`；嵌套工程不继承父工程的编译器。产物只依赖系统 DLL。⚠️ `_WIN32_WINNT` 只能在两个二进制上 target 级加；Windows 的 SOCKET 是 64 位 → 存进 int 报 overflow。
+- 隧道侧载（a2_broker）：`tunnel/` 是独立 CMake 工程，父工程的 `tea_tunnel_binaries` 目标**不在 ALL 里** → 要 `--target tea_tunnel_binaries`；嵌套工程不继承父工程的编译器。产物只依赖系统 DLL。⚠️ `_WIN32_WINNT` 只能在两个二进制上 target 级加；Windows 的 SOCKET 是 64 位 → 存进 int 报 overflow。
 - Android：`src/android_jni.cpp` + `android/`；同一个 agent 编成 APK，默认听 0.0.0.0:8383。Shizuku 在真机上跑通。
 - GUI 自动化三条硬规矩：①先抢焦点再打字；②抓屏坐标要标定（PNG 物理像素 2560×1440，view 缩到 1504 宽 → ×1.702）；③用 UIA 验证别靠眼睛猜。
 - appstub（Windows 托盘宿主）：按 JSON 配置拉起并看护子进程。坑：①`add_custom_command(TARGET appstub ...)` 必须写在创建该 target 的目录里；②部署要**优雅停止**旧实例（`taskkill` 不带 /F → WM_CLOSE），否则留**幽灵图标**；③托盘图标要手绘 AND 掩码，`CreateIconIndirect` **不复制**位图（建完不能 DeleteObject）；④图标消失时每 30 秒 `NIM_MODIFY` 探一次，失败就 `NIM_ADD` 补回；⑤appstub 没有自更新，换版本靠 `tools\appstub\scripts\deploy.ps1` 或 `.tea_agent_run\scripts\update_appstub.cmd`（会**连带掐掉 agent 和任务队列**，要挑时机且脱离进程树跑）。测托盘菜单：`build_test_appstub.py` 编副本 + `Invoke-CimMethod` 起 + `show-tray-menu.ps1 -Hwnd <句柄>`（句柄在 appstub.log 的 "the tray icon was added (window …)" 那行）。
 - SWE-bench-Live/Windows 基准（`bench/`）：本机**没有容器运行时** → 官方镜像跑不了，评测改成**原生**跑。`python bench/sweb.py run|eval|report --jobs N [--gold]`。坑：`proxy.golang.org` 连不上 → `GOPROXY=https://goproxy.cn`；Windows split 的测试名被弄坏 → **连 gold patch 都是 0/6**，必须先跑 gold 才知道哪些实例有效。
 - CPython 3.15.2 free-threaded（MinGW）：装在 %LOCALAPPDATA%\Programs\Python\Python315t（用户 PATH 最前 → `python` 指向它）。源码树 `C:\Users\Hetin\build\py315`，MSYS2 在 `C:\Users\Hetin\msys64`。坑：configure 必须 `--host=x86_64-w64-mingw32`；补丁树用 `git merge-file` 三方合并；venv 是 POSIX 布局（bin/、lib/）。
 - MQTT 的 zone（operator 账号）：设备用 `--mqtt_oper_name` 报 operator 账号名，broker 按 `mqtt_accounts` 校验（role=operator 且 enabled），查不到落回 zonekey。**broker 在 Windows 上会误杀空闲会话**（SO_RCVTIMEO 回 WSAETIMEDOUT 被 mbedtls 当致命错误）→ 已加 `read_timed_out()`。回归 `tests/smoke_mqtt_zone.py`。
-- 远端 192.168.3.75（DESKTOP-C7NIEFK，用户 X1C）：tea_a2.exe/a2_tunnel.exe 都在 `C:\Windows`，看护是计划任务 `tea_agent_watchdog`（参数读 `C:\ProgramData\tea_agent\mqtt.conf`）。从那台机连 VPS 的 a2_tunnel 信令 TLS 常失败（握手慢）；远端 shell 用 `python .tea_agent_run\scripts\remote_sh.py http://192.168.3.75:8383 "<powershell>"`，传文件用 `remote_file.py get|put`（**8 KB 上限**，大的改远端 PowerShell 原地 patch + `[IO.File]::Replace`）。
+- 远端 192.168.3.75（DESKTOP-C7NIEFK，用户 X1C）：tea_a2.exe 都在 `C:\Windows`，看护是计划任务 `tea_agent_watchdog`（参数读 `C:\ProgramData\tea_agent\mqtt.conf`）。从那台机连 VPS 的 tea_a2 tunnel 信令 TLS 常失败（握手慢）；远端 shell 用 `python .tea_agent_run\scripts\remote_sh.py http://192.168.3.75:8383 "<powershell>"`，传文件用 `remote_file.py get|put`（**8 KB 上限**，大的改远端 PowerShell 原地 patch + `[IO.File]::Replace`）。
 - **四层记忆模型**（2026-11-28，借鉴 dsh-world 的分层）：设计基线 `docs/memory-design.md`；P0 已落地——新工具 `toolkit_memory_find` / `toolkit_memory_read` / `toolkit_knowledge_open`，一次查完 L1 会话原文、L2 `.tea_agent_run/journal/YYYY-MM-DD.md`、L3 `.tea_agent_run/knowledge/<slug>.md`、L4 `knowledge/index.md`；回归 `tests/smoke_memory_layers.py`（23 项）。结论层（memory.json 的 v1.2 权重基线）不动。**游标记的是命中本身（时间+ref）不是序号**——列表在读的时候还会长。
 - 2026-11-28T12:15:52Z - **四层记忆模型全部落地**（2026-11-28，借鉴 dsh-world 的分层）：设计基线 `docs/memory-design.md`。P0=四层存储 + `toolkit_memory_find`/`toolkit_memory_read`/`toolkit_knowledge_open`（一次查完 L1 会话原文 / L2 `.tea_agent_run/journal/YYYY-MM-DD.md` / L3 `.tea_agent_run/knowledge/<slug>.md` / L4 `knowledge/index.md`）；P0b=**易变块从系统提示词头部挪到上下文尾消息**（role=system，网关不认就折回头部重试）；P0c=压缩只留对话（工具输出不进摘要，摘要后附一行用过的工具）；P1=主题页网页可读/改/删（`/api/workspaces/{id}/knowledge[/slug]`）；P2=日记层（`/api/workspaces/{id}/journal[/date]`，写法写进尾块）。回归：smoke_memory_layers(30) + ui_memory_layers(10) + smoke_memory_weights(45) + e2e(158)。结论层（memory.json 的 v1.2 权重基线）不动。**游标记的是命中本身（时间+ref）不是序号**——列表在读的时候还会长。
 - 2026-11-29T10:07:24Z 改了请求的**消息形状**（尾块方案：多一条尾部 system 消息）→ 既有 mock 按**位置**读消息（messages[-1]、第一条 system）就全错（一次就打红 8 个测试：smoke_exec_fence/queue_spec/task_turn_handle 按位置找用户消息，smoke_agent_doc/system_prompt/todo 取第一条 system 当 agent.md）。**mock 一律按 role 读**：用户消息找 role=="user"，尾块找「最后一条且 role==system」。另：文档里写过的功能要当验收项自查（报告指出我漏了「目录块里的日记日期指针」）；报告在 docs/memory-test-report.md，探针 scripts/probe_memory_request_shape.py、复现 scripts/repro_memory_journal_pointer.py（放 scripts/ 不放 .tea_agent_run/，后者被 gitignore 会丢）。
@@ -508,7 +508,7 @@ turn ended」）。
 - 2026-12-02T11:53:24Z - **cmd 里 `;` 不是命令分隔符，`&` 也不是「后台」**：`;` 后半句被当成前一条命令的参数（实测 `echo hello ; echo WORLD` → `hello ; echo WORLD`）；`A & B` 是「先 A 再 B」。构建要写成**一条 `&&` 串起来的前台命令 + 输出重定向到日志**，事后读日志确认——否则 toolkit_exec 会回 `(no output)`，看起来像被掐了，其实是我把命令写坏了（2026-12-02 连踩两次）。
 - **构建后运行中的实例怎么交班**：重链接会让旧实例自己发现「二进制变了」→ `server: draining`（拒新轮次）→ 给在跑的轮次最多 600 s → 旧实例退出、新实例接管端口。**已经在跑的轮次不会立刻被掐断**，但新轮次会被拒（比 agent.md 里旧的说法准）。
 - **日记页缺一天先查两件事**：① `agent.log` 里那个钟点有没有 `journal:` 行（每分钟一条的 `journal: no nightly round ...`）；② Windows 事件日志 System id=42/107/1 看机器是不是睡了。2026-11-30 缺页的真正原因是**机器 22:38 休眠到次日 18:48**，服务端整晚不在位，触发器自然没跑（且不补昨天）。
-- 装新版：`python sched/release_deploy.py`（从 GitHub release 下载，按本机 arch/platform 落地 tea_a2 + a2_tunnel，sha256 校验，认不出平台就报错停下）。--dry-run 先看计划；--agent-name 改落地名字（包里叫 tea_a2，systemd 单元要 a2；Windows 还得带 .exe）。换掉运行中的文件靠改名让开（`<名字>.prev-<stamp>`），同 `cmake/free-running-exe.cmake`。release 包里只有三个平台目录：`linux_x86_64/`、`linux_aarch64/`、`win_x86_64/`。
+- 装新版：`python sched/release_deploy.py`（从 GitHub release 下载，按本机 arch/platform 落地 tea_a2，sha256 校验，认不出平台就报错停下）。--dry-run 先看计划；--agent-name 改落地名字（包里叫 tea_a2，systemd 单元要 a2；Windows 还得带 .exe）。换掉运行中的文件靠改名让开（`<名字>.prev-<stamp>`），同 `cmake/free-running-exe.cmake`。release 包里只有三个平台目录：`linux_x86_64/`、`linux_aarch64/`、`win_x86_64/`。
 - 2026-12-02T12:11:03Z - **MQTT 设备名要全名**：broker 上的注册名是 `<mqtt_name>@<ip>-<mac>`（如 `sunkw_wsl2@172.16.1.219-000000000100`）；`mqtt_cli.py wake/stop/status` 只认全名，短名会报 "device is not online"（2026-12-02 踩过）。
 - **起常驻 sidecar 用 `.cmd` 包装**：`Invoke-CimMethod Win32_Process Create` 配 `cmd /c "C:\长路径\exe" --arg ...` 时 **cmd 会剥掉那对引号**，后面的参数跑到引号外面 → 进程一起来就死、日志文件都不生成。改成把命令写进**路径不含空格**的 `.cmd` 再 `cmd.exe /c 那个.cmd` 就好了。⚠️ `Win32_Process Create` 不能重定向输出，要看日志用 `Start-Process -RedirectStandardOutput`（但那样活不过 harness 的进程树清理）。
 - **隧道 carry 的是对端 agent 的 HTTP**（设备侧 sidecar 是 `--role agent --target 127.0.0.1:<agent port>` 拉起来的）→ 隧道口的 `http://127.0.0.1:9931/` 就是那台机器的网页 UI，网页终端用 `/api/shell*` 测。
@@ -522,7 +522,7 @@ turn ended」）。
 - 2026-12-02T12:40:28Z - **跨机器判文件在不在要看退出码**：`test -e <path>; echo RC=$?`（RC=1 就是没了）。别匹配英文报错串——远端可能中文 locale（`ls` 报「没有那个文件或目录」不是 "No such file"），上轮就是这么误判的（2026-12-02）。
 - **隧道文件传输要两端都算 sha256**：上传后让远端自己 `sha256sum` 一遍，再把文件下回来算一遍，三者一致才算过；只看接口回 200 什么也证明不了。网页终端的输出是 base64（`data_b64`），先解再断言。
 - 2026-12-03T11:17:17Z 2026-12-03 - cmd 里 `if not exist X mkdir X && <后面的命令>`：那个 `&&` 属于 if 的命令体，条件为假时**整串都不执行**（我以为 mkdir 已存在就直接跳过，结果后面的构建根本没跑，还以为构建输出丢了）→ 别把 `if` 和 `&&` 串在一起，先单独建目录再起命令串。
-- 2026-12-03T12:34:51Z 2026-12-03 - **a2_tunnel 的新旧混搭**（1.11.0 的 ssh 改动落在 v1.11.0，不是 v1.10.6；v1.10.4/1.10.5/1.10.6 隧道代码完全相同）：新 a2 + 旧 sidecar（≤1.10.6）**兼容且自动降级**（新 a2 先带 `--a2` 起，旧 sidecar 报 `unknown option '--a2'` → 新 a2 认这个串 → 改用老写法 `--target <a2地址>` 重起，带 a2 不带 ssh，回执 note=sidecar_too_old；老 sidecar 那句措辞自 v1.9.2 起没变，输出仅 3.1 KB 不会被 8 KB 尾缓冲截掉）；旧 a2 + 新 sidecar 兼容（老 a2 总显式给 `--target <地址>`，不进 auto 分支）；但**新 mqtt_cli.py + 旧 a2 不兼容**（新 CLI 每次 wake 都带 target:"auto"，旧 a2 的 do_start 只认「空」或「它自己的地址」→ not_allowed）→ 修法：CLI 在 target=="auto" 时**不带这个字段**（新 a2 把空 target 也读成 auto）。
+- 2026-12-03T12:34:51Z 2026-12-03 - **tea_a2 tunnel 的新旧混搭**（1.11.0 的 ssh 改动落在 v1.11.0，不是 v1.10.6；v1.10.4/1.10.5/1.10.6 隧道代码完全相同）：新 a2 + 旧 sidecar（≤1.10.6）**兼容且自动降级**（新 a2 先带 `--a2` 起，旧 sidecar 报 `unknown option '--a2'` → 新 a2 认这个串 → 改用老写法 `--target <a2地址>` 重起，带 a2 不带 ssh，回执 note=sidecar_too_old；老 sidecar 那句措辞自 v1.9.2 起没变，输出仅 3.1 KB 不会被 8 KB 尾缓冲截掉）；旧 a2 + 新 sidecar 兼容（老 a2 总显式给 `--target <地址>`，不进 auto 分支）；但**新 mqtt_cli.py + 旧 a2 不兼容**（新 CLI 每次 wake 都带 target:"auto"，旧 a2 的 do_start 只认「空」或「它自己的地址」→ not_allowed）→ 修法：CLI 在 target=="auto" 时**不带这个字段**（新 a2 把空 target 也读成 auto）。
 - **上游 bug：`--target a2` 在 sidecar 里没有分支** → 落进「当主机名拨」→ 拨主机名 "a2"（split_hostport 无冒号 → port 80）→ 隧道起得来但不载字节。而 MQTT 的 do_start 把 args.target=="a2" 映射成拼写 "a2" 传下去，正好踩中。已修（sidecar 加 `raw=="a2"` 分支 → 用 --a2 指的地址）。探针 `.tea_agent_run/scripts/probe_target_a2.py`（真 broker + 两端 sidecar + 假 a2）可复现：`--target a2` FAIL / `--target auto` ok。
 - 判据：**别用 `git diff v1.10.5..v1.10.6` 推断「这批改动属于哪个版本」** → 用 `git tag --contains <commit>`。
 - cmd 的坑再加两条：`if not exist X mkdir X && <命令串>` 里 `&&` 属于 if 的命令体，条件为假时整串不执行；`for %t in (...) do @(...)` 在 cmd 里会炸 → 循环逻辑写进 .py 文件跑。
@@ -553,7 +553,7 @@ turn ended」）。
 - **远端偶尔有别的会话推的提交** → 推之前先 `git fetch` + `git rebase origin/main`，别硬推。
 - **broker 的中继端口池必须在 49152-65535**（否则启动直接报错退出）⇒ 写测试时别拿临时端口当 relay 池。
 - **「端口能连上」不能当 broker 的就绪判据**：本机临时端口区被一堆进程占着监听 → 改成等 broker 自己
-- **a2_tunnel 客户端本地端口被占时会打印 `cannot listen on 127.0.0.1:<port>` 但继续跑**，
+- **tea_a2 tunnel 客户端本地端口被占时会打印 `cannot listen on 127.0.0.1:<port>` 但继续跑**，
 - 进程名被截断到 15 字符；`git stash push -u` 会把未跟踪文件也收进去。
 - **重链接正在运行的二进制不会 ETXTBSY**（ld 先 unlink）→ 旧进程跑旧 inode，新二进制要重启才生效。
 - ⚠️ **别整个 sched/ 覆盖**到远端：远端的 sched 可能**比仓库新**（也可能更旧 —— 要 diff 单个文件再传）。
@@ -2771,9 +2771,9 @@ punch  → --mine <自己的token> --peer <对方的token>     两边同时跑�
 
 ```
 tea_a2-1.2.3.zip
-  linux_aarch64/tea_a2     linux_aarch64/a2_tunnel
-  linux_x86_64/tea_a2      linux_x86_64/a2_tunnel
-  win_x86_64/tea_a2.exe    win_x86_64/a2_tunnel.exe
+  linux_aarch64/tea_a2
+  linux_x86_64/tea_a2
+  win_x86_64/tea_a2.exe
   a2_broker-linux-x86_64-<版本>     broker（只在公网那台上跑，不进平台目录）
   docs/ sched/ scripts/ provider.yaml.sample 如何配置模型.txt
   nginx-stream-tunnel.conf tea_agent.buildinfo
@@ -2785,7 +2785,7 @@ tea_a2-1.2.3.zip
 - 隧道那三个平台都要（侧载要塞到客户设备旁边），所以进平台目录。
 - `docs/tunnel.md` 与 `nginx-stream-tunnel.conf` 跟着一起走：隧道二进制在包里，
   说明不能不在。
-- 打包脚本打完包**自己再查一遍**：三个平台的 `tea_a2` + `a2_tunnel` 一个都不能少，
+- 打包脚本打完包**自己再查一遍**：三个平台的 `tea_a2` 一个都不能少，
   `sched/` 与 `scripts/` 的文件列表也一个都不能少 → 少一个就中止发版。
 - `pack_tunnel.sh` 这个脚本**删了**（隧道包没有了），`release.sh` 照旧传那一个 zip。
 
@@ -2804,7 +2804,7 @@ bump_version.py 1.2.2 1.2.3   →   提交（工作区必须干净！）   →  
 
 ## 传输层压缩：答案可以 gzip（2026-11-10）
 
-**为什么做**：隧道（`a2_tunnel`）把这些字节原样搬到手机信号/VPN 上。隧道这一层
+**为什么做**：隧道（`tea_a2 tunnel`）把这些字节原样搬到手机信号/VPN 上。隧道这一层
 （SCTP/DTLS）**不能压**——SCTP 没有压缩扩展，DTLS 的 TLS compression 早就被
 TLS 1.3 删了，libdatachannel 也没有压缩开关。所以省带宽只能**在 HTTP 里面做**：
 a2 收到 `Accept-Encoding: gzip` 就把答案压了再发。
@@ -3229,7 +3229,7 @@ video_analyse 那一轮：08:25:54 / 08:27:59 / 08:30:38，每一次的轨迹都
 
 ## 隧道多了一个角色：远程桌面（2026-11-14）
 
-`a2_tunnel` 多了两个角色（`--role desktop` / `--role control`）：设备那边抓屏、
+`tea_a2 tunnel` 多了两个角色（`--role desktop` / `--role control`）：设备那边抓屏、
 外面那边看画面并把鼠标键盘送回去。做法与细节在 `docs/tunnel.md`（「远程桌面：
 两个新角色」那一节）与 `docs/tunnel_sidecar_manual.md`（第五节）。
 
@@ -3434,9 +3434,9 @@ a2: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.34' not found
 
 ---
 
-## 把 a2_tunnel 部署到 zonekey，撞出终端的三个真问题（2026-11-17）
+## 把 tea_a2 tunnel 部署到 zonekey，撞出终端的三个真问题（2026-11-17）
 
-把 `a2_tunnel` 装到 zonekey（客户侧那台 Ubuntu 20.04）跑 `--role agent --target terminal`，
+把 `tea_a2 tunnel` 装到 zonekey（客户侧那台 Ubuntu 20.04）跑 `--role agent --target terminal`，
 本机起 `--role client` 配对，浏览器开 `http://127.0.0.1:9941/` —— 隧道通了（经 broker 中继），
 但**中文打不进 shell**。一路挖出三个问题，都不是「隧道」的问题，是终端自己的。
 
@@ -3493,11 +3493,11 @@ beacon 只能是 **POST**，所以服务端加了 `POST .../close` 路由
 
 ### 现场记录（zonekey）
 
-- 侧载：`/usr/bin/a2_tunnel`（静态版，glibc 2.31 的机器上必须静态），
+- 侧载：`/usr/bin/tea_a2 tunnel`（静态版，glibc 2.31 的机器上必须静态），
   日志 `/root/tunnel_terminal.log`，房间令牌在里面（**别外传**）。
 - broker：`103.232.92.54:8382`（TLS），STUN/TURN 同一台的 `3478/UDP`；
   地址和证书指纹写在 `/root/.tea_agent/tunnel/broker.txt`（侧载读它）。
-- 本机 client：`./build/bin/a2_tunnel --role client --session <码> --port 9941`，
+- 本机 client：`./build/bin/tea_a2 tunnel --role client --session <码> --port 9941`，
   浏览器开 `http://127.0.0.1:9941/`。
 - 路径实测：`local 39.65.223.83:xxxxx (srflx) <-> remote 103.232.92.54:1147xx (relayed)`。
 - 探针：`.tea_agent_run/scripts/tunnel_ime_probe.mjs`（对着已经跑起来的 client 端口
@@ -3875,7 +3875,7 @@ httplib 继续只服务普通 API。
 ## MQTT 多隧道 + 隧道空闲自退（2026-11-27）
 
 需求：一台设备上**同时跑多条隧道**（上限 4），每次 `wake` 都新建一条（新的 session），
-`stop` 必须带 session；另加一条 `a2_tunnel --idle-timeout`：**连续 30 分钟没有数据传输
+`stop` 必须带 session；另加一条 `tea_a2 tunnel --idle-timeout`：**连续 30 分钟没有数据传输
 就自己结束这条隧道**，把 broker 的房间、TURN 分配、中继端口和两端的进程放掉。
 
 ### 设备侧：一张表，不是一个实例
@@ -3996,7 +3996,7 @@ src/tunnel_broker.cpp` + 重编 → 2 项红），再把新代码放回去。
 
 ## 不再校验对端证书（2026-12-01）
 
-用户拍板：「不需要验证 provider 的证书」，随后要求「删除 a2 / a2_tunnel / a2_broker 的 `--ca` 相关参数」。
+用户拍板：「不需要验证 provider 的证书」，随后要求「删除 a2 / a2_broker 的 `--ca` 相关参数」。
 这一版把整件事做完了。
 
 ### 为什么之前 a2 还在验
@@ -4040,7 +4040,7 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
 
 所以：`--insecure` 从 usage 和逻辑里删掉，**但留在 `kBooleanFlags` 名单里**（加注释说明为什么）。
 这跟「删掉 `--ca-bundle`」是矛盾的，但两个二进制的处境本来就不一样：
-`a2` 对未知的 `--flag` 静默忽略，`a2_tunnel` 遇未知参数直接 usage() 退出码 2。
+`a2` 对未知的 `--flag` 静默忽略，`tea_a2 tunnel` 遇未知参数直接 usage() 退出码 2。
 
 ### 删掉的东西
 
@@ -4078,7 +4078,7 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
 
 ## `--broker_addr`：broker 自己声明对端可达地址 + 静态侧载的域名解析（2026-12-01）
 
-- 需求：通过 a2_broker MQTT 拉起的 a2_tunnel 应该用 broker 声明的地址（broker 可能在内网、映射到公网）。
+- 需求：通过 a2_broker MQTT 拉起的 tea_a2 tunnel 应该用 broker 声明的地址（broker 可能在内网、映射到公网）。
 - 链路：`a2_broker --broker_addr <host:port>`（默认本机默认路由 IPv4 + `--signal-port`，host 可域名）
   → `mqtt_server` 中继时盖进 `mt_control/*/cmd`（`args.broker_addr`）与 `*/resp`（顶层 `broker_addr`）
   → 设备 a2 用它 spawn 侧载（压过 `--tunnel-broker`；老 broker 不盖就沿用旧值）
@@ -4086,7 +4086,7 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
   侧载的 `--broker_addr` 与 `--broker` 等价（新写法）。
 - **真坑：静态链接的域名解析**。`src/net_nss.h` 把 `__nss_configure_lookup("hosts","files dns")`
   抽成共享函数，`http_socket.cpp` 与 `tunnel_sidecar.cpp` 共用；`tunnel/CMakeLists.txt` 现在也定义
-  `TEA_STATIC_LIBC=1`——以前**只有 tea_agent 有**，静态 `a2_tunnel` 一直是裸奔的。
+  `TEA_STATIC_LIBC=1`——以前**只有 tea_agent 有**，静态 `tea_a2 tunnel` 一直是裸奔的。
   设备实测（aarch64 / glibc 2.35）：给域名时旧二进制 rc=134
   `dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`；带 pin 的 rc=1
   `cannot reach the broker 127.0.0.1.nip.io:8382`（解析成功）。
@@ -4118,7 +4118,7 @@ mbedTLS 那边把加载 CA 的整段删掉，恒定 `VERIFY_NONE`；`set_hostnam
   status answer 里带 `broker_addr: bjzk.zonekey.com.cn:58382`；wake → session `c82ac10b…` → stop
   收尾，broker 日志 `signalling 0`，无残留。
 - ⚠️ **broker 一旦声明域名，收命令的设备侧载必须是 1.10.2+**：静态侧载没有 NSS pin 时解析域名直接
-  SIGABRT（rc=134）。这台机上的 `a2_tunnel`/`tea_a2` 仍是 1.10.1（Dec 1 01:23 装的，没动，用户只要 broker）。
+  SIGABRT（rc=134）。这台机上的 `tea_a2 tunnel`/`tea_a2` 仍是 1.10.1（Dec 1 01:23 装的，没动，用户只要 broker）。
 
 ## 静态 a2 的 MQTT 域名解析：NSS pin 必须放在启动最早处（2026-12-01）
 
@@ -4173,7 +4173,7 @@ tea_a2: dl-call-libc-early-init.c:37: _dl_call_libc_early_init: Assertion `sym !
 - **上限只有一个真相**：`tea::upload_max_bytes()`（`src/util.cpp`，默认 100 MB，
   `TEA_AGENT_UPLOAD_MB` 覆盖，1–10240，非法值忽略并 WARN）。agent 的 `/api/shell` 与侧载终端的
   `/api/term` 都在响应里报 `upload_max_bytes` / `upload_max_text`，前端据此**选完文件就拒**并显示上限。
-  两个二进制（tea_agent / a2_tunnel）编译同一份 util.cpp，不会各说各话。
+  agent 与内置 tunnel 模式编译同一份 util.cpp，不会各说各话。
 - **隧道数据面也改了**（`tunnel_sidecar.cpp`）：pump 的 socket 缓冲 16 KB → 64 KB（帧头带长度，
   新旧侧载互通），并加了**背压**：`dc->bufferedAmount() > 8 MB` 时暂停读本地 socket，否则一条慢
   隧道会把整个上传堆进侧载进程的内存。终端服务的全局 JSON body 限额降到 8 MB，上传路由单独用

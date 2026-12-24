@@ -26,7 +26,7 @@
 // this one's) and a certificate to install by hand. Now the TLS is **here**:
 // the broker makes its own certificate on the first start and keeps it, and
 // prints its fingerprint. The client can then pin that fingerprint (see
-// a2_tunnel --tls-pin), which does not depend on the address the broker is
+// tea_a2 tunnel --tls-pin), which does not depend on the address the broker is
 // reached at - handy when the address changes.
 //
 // The signalling protocol (one JSON object per line, both ways):

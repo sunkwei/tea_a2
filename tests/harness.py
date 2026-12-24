@@ -113,6 +113,15 @@ def find_binary(build, name):
     return ""
 
 
+def find_tunnel_command(build):
+    """The argv prefix that runs the tunnel sidecar: [tea_a2, "tunnel"]."""
+    for name in ("tea_agent", "tea_a2"):
+        binary = find_binary(build, name)
+        if binary:
+            return [binary, "tunnel"]
+    return []
+
+
 def find_build(argument):
     """The build directory the runner pointed at.
 

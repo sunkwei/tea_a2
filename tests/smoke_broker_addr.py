@@ -5,7 +5,7 @@
 
 覆盖三件事：
 
-  1. 命令行：a2_broker/a2_tunnel 都认 --broker_addr，坏值在启动时说清楚并以 2 退出；
+  1. 命令行：a2_broker 与 tea_a2 tunnel 都认 --broker_addr，坏值在启动时说清楚并以 2 退出；
   2. 横幅：不给就用本机默认路由地址 + 信令端口，给了就原样（可以是域名）；
   3. 真的能用：侧载用 --broker_addr 指向一个运行中的 broker，能拿到 session。
 
@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # does not apply here says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
+from harness import (find_binary, find_build, free_port, wait_for_log, wait_for_port, find_tunnel_command)
 CHECKS = []
 
 
@@ -41,9 +41,9 @@ def check(name, ok, detail=""):
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-broker-addr-")
     home = os.path.join(work, "home")
@@ -61,8 +61,9 @@ def main():
         procs.append((proc, path))
         return proc, path
 
-    def run_help(binary):
-        out = subprocess.run([binary, "--help"], capture_output=True, text=True, env=env)
+    def run_help(command):
+        args = [command] if isinstance(command, str) else list(command)
+        out = subprocess.run(args + ["--help"], capture_output=True, text=True, env=env)
         return out.stdout + out.stderr
 
     def run_broker(extra, seconds=6.0):
@@ -82,7 +83,7 @@ def main():
     try:
         # ---- the flags exist -------------------------------------------------
         check("a2_broker --help knows --broker_addr", "--broker_addr" in run_help(broker))
-        check("a2_tunnel --help knows --broker_addr", "--broker_addr" in run_help(sidecar))
+        check("tea_a2 tunnel --help knows --broker_addr", "--broker_addr" in run_help(sidecar))
 
         # ---- what the broker advertises --------------------------------------
         rc, out = run_broker(["--broker_addr", "tunnel.example.com:9000"])
@@ -131,16 +132,16 @@ def main():
               "peers reach this broker at localhost:%d" % signal_port in up, up[-300:])
 
         sidecar_log = os.path.join(work, "sidecar.log")
-        spawn([sidecar, "--role", "agent", "--broker_addr", "localhost:%d" % signal_port,
+        spawn(sidecar + ["--role", "agent", "--broker_addr", "localhost:%d" % signal_port,
                "--target", "127.0.0.1:1", "--wait-timeout", "60"], "sidecar.log")
-        text = wait_for_log(sidecar_log, r"a2_tunnel --role client --session [0-9a-f]+", 30)
+        text = wait_for_log(sidecar_log, r"tea_a2 tunnel --role client --session [0-9a-f]+", 30)
         if not text:
             try:
                 text = open(sidecar_log, encoding="utf-8", errors="replace").read()
             except OSError:
                 text = "(no log file)"
         check("a sidecar reaches the broker through --broker_addr (a name)",
-              re.search(r"a2_tunnel --role client --session [0-9a-f]+", text) is not None,
+              re.search(r"tea_a2 tunnel --role client --session [0-9a-f]+", text) is not None,
               text[-600:])
     except Exception as error:  # noqa: BLE001 - the report is the point
         check("no exception", False, str(error))

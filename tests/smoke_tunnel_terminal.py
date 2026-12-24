@@ -41,7 +41,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
+from harness import (find_binary, find_build, free_port, wait_for_log, wait_for_port, find_tunnel_command)
 
 
 CHECKS = []
@@ -98,9 +98,9 @@ def upload_stream(port, path, total, timeout=600):
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-term-")
     home = os.path.join(work, "home")
@@ -136,14 +136,14 @@ def main():
 
         # ---- agent 侧载（带终端）---------------------------------------
         agent_log = os.path.join(work, "agent.log")
-        spawn([sidecar, "--role", "agent", "--broker", "127.0.0.1:%d" % signal_port,
+        spawn(sidecar + ["--role", "agent", "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--target", "terminal",
                "--wait-timeout", "120"], "agent.log")
         text = wait_for_log(agent_log, r"the terminal is listening on 127\.0\.0\.1:\d+")
         check("the agent side starts a terminal", "the terminal is listening" in text,
               text[-400:])
-        match = re.search(r"a2_tunnel --role client --session ([0-9a-f]+)", text)
+        match = re.search(r"tea_a2 tunnel --role client --session ([0-9a-f]+)", text)
         check("the agent side prints a session code", bool(match),
               text[-300:] if not match else "")
         if not match:
@@ -154,7 +154,7 @@ def main():
 
         # ---- client 侧载 ------------------------------------------------
         client_log = os.path.join(work, "client.log")
-        spawn([sidecar, "--role", "client", "--session", session,
+        spawn(sidecar + ["--role", "client", "--session", session,
                "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--port", str(client_port)], "client.log")

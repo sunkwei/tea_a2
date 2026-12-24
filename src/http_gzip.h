@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // http_gzip.h -- when an answer may be compressed, and with what.
 //
-// The tunnel (a2_tunnel) carries these very HTTP bytes over a link that is
+// The tunnel sidecar carries these very HTTP bytes over a link that is
 // often a phone or a VPN: the bytes that do not have to travel are the bytes
 // that do not have to be paid for. So the server compresses what the client
 // is willing to decompress - and only that.

@@ -105,7 +105,7 @@ option(TEA_AGENT_USE_MBEDTLS "Use the bundled mbedTLS for https:// on non-Window
 option(TEA_AGENT_ANDROID_LIB
        "Build liba2.so (the JNI library the Android app loads) instead of the CLI" OFF)
 option(TEA_AGENT_EMBED_TUNNEL
-       "Compile the a2_tunnel sidecar features into tea_agent (tea_a2 tunnel ...)" ON)
+       "Compile the tunnel sidecar features into tea_agent (tea_a2 tunnel ...)" ON)
 if(TEA_AGENT_ANDROID_LIB)
   # Android ships the agent inside the APK; the tunnel sidecar is not part of it.
   set(TEA_AGENT_EMBED_TUNNEL OFF CACHE BOOL "" FORCE)
@@ -246,8 +246,8 @@ endif()
 # libdatachannel (the WebRTC data channel), x264 (H.264) and sqlite3 (the
 # TURN/account book) used to live only in the nested tunnel/ project. They
 # are added here too, in the same project, so tea_agent can carry the full
-# a2_tunnel functionality (tea_a2 tunnel ...). The nested project remains for
-# the standalone a2_broker/a2_tunnel compatibility binaries.
+# tunnel sidecar functionality (tea_a2 tunnel ...). The nested project
+# remains only for the standalone a2_broker binary.
 if(TEA_AGENT_EMBED_TUNNEL)
   if(NOT TEA_HAVE_MBEDTLS)
     message(FATAL_ERROR
@@ -410,38 +410,6 @@ add_custom_command(
   COMMAND ${TEA_EMBED_EXE} ${TEA_GEN_DIR} ${TEA_ASSET_ROOT} ${TEA_ASSET_SPECS}
   DEPENDS ${TEA_EMBED_DEP} ${TEA_ASSET_FILES}
   COMMENT "Embedding web assets into web_assets.cpp"
-  VERBATIM
-)
-
-# ---------------------------------------------------------------------------
-# The sidecar's own web assets: the terminal page
-# ---------------------------------------------------------------------------
-# The tunnel can carry a terminal (src/tunnel_term.cpp). Its page is served by
-# the *sidecar*, not by the agent, so it cannot live in the agent's asset
-# table: that table also carries the whole chat UI, and the sidecar has no use
-# for megabytes of it. A second table, in a directory of its own, keeps the
-# sidecar small - and the two binaries never see the same web_assets.h.
-set(TEA_TUNNEL_GEN_DIR ${CMAKE_BINARY_DIR}/generated-tunnel)
-file(MAKE_DIRECTORY ${TEA_TUNNEL_GEN_DIR})
-set(TEA_TUNNEL_ASSET_SPECS
-    tunnel_terminal.html=web/tunnel_terminal.html
-    term.js=web/term.js
-    tunnel_terminal.js=web/tunnel_terminal.js
-    tunnel_desktop.html=web/tunnel_desktop.html
-    tunnel_desktop.js=web/tunnel_desktop.js)
-set(TEA_TUNNEL_ASSET_FILES "")
-foreach(_spec ${TEA_TUNNEL_ASSET_SPECS})
-  string(REPLACE "=" ";" _pair ${_spec})
-  list(GET _pair 1 _rel)
-  list(APPEND TEA_TUNNEL_ASSET_FILES ${TEA_ASSET_ROOT}/${_rel})
-endforeach()
-set(TEA_TUNNEL_ASSETS_CPP ${TEA_TUNNEL_GEN_DIR}/web_assets.cpp)
-set(TEA_TUNNEL_ASSETS_H ${TEA_TUNNEL_GEN_DIR}/web_assets.h)
-add_custom_command(
-  OUTPUT ${TEA_TUNNEL_ASSETS_CPP} ${TEA_TUNNEL_ASSETS_H}
-  COMMAND ${TEA_EMBED_EXE} ${TEA_TUNNEL_GEN_DIR} ${TEA_ASSET_ROOT} ${TEA_TUNNEL_ASSET_SPECS}
-  DEPENDS ${TEA_EMBED_DEP} ${TEA_TUNNEL_ASSET_FILES}
-  COMMENT "Embedding the tunnel terminal page into the sidecar"
   VERBATIM
 )
 
@@ -617,9 +585,8 @@ else()
 endif()
 
 if(TEA_AGENT_EMBED_TUNNEL)
-  # The a2_tunnel sidecar is part of this executable too (tea_a2 tunnel ...).
-  # Its platform code is picked here, the same way the standalone project
-  # does it.
+  # The tunnel sidecar is part of this executable too (tea_a2 tunnel ...).
+  # Its platform code is picked here, the same way the agent's is.
   list(APPEND TEA_SOURCES
     src/tunnel_sidecar.cpp
     src/tunnel_term.cpp
@@ -774,16 +741,14 @@ set_target_properties(tea_agent PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
-# The tunnel binaries: a2_broker (the public rendezvous) and a2_tunnel (the
-# sidecar next to an a2).
+# The tunnel broker: a2_broker (the public rendezvous).
 #
-# They are built by a **nested CMake project** (tunnel/): libdatachannel brings
-# its own build system and would clash with the agent's mbedTLS targets (both
-# define targets called "mbedtls" - one project cannot hold both). The nested
+# It is built by a **nested CMake project** (tunnel/): libdatachannel brings
+# its own build system and supplies libjuice for the broker. The nested
 # project gets the same toolchain, so the Windows cross build works the same
 # way as the agent's, and it uses the same 3rd/mbedtls tree.
 # ---------------------------------------------------------------------------
-option(TEA_AGENT_BUILD_TUNNEL "Build the tunnel binaries (a2_broker, a2_tunnel)" ON)
+option(TEA_AGENT_BUILD_TUNNEL "Build a2_broker (the tunnel rendezvous)" ON)
 
 if(TEA_AGENT_BUILD_TUNNEL)
   set(TEA_TUNNEL_DIR ${CMAKE_BINARY_DIR}/tunnel)
@@ -791,9 +756,6 @@ if(TEA_AGENT_BUILD_TUNNEL)
   if(WIN32)
     set(TEA_TUNNEL_SUFFIX ".exe")
   endif()
-  set(TEA_TUNNEL_BINARIES
-      ${TEA_TUNNEL_DIR}/bin/a2_broker${TEA_TUNNEL_SUFFIX}
-      ${TEA_TUNNEL_DIR}/bin/a2_tunnel${TEA_TUNNEL_SUFFIX})
   # The nested project has to be configured with the same toolchain file, or
   # a cross build would silently produce host binaries.
   set(TEA_TUNNEL_CMAKE_ARGS "")
@@ -808,22 +770,16 @@ if(TEA_AGENT_BUILD_TUNNEL)
   #
   # So the nested build is simply *always* run.  It is incremental, so that
   # costs a second or two when nothing changed, and it can never be stale.
-  # The assets (the terminal page that goes into the sidecar) are generated
-  # first - they are a dependency of this target.
   add_custom_target(tea_tunnel_binaries ALL
     COMMAND ${CMAKE_COMMAND}
             -S ${CMAKE_CURRENT_SOURCE_DIR}/tunnel
             -B ${TEA_TUNNEL_DIR}
             -DCMAKE_BUILD_TYPE=Release
-            -DTEA_TUNNEL_ASSETS_DIR=${TEA_TUNNEL_GEN_DIR}
             ${TEA_TUNNEL_CMAKE_ARGS}
     COMMAND ${CMAKE_COMMAND} --build ${TEA_TUNNEL_DIR} --config Release
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${TEA_TUNNEL_DIR}/bin/a2_broker${TEA_TUNNEL_SUFFIX} ${CMAKE_BINARY_DIR}/bin/
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${TEA_TUNNEL_DIR}/bin/a2_tunnel${TEA_TUNNEL_SUFFIX} ${CMAKE_BINARY_DIR}/bin/
-    DEPENDS ${TEA_TUNNEL_ASSETS_CPP} ${TEA_TUNNEL_ASSETS_H}
-    COMMENT "Building the tunnel binaries (a2_broker, a2_tunnel)"
+    COMMENT "Building a2_broker"
     VERBATIM)
 endif()
 

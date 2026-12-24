@@ -11,8 +11,8 @@
  运维                                    客户内网设备
  │  publish mt_control/<注册名>/cmd         │  a2 ──TLS(8382)──► a2_broker（--mqtt）
  ├──────────────────────────► a2_broker ◄─────────┤   注册(retained) + 订阅自己的 cmd
- │  subscribe mt_control/<注册名>/resp              │  start → 拉起 a2_tunnel --role agent
- │  人抄：a2_tunnel --role client --session <码>     │  抓码 → publish resp
+ │  subscribe mt_control/<注册名>/resp              │  start → 拉起 tea_a2 tunnel --role agent
+ │  人抄：tea_a2 tunnel --role client --session <码>     │  抓码 → publish resp
  └──── TLS(8382) ──► 同一个 a2_broker（TURN）────────┘
 ```
 
@@ -128,13 +128,11 @@ broker 在自己的 `mqtt_accounts` 里查这个名字：**必须是 role=operat
 a2_broker --mqtt --cert-name plant-a-01.example.com
 ```
 
-公网机器上的布局约定：**三个可执行文件都放 `$HOME/bin/`** —— `tea_a2`（a2 本体）、
-`a2_tunnel`、`a2_broker`，`tea_agent.buildinfo` 也放同一个目录（a2 从二进制旁边读它）。
-a2 找侧载的规则是「自己所在目录 + `a2_tunnel`」，所以这两者必须同目录：
+公网机器上的布局约定：**两个可执行文件都放 `$HOME/bin/`** —— `tea_a2`（a2 本体 + 内置隧道侧载）、
+`a2_broker`，`tea_agent.buildinfo` 也放同一个目录（a2 从二进制旁边读它）。
 
 ```text
-~/bin/tea_a2       a2 本体（systemd: ExecStart=%h/bin/tea_a2）
-~/bin/a2_tunnel    sidecar（被 a2 拉起）
+~/bin/tea_a2       a2 本体 + 隧道侧载（systemd: ExecStart=%h/bin/tea_a2）
 ~/bin/a2_broker    MQTT + 隧道中枢（systemd: ExecStart=%h/bin/a2_broker）
 ~/bin/tea_agent.buildinfo
 ```
@@ -208,7 +206,7 @@ mosquitto_sub -h 103.232.92.54 -p 8382 --cafile ca.pem \
   -u zonekey -P '<secret>' -t 'mt_control/plant-a-01@192.168.12.12-3c7c3f0a1b2c/resp' -C 1
 
 # 4. 拿回执里的 session 码，在本机接管
-a2_tunnel --role client --session <码> --port 9931
+tea_a2 tunnel --role client --session <码> --port 9931
 #    本机多一个 127.0.0.1:9931，浏览器打开就是那台内网 a2
 
 # 5. 用完关掉（必须带 session：说清停哪一条）
@@ -226,8 +224,8 @@ mosquitto_pub ... -t 'mt_control/plant-a-01@192.168.12.12-3c7c3f0a1b2c/cmd' \
 都要一个自己的端口：
 
 ```bash
-a2_tunnel --role client --session <码1> --port 9931
-a2_tunnel --role client --session <码2> --port 9932
+tea_a2 tunnel --role client --session <码1> --port 9931
+tea_a2 tunnel --role client --session <码2> --port 9932
 ```
 
 ### 空闲 30 分钟，隧道自己散
@@ -299,7 +297,7 @@ session : 41b457649298c7ef027e6f6aa4567034
 broker  : 103.232.92.54:8382
 broker_addr : 103.232.92.54:8382
 expires : 120s
-next    : a2_tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --broker_addr 103.232.92.54:8382 --port 9931
+next    : tea_a2 tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --broker_addr 103.232.92.54:8382 --port 9931
           (every tunnel needs its own --port: 9931, 9932, ...)
 ```
 
@@ -351,7 +349,7 @@ tunnels :
 
 > 证书：**不校验**。TLS 只负责加密（broker 的证书是自签的，地址还写在 CN 里），
 > 口令才是门。所以这个工具适合在可信网络里用；公网上有中间人冒充 broker 的风险。
-> 要验证书就用 `a2_tunnel --tls-pin` 那一套，或者自己加。
+> 要验证书就用 `tea_a2 tunnel --tls-pin` 那一套，或者自己加。
 
 ## 六、安全边界（读一遍再上线）
 

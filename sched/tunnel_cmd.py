@@ -11,7 +11,7 @@
 家里怎么用：
     1. 给 bot 发「/tunnel」→ 它回一条命令和一个 session 码
     2. 在家里那台机器上跑：
-           a2_tunnel --role client --session <码>
+           tea_a2 tunnel --role client --session <码>
     3. 本机多一个端口（默认 9931）：http://127.0.0.1:9931/ 就是那台设备的 a2
        （隧道里跑的是原始 TCP，所以端口后面就是它原本的 8383）
 
@@ -31,12 +31,12 @@ START_WORDS = ("/tunnel", "隧道", "开隧道", "启动隧道", "开一下隧�
 STOP_WORDS = ("/tunnel stop", "隧道关闭", "关掉隧道", "停隧道")
 
 # 侧载的单元名与二进制（都能用环境变量改，方便别的机器用别的名字）。
-UNIT = os.environ.get("TEA_TUNNEL_UNIT", "a2_tunnel")
+UNIT = os.environ.get("TEA_TUNNEL_UNIT", "tea_tunnel")
 BINARY = os.environ.get("TEA_TUNNEL_BIN", "")
 # 侧载写的日志（单元里的 ExecStart 就是写到这里）。
 LOG = os.environ.get("TEA_TUNNEL_LOG",
                       os.path.join(os.path.expanduser("~"), ".tea_agent", "logs",
-                                   "a2_tunnel.log"))
+                                   "tea_tunnel.log"))
 # 家里那侧的本地端口（client 侧的隧道入口）。
 CLIENT_PORT = int(os.environ.get("TEA_TUNNEL_CLIENT_PORT", "9931"))
 # 等侧载打印出 session 码要多久（它起来只要一秒，DNS 慢一点也就几秒）。
@@ -51,9 +51,9 @@ TIMEOUT = int(os.environ.get("TEA_TUNNEL_TIMEOUT", "300"))
 HELP_LINE = "· /tunnel 开隧道（回一条 session 码，家里那台机器用它连进来）"
 
 _TOKEN_RE = re.compile(r"room token\s*:\s*([0-9a-f]+)")
-# 侧载打印的那条「给外面的人用的命令」：a2_tunnel --role client --session <码>
+# 侧载打印的那条「给外面的人用的命令」：tea_a2 tunnel --role client --session <码>
 # 有时后面还跟着 --tls-pin <指纹>（broker 自签证书的指纹，客户端拿它认 broker）。
-_CLIENT_CMD_RE = re.compile(r"a2_tunnel --role client --session ([0-9a-f]+)"
+_CLIENT_CMD_RE = re.compile(r"tea_a2 tunnel --role client --session ([0-9a-f]+)"
                             r"(?: --tls-pin ([0-9a-f]{64}))?")
 _TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
 
@@ -174,12 +174,12 @@ def start_sidecar():
     code, out = _systemctl("start", UNIT)
     if code != 0:
         # systemd 不可用（没有 linger、没有单元）→ 直接把二进制拉起来。
-        binary = BINARY or os.path.join(os.path.expanduser("~"), "bin", "a2_tunnel")
+        binary = BINARY or os.path.join(os.path.expanduser("~"), "bin", "tea_a2")
         if not os.path.exists(binary):
             return "", "起不来：systemctl 报错（%s），也找不到 %s" % (out.strip()[:120], binary)
         log("systemctl failed (%s) - starting the binary directly" % out.strip()[:120])
         try:
-            subprocess.Popen([binary, "--role", "agent"],
+            subprocess.Popen([binary, "tunnel", "--role", "agent"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         except OSError as exc:
@@ -202,7 +202,7 @@ def reply_for(code, pin=""):
     """The answer that goes back through the chat channel."""
     # 有指纹就带上：客户端靠它认出 broker（broker 是自签证书，
     # 光看名字认不出来，broker 换地址也不影响）。
-    client_cmd = "a2_tunnel --role client --session %s" % code
+    client_cmd = "tea_a2 tunnel --role client --session %s" % code
     if pin:
         client_cmd += " --tls-pin %s" % pin
     lines = ["隧道已启动。家里那台机器上跑这条：", "",

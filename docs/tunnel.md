@@ -65,7 +65,7 @@
 
 | 角色 | 跑在哪 | 是什么 | 要不要公网 IP |
 | --- | --- | --- | --- |
-| **侧载 · 内网端**（`a2_tunnel --agent`） | 客户内网设备上，a2 旁边 | 主动外连；把内网 a2 的 HTTP 塞进隧道 | 不需要 |
+| **侧载 · 内网端**（`tea_a2 tunnel --agent`） | 客户内网设备上，a2 旁边 | 主动外连；把内网 a2 的 HTTP 塞进隧道 | 不需要 |
 | **broker**（`a2_broker`） | 运维方或客户的公网机器（**VPS**） | **STUN 服务器 + 信令服务器 + TURN 中继**（一个进程） | 需要 |
 
 **broker 的端口怎么摆**：
@@ -86,7 +86,7 @@
 >
 > **以前要 nginx 在前面终结 TLS，现在不要了**：一个二进制就是全部，
 > 少一份要跟人同步的配置（nginx 的和 broker 的），少一张要手工装的证书。
-| **侧载 · 外网端**（`a2_tunnel --client`） | 运维同事的机器上 | 从隧道里取 HTTP，在本机开一个 `127.0.0.1:9931` 代理 | 不需要 |
+| **侧载 · 外网端**（`tea_a2 tunnel --client`） | 运维同事的机器上 | 从隧道里取 HTTP，在本机开一个 `127.0.0.1:9931` 代理 | 不需要 |
 
 **broker 现在很轻**：P2P 打通时它只转发几百字节的 SDP/ICE 候选，
 **流量不经过它、内容它也看不到**（数据通道自己是 DTLS 加密的）。
@@ -380,7 +380,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | 阶段 | 做什么 | 验收标准 | 粗略工作量 |
 | --- | --- | --- | --- |
 | **P0 现场验证** | 按 [tunnel_ops.md](tunnel_ops.md) 在**真客户环境**跑一次 `nat_probe.py` | 两边都打印「P2P 打洞成立」；记下 NAT 判定和 RTT | 0.5 天 |
-| **P1 侧载 + 中继主路径** | `a2_tunnel`（两端）+ `a2_broker`（**STUN + 信令 + TURN 中继**，libjuice server 模式一个进程搞定）；libdatachannel + ICE（候选里同时给 stun 和 turn）；帧化 HTTP；令牌；日志 | 外网 a2 curl `http://127.0.0.1:9931` 就能驱动内网 a2；**在实测失败的那条网络上也能通** | 5–7 天 |
+| **P1 侧载 + 中继主路径** | `tea_a2 tunnel`（两端）+ `a2_broker`（**STUN + 信令 + TURN 中继**，libjuice server 模式一个进程搞定）；libdatachannel + ICE（候选里同时给 stun 和 turn）；帧化 HTTP；令牌；日志 | 外网 a2 curl `http://127.0.0.1:9931` 就能驱动内网 a2；**在实测失败的那条网络上也能通** | 5–7 天 |
 | **P2 直连优化** | broker 兼**打洞引导器**（把对端 srflx 主动推给对方，绕过入站过滤）；ICE 里同时留 stun 候选 | 在**允许打洞**的网络上（部分企业网、部分家用宽带）走直连；日志能看到「直连/中继」 | 1–2 天 |
 | **P3 硬化** | SSE 不缓冲、多设备台账、令牌吊销、掉线重连 | 长时间稳定、中继带宽够用 | 3–5 天 |
 
@@ -411,7 +411,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 - **SSE 长连接穿过隧道**：a2 的对话是 SSE（chunked）。隧道必须**按字节流转发、不要缓冲**——
   数据通道天然是消息边界，仍然按 HTTP 的分块语义处理。
 - **macOS**：没交叉编译（本机没有 macOS 工具链）。libdatachannel 支持 macOS，但 a2 的 macOS 构建线本来也不是重点。
-- **Windows 侧载的真机实跑**：Windows 版**已经能编出来**（`a2_tunnel.exe`，自包含、只依赖系统
+- **Windows 侧载的真机实跑**：Windows 版**已经能编出来**（`tea_a2.exe`，自包含、只依赖系统
   DLL），但还没在 Windows 机器上真的连过一次隧道——这是下一步。
 - **同一台 a2 同时被多个侧载连**：连接复用、并发、限流，都还没设计。
 
@@ -613,7 +613,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 
 ```bash
 # 设备上（agent 侧）
-a2_tunnel --role agent --target terminal
+tea_a2 tunnel --role agent --target terminal
 ```
 
 外面的人照旧跑 client 侧，浏览器打开 **http://127.0.0.1:9931/** ——
@@ -656,9 +656,9 @@ broker 把**谁用了中继、用了多少**记在 `a2_broker.db` 里（跟 TURN
 （要换 TURN 账号时，运维改自己的 `a2_broker.db` 就行；侧载也可以读同一个文件）：
 
 ```
-# 现场（内网那台）：a2_tunnel --role agent
-#   → 打印：a2_tunnel --role client --session 43910a0ab1600dc462b072114fe90132
-# 运维（外网那台）：a2_tunnel --role client --session 43910a0ab1600dc462b072114fe90132
+# 现场（内网那台）：tea_a2 tunnel --role agent
+#   → 打印：tea_a2 tunnel --role client --session 43910a0ab1600dc462b072114fe90132
+# 运维（外网那台）：tea_a2 tunnel --role client --session 43910a0ab1600dc462b072114fe90132
 ```
 
 那个 **session 码**里含着房间名和令牌：房间 = `s` + 码的前 8 位，令牌 = 整串。
@@ -704,7 +704,7 @@ sidecar: ready. Waiting in room "plant-a" for the other side.
   room token    : 7f3d64098d9f0c6dcebd7b86410e55a3
   target        : 127.0.0.1:8383
   give this to whoever connects from the outside:
-      a2_tunnel --role client --broker 103.232.92.54:8382 --tls --room plant-a --token 7f3d64098d9f0c6dcebd7b86410e55a3
+      tea_a2 tunnel --role client --broker 103.232.92.54:8382 --tls --room plant-a --token 7f3d64098d9f0c6dcebd7b86410e55a3
   (it will listen locally and be reachable through the tunnel)
   giving up in 300 seconds if nobody connects.
 ```
@@ -749,16 +749,16 @@ sidecar: ready. Waiting in room "plant-a" for the other side.
 
 ```bash
 cmake --preset posix && cmake --build build -j8
-#   → build/bin/a2_broker  build/bin/a2_tunnel
+#   → build/bin/a2_broker  build/bin/tea_agent
 
 cmake --preset win64-mingw-cross && cmake --build build-win64 -j8
-#   → build-win64/bin/a2_broker.exe  build-win64/bin/a2_tunnel.exe
+#   → build-win64/bin/a2_broker.exe  build-win64/bin/tea_a2.exe
 ```
 
 | 二进制 | 作用 | 链接 |
 | --- | --- | --- |
 | `a2_broker` | 公网 broker（STUN + TURN 中继 + 信令） | 静态（Linux/macOS） |
-| `a2_tunnel` | 侧载（agent / client / desktop / control 四种角色） | 静态（Linux/macOS） |
+| `tea_a2`（tunnel 模式） | 侧载（agent / client / desktop / control 四种角色） | 与主程序合成一个静态二进制 |
 
 - **Windows 的 .exe 是自包含的**：只依赖系统 DLL（KERNEL32 / WS2_32 / BCRYPT /
   IPHLPAPI + UCRT），和 a2 本体一个待遇——不需要在目标机器上装

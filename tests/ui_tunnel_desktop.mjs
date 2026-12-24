@@ -40,7 +40,8 @@ const binary = (name) => {
   return path.join(BUILD, 'bin', name);
 };
 const BROKER = binary('a2_broker');
-const SIDECAR = binary('a2_tunnel');
+const SIDECAR = ['tea_agent', 'tea_a2'].map(binary).find((p) => fs.existsSync(p)) || '';
+const TUNNEL = SIDECAR ? [...TUNNEL, 'tunnel'] : [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,8 +59,8 @@ const waitFor = async (fn, timeout = 25000, step = 250) => {
   return false;
 };
 
-if (!fs.existsSync(BROKER) || !fs.existsSync(SIDECAR)) {
-  skipAll('no a2_broker / a2_tunnel in ' + BUILD);
+if (!fs.existsSync(BROKER) || TUNNEL.length === 0) {
+  skipAll('no a2_broker / tea_a2 tunnel in ' + BUILD);
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tea_tunneldesk_'));
@@ -118,7 +119,7 @@ try {
   if (!pin) throw new Error('no broker');
 
   // ---- 设备那边（桌面角色）--------------------------------------------
-  const desktop = spawnLog([SIDECAR, '--role', 'desktop',
+  const desktop = spawnLog([...TUNNEL, '--role', 'desktop',
     '--broker', '127.0.0.1:' + signalPort, '--stun', '127.0.0.1:' + stunPort,
     '--turn', '127.0.0.1:' + stunPort, '--tls-pin', pin,
     '--wait-timeout', '120'], 'desktop');
@@ -128,12 +129,12 @@ try {
     skipAll('no desktop on this platform');
   }
   check('the desktop side starts', /the desktop is listening/.test(text), text.slice(-300));
-  const session = (text.match(/a2_tunnel --role control --session ([0-9a-f]+)/) || [])[1];
+  const session = (text.match(/tea_a2 tunnel --role control --session ([0-9a-f]+)/) || [])[1];
   check('the desktop side prints the session code', !!session, text.slice(-300));
   if (!session) throw new Error('no session');
 
   // ---- 外面那边（控制角色）----------------------------------------------
-  const control = spawnLog([SIDECAR, '--role', 'control', '--session', session,
+  const control = spawnLog([...TUNNEL, '--role', 'control', '--session', session,
     '--broker', '127.0.0.1:' + signalPort, '--stun', '127.0.0.1:' + stunPort,
     '--turn', '127.0.0.1:' + stunPort, '--tls-pin', pin,
     '--viewer-port', String(viewerPort)], 'control');

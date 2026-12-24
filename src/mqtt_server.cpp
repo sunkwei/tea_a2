@@ -128,9 +128,9 @@ std::string device_of_topic(const std::string& topic) {
 /// The address the broker advertises to its peers (a2_broker --broker_addr).
 ///
 /// It is stamped into the control messages the broker relays, so that the
-/// a2_tunnel a wake pulls up and the operator's local a2_tunnel both use the
-/// broker's declared address - a broker behind a NAT mapping describes its
-/// public address in one place instead of on every device.
+/// tunnel sidecar a wake pulls up and the operator's local `tea_a2 tunnel`
+/// both use the broker's declared address - a broker behind a NAT mapping
+/// describes its public address in one place instead of on every device.
 ///
 /// The command carries it as args.broker_addr (the device's a2 hands it to the
 /// sidecar it spawns); the answer carries it as a top-level broker_addr (the

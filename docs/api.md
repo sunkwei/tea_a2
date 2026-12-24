@@ -207,7 +207,7 @@ curl -s -X POST $B/api/chat -H 'Content-Type: application/json' \
 
 ### 传输：答案可以压缩
 
-隧道（`a2_tunnel`）把这些字节原样搬到手机信号或 VPN 上，所以**能不搬的字节就不搬**：
+隧道（`tea_a2 tunnel`）把这些字节原样搬到手机信号或 VPN 上，所以**能不搬的字节就不搬**：
 客户端说它能解压（`Accept-Encoding: gzip`），服务端就把答案压成 gzip 再发。
 
 - **客户端明确要才压**：`Accept-Encoding: gzip` 或 `*` 才压；`gzip;q=0`、

@@ -1,7 +1,7 @@
-# 用 a2_tunnel 搭一条 SSH 隧道（从运维机连进内网设备）
+# 用 tea_a2 隧道搭一条 SSH 连接内网设备
 
 > 这一页是**照着做**的：运维机在外网，设备在内网（没有公网 IP、也没有 22 端口映射），
-> 要在设备上登录、传文件、跑命令，就靠 `a2_tunnel` 拉一条隧道出来。
+> 要在设备上登录、传文件、跑命令，就靠 `tea_a2 tunnel` 拉一条隧道出来。
 >
 > 全文用 `bjzk.zonekey.com.cn:58382` 这个 broker、operator 账号 `zonekey` / `ddkk1212`
 > 演示，**口令是明文的**——这套东西的定位就是内部运维，别外传。
@@ -13,12 +13,12 @@
    mqtt_cli list            mqtt_cli wake --target ssh --ssh-user root
         ↓                        ↓
    ┌──────────────────────────────────────────┐
-   │  运维机 ──a2_tunnel client──▶ broker ──▶ 设备 │
-   │     127.0.0.1:9931        (公网会合点)   a2_tunnel agent │
+   │  运维机 ──tea_a2 tunnel --role client──▶ broker ──▶ 设备 │
+   │     127.0.0.1:9931        (公网会合点)   tea_a2 tunnel --role agent │
    └──────────────────────────────────────────┘
         ↓
 ③ 运维机起 client      ④ ssh 连进去
-   a2_tunnel --role client   ssh -p 9931 root@127.0.0.1
+   tea_a2 tunnel --role client   ssh -p 9931 root@127.0.0.1
 ```
 
 ---
@@ -28,22 +28,22 @@
 | 要什么 | 从哪来 | 放哪 |
 | --- | --- | --- |
 | `mqtt_cli.py` | 发布包里的 `sched/mqtt_cli.py`（纯标准库，只用 Python 3 就行） | 任意目录 |
-| `a2_tunnel` | 发布包里的 `win_x86_64/a2_tunnel.exe`（Windows）或 `linux_x86_64/a2_tunnel`（Linux） | 任意目录 |
+| `tea_a2` | 发布包里的 `win_x86_64/tea_a2.exe`（Windows）或 `linux_x86_64/tea_a2`（Linux） | 任意目录 |
 
 ```bat
 :: Windows
 copy PKG\sched\mqtt_cli.py .
-copy PKG\win_x86_64\a2_tunnel.exe .
+copy PKG\win_x86_64\tea_a2.exe .
 ```
 
 ```bash
 # Linux
 install -m 755 PKG/sched/mqtt_cli.py ~/bin/mqtt_cli.py
-install -m 755 PKG/linux_x86_64/a2_tunnel ~/bin/a2_tunnel
+install -m 755 PKG/linux_x86_64/tea_a2 ~/bin/tea_a2
 ```
 
-设备那头不用装别的——**设备的 a2 自己会带起侧载**（`a2_tunnel --role agent`），
-但设备的 `a2` 与 `a2_tunnel` 都要 **1.11.0 以上**（`--target ssh` 是 1.11.0 才有的）。
+设备那头不用装别的——**设备的 a2 自己会带起侧载**（`tea_a2 tunnel --role agent`），
+但设备的 `a2` 要 **1.11.0 以上**（`--target ssh` 是 1.11.0 才有的）。
 
 ---
 
@@ -82,7 +82,7 @@ session : 64b9b8b18dc4ac3232eec408e5c949a2
 broker  : bjzk.zonekey.com.cn:58382
 expires : 1800s
 target  : ssh
-next    : a2_tunnel --role client --session 64b9b8b18dc4ac3232eec408e5c949a2 --broker_addr bjzk.zonekey.com.cn:58382 --port 9931
+next    : tea_a2 tunnel --role client --session 64b9b8b18dc4ac3232eec408e5c949a2 --broker_addr bjzk.zonekey.com.cn:58382 --port 9931
 ssh     : ssh -p 9931 root@127.0.0.1
 ```
 
@@ -104,7 +104,7 @@ ssh     : ssh -p 9931 root@127.0.0.1
 ## 四、③ 运维机上起 client
 
 ```bat
-a2_tunnel --role client --session 64b9b8b18dc4ac3232eec408e5c949a2 --broker_addr bjzk.zonekey.com.cn:58382 --port 9931
+tea_a2 tunnel --role client --session 64b9b8b18dc4ac3232eec408e5c949a2 --broker_addr bjzk.zonekey.com.cn:58382 --port 9931
 ```
 
 ![③ client 起隧道](images/tunnel/ssh/03-client.png)
@@ -209,7 +209,7 @@ python3 mqtt_cli.py --broker $BROKER --user zonekey --pass ddkk1212 list
 python3 mqtt_cli.py --broker $BROKER --user zonekey --pass ddkk1212 wake $DEV --target ssh --ssh-user root
 
 # 起 client（端口自己挑）
-a2_tunnel --role client --session <码> --broker_addr $BROKER --port 9931
+tea_a2 tunnel --role client --session <码> --broker_addr $BROKER --port 9931
 
 # 连进去
 ssh -p 9931 root@127.0.0.1
@@ -224,8 +224,8 @@ python3 mqtt_cli.py --broker $BROKER --user zonekey --pass ddkk1212 stop $DEV --
 
 | 症状 | 多半是 | 怎么办 |
 | --- | --- | --- |
-| `wake` 卡在 `starting` | 设备离线，或设备上的侧载起不来 | `list` 看它还在不在；设备上查 `a2_tunnel` 进程 |
-| `wake` 报 `sidecar_too_old` | 设备上的 `a2_tunnel` 版本太老 | 设备侧 `a2_tunnel --version`，要 **1.11.0 以上** |
+| `wake` 卡在 `starting` | 设备离线，或设备上的侧载起不来 | `list` 看它还在不在；设备上查 `tea_a2` 隧道进程（`--role agent`） |
+| `wake` 报 `sidecar_too_old` | 设备上的 `tea_a2 tunnel` 版本太老 | 设备侧 `tea_a2 tunnel --version`，要 **1.11.0 以上** |
 | `wake` 报 `not_allowed` | 设备太老，不认 `target` 字段 | 升级设备；或**不要传 `--target`**（老设备只认空或它自己的地址） |
 | client 起不来 / 一直 `waiting for the other side` | 设备侧那条隧道已经过期或被 stop 了 | 重新 `wake` 一次（**session 码会变**） |
 | `address already in use` | 本地端口被占 | 换 `--port 9932` |
@@ -240,7 +240,7 @@ python3 mqtt_cli.py --broker $BROKER --user zonekey --pass ddkk1212 stop $DEV --
 
 ## 相关文档
 
-- [内网穿透运维手册](ops_manual.md) —— 三件套（tea_a2 / a2_tunnel / a2_broker）整体
-- [a2_tunnel 配置手册](tunnel_sidecar_manual.md) —— 侧载的四种角色、全部参数
+- [内网穿透运维手册](ops_manual.md) —— 两件套（tea_a2 / a2_broker）整体
+- [隧道侧载配置手册](tunnel_sidecar_manual.md) —— 侧载的四种角色、全部参数
 - [a2_broker 配置手册](tunnel_broker_manual.md) —— 公网那台 broker 怎么装、怎么建账号
 - [MQTT 控制通道](mqtt_control.md) —— `mqtt_cli` 这条通道的协议细节

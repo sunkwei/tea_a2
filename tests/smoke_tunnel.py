@@ -36,7 +36,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # not apply to this machine says so instead of failing.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform_gate import skip  # noqa: E402
-from harness import find_binary, find_build, free_port, wait_for_log, wait_for_port
+from harness import (find_binary, find_build, find_tunnel_command, free_port, wait_for_log,
+                     wait_for_port)
 
 FAKE_A2 = """
 import http.server, socketserver, sys
@@ -68,9 +69,9 @@ def check(name, ok, detail=""):
 def main():
     build = find_build(sys.argv[1] if len(sys.argv) > 1 else "")
     broker = find_binary(build, "a2_broker")
-    sidecar = find_binary(build, "a2_tunnel")
+    sidecar = find_tunnel_command(build)
     if not broker or not sidecar:
-        skip("no a2_broker / a2_tunnel in %s" % build)
+        skip("no a2_broker / tea_a2 tunnel in %s" % build)
 
     work = tempfile.mkdtemp(prefix="smoke-tunnel-")
     home = os.path.join(work, "home")
@@ -131,12 +132,12 @@ def main():
 
         # ---- agent 侧载 -------------------------------------------------
         agent_log = os.path.join(work, "agent.log")
-        spawn([sidecar, "--role", "agent", "--broker", "127.0.0.1:%d" % signal_port,
+        spawn(sidecar + ["--role", "agent", "--broker", "127.0.0.1:%d" % signal_port,
                "--stun", "127.0.0.1:%d" % stun_port, "--turn", "127.0.0.1:%d" % stun_port,
                "--tls-pin", pin, "--target", "127.0.0.1:%d" % a2_port,
                "--wait-timeout", "120"], "agent.log")
-        text = wait_for_log(agent_log, r"a2_tunnel --role client --session [0-9a-f]+")
-        match = re.search(r"a2_tunnel --role client --session ([0-9a-f]+)", text)
+        text = wait_for_log(agent_log, r"tea_a2 tunnel --role client --session [0-9a-f]+")
+        match = re.search(r"tea_a2 tunnel --role client --session ([0-9a-f]+)", text)
         check("the agent side prints a session code", bool(match),
               text[-300:] if not match else "")
         if not match:
@@ -147,7 +148,7 @@ def main():
 
         # ---- client 侧载 ------------------------------------------------
         client_log = os.path.join(work, "client.log")
-        good_client, _ = spawn([sidecar, "--role", "client", "--session", session,
+        good_client, _ = spawn(sidecar + ["--role", "client", "--session", session,
                                 "--broker", "127.0.0.1:%d" % signal_port,
                                 "--stun", "127.0.0.1:%d" % stun_port,
                                 "--turn", "127.0.0.1:%d" % stun_port,
@@ -185,7 +186,7 @@ def main():
         time.sleep(1.0)
         bad_pin = "a" * 64
         bad_port = free_port()
-        _, bad_log = spawn([sidecar, "--role", "client", "--session", session,
+        _, bad_log = spawn(sidecar + ["--role", "client", "--session", session,
                             "--broker", "127.0.0.1:%d" % signal_port, "--tls-pin", bad_pin,
                             "--port", str(bad_port), "--wait-timeout", "30"], "badpin.log")
         text = wait_for_log(bad_log, r"not the one that was pinned", seconds=20)
@@ -246,7 +247,7 @@ def main():
 
         # 侧载从同一本账号簿里挑一个账号用
         book_client_log = os.path.join(work, "bookclient.log")
-        spawn([sidecar, "--role", "client", "--session", session,
+        spawn(sidecar + ["--role", "client", "--session", session,
                "--broker", "127.0.0.1:%d" % book2_signal, "--turn-db", book,
                "--port", str(free_port()), "--wait-timeout", "5"], "bookclient.log")
         text = wait_for_log(book_client_log, r"using the TURN account", seconds=20)
@@ -255,7 +256,7 @@ def main():
 
         # 命令行给的账号比账号簿里的优先
         flag_client_log = os.path.join(work, "flagclient.log")
-        spawn([sidecar, "--role", "client", "--session", session,
+        spawn(sidecar + ["--role", "client", "--session", session,
                "--broker", "127.0.0.1:%d" % book2_signal, "--turn-db", book,
                "--turn-user", "bob", "--turn-pass", "x",
                "--port", str(free_port()), "--wait-timeout", "5"], "flagclient.log")
@@ -327,7 +328,7 @@ def main():
         with open(os.path.join(conf_dir, "broker.txt"), "w", encoding="utf-8") as handle:
             handle.write("address=127.0.0.1:%d\npin=%s\n" % (signal_port, pin))
         conf_log = os.path.join(work, "conf.log")
-        spawn([sidecar, "--role", "client", "--session", session,
+        spawn(sidecar + ["--role", "client", "--session", session,
                "--tls-pin", pin, "--port", str(free_port()), "--wait-timeout", "5"],
               "conf.log")
         text = wait_for_log(conf_log, r"client side, room", seconds=20)

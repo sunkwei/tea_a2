@@ -304,12 +304,11 @@ void print_usage() {
                   "                             0 = never)\n"
                   "  --print-registration       print the registration name and exit\n"
                   "\n"
-                  "Tunnel (the merged a2_tunnel; formerly a separate executable)\n"
+                  "Tunnel (built into this binary)\n"
                   "  tea_a2 tunnel --role agent|client|desktop|control [options]\n"
-                  "                             run the tunnel sidecar: the same command line\n"
-                  "                             as a2_tunnel (run `tea_a2 tunnel --help` for\n"
-                  "                             every option). `tea_a2 --role ...` and being\n"
-                  "                             invoked as a2_tunnel are accepted as well.\n"
+                  "                             run the tunnel sidecar (run `tea_a2 tunnel\n"
+                  "                             --help` for every option). The bare\n"
+                  "                             `tea_a2 --role ...` form is accepted too.\n"
                   "\n"
                   "Workspaces\n"
                   "  --workspace <path>         register a workspace (repeatable)\n"
@@ -426,27 +425,15 @@ int tea_agent_main(int argc, char** argv) {
   }
   attach_parent_console();
 #ifdef TEA_AGENT_WITH_TUNNEL
-  // The tunnel sidecar lives in this binary too now: `tea_a2 tunnel ...`
-  // runs the same program as the old a2_tunnel. The old name works as the
-  // program name (if this binary is copied to a2_tunnel(.exe)), and the bare
-  // --role option is recognised as well so an existing a2_tunnel command
-  // line only has to swap the executable name.
+  // The tunnel sidecar is built into this binary: `tea_a2 tunnel ...` runs
+  // it. The bare --role option is recognised too so a tunnel command line
+  // does not need the word `tunnel`.
   {
     bool tunnel_mode = false;
     bool skip_tunnel_word = false;
-    if (argc >= 2 && argv[1] != nullptr) {
-      const std::string first = argv[1];
-      if (first == "tunnel" || first == "a2_tunnel") {
-        tunnel_mode = true;
-        skip_tunnel_word = true;
-      }
-    }
-    if (!tunnel_mode && argc > 0 && argv[0] != nullptr) {
-      std::string self = argv[0];
-      const std::size_t slash = self.find_last_of("/\\");
-      if (slash != std::string::npos) self = self.substr(slash + 1);
-      self = to_lower(self);
-      if (self == "a2_tunnel" || self == "a2_tunnel.exe") tunnel_mode = true;
+    if (argc >= 2 && argv[1] != nullptr && std::string(argv[1]) == "tunnel") {
+      tunnel_mode = true;
+      skip_tunnel_word = true;
     }
     if (!tunnel_mode) {
       for (int i = 1; i < argc; ++i) {

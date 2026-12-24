@@ -16,7 +16,7 @@
 #
 # 包里有什么：
 #   install.sh                    安装脚本（makeself 的启动脚本）
-#   payload/linux_x86_64/         a2 + a2_tunnel + tea_agent.buildinfo
+#   payload/linux_x86_64/         a2 + tea_agent.buildinfo
 #   payload/linux_aarch64/        同上（arm64）
 #   payload/release_deploy.py     自动升级用的部署脚本（与现场同款）
 #   payload/a2_auto_update.sh     自动升级包装脚本（systemd 那套）
@@ -121,7 +121,6 @@ for arch in linux_x86_64 linux_aarch64; do
     # 包里的 agent 叫 tea_a2，现场装成 a2（单元名也是 a2；release_deploy 的
     # detect_agent_name 看到目录里有 a2 就一直沿用这个名字）
     install -m 755 "$src/tea_a2"      "$STAGE/payload/$arch/a2"
-    install -m 755 "$src/a2_tunnel"   "$STAGE/payload/$arch/a2_tunnel"
     install -m 644 "$STAGE/unz/tea_agent.buildinfo" "$STAGE/payload/$arch/tea_agent.buildinfo"
 done
 

@@ -1,6 +1,6 @@
-# 内网穿透运维手册：a2_broker + tea_a2 + a2_tunnel
+# 内网穿透运维手册：a2_broker + tea_a2
 
-> **适用版本**：tea_a2 / a2_tunnel / a2_broker **1.8.2**（协议向后兼容 1.8.x）。
+> **适用版本**：tea_a2 / a2_broker **1.8.2**（协议向后兼容 1.8.x）。
 > **读者**：客户现场的运维/实施同事，以及需要在外面访问内网设备的我们自己人。
 > **目标**：读完这一篇，你能独立完成「公网 broker → 内网设备 → 运维机」的部署、
 > 日常使用、排错和升级；知道每一步在做什么、失败了先看哪里。
@@ -14,21 +14,21 @@
 
 | 想做什么 | 去哪一节 |
 | --- | --- |
-| 先搞懂三个程序分别是什么 | [1. 三个程序与整体结构](#1-三个程序与整体结构) |
+| 先搞懂两个程序分别是什么 | [1. 两个程序与整体结构](#1-两个程序与整体结构) |
 | 看整体网络图、端口图 | [1.4 整体网络结构图](#14-整体网络结构图) |
 | **三分钟跑通一遍** | [2. 三分钟部署实例](#2-三分钟部署实例) |
 | 装设备上的 a2、配 MQTT、配模型 | [3. tea_a2 使用详解](#3-tea_a2-使用详解) |
-| 在设备/运维机上起隧道、远程桌面 | [4. a2_tunnel 使用详解](#4-a2_tunnel-使用详解) |
-| **照着做：从运维机 ssh 进内网设备** | [《用 a2_tunnel 搭一条 SSH 隧道》](a2_tunnel搭建ssh隧道.md) |
+| 在设备/运维机上起隧道、远程桌面 | [4. tea_a2 tunnel 使用详解](#4-tea_a2 tunnel-使用详解) |
+| **照着做：从运维机 ssh 进内网设备** | [《用 tea_a2 tunnel 搭一条 SSH 隧道》](tea_a2搭建ssh隧道.md) |
 | 装公网 broker、开端口、管账号 | [5. a2_broker 使用详解](#5-a2_broker-使用详解) |
-| 已经有 ssh 了，还要不要用隧道 | [1.6 对比：ssh -L 还是 a2_tunnel](#16-对比ssh--l-还是-a2_tunnel) |
+| 已经有 ssh 了，还要不要用隧道 | [1.6 对比：ssh -L 还是 tea_a2 tunnel](#16-对比ssh--l-还是-tea_a2 tunnel) |
 | 出问题了按症状查 | [6. 端到端场景与排错](#6-端到端场景与排错) |
 | 查端口 / 路径 / 命令 | [7. 附录：速查表](#7-附录速查表) |
 
 **先记住三句话**：
 
 1. **tea_a2 是被访问的那台机器上的 agent**，默认只监听 `127.0.0.1:8383`，它自己不知道隧道存在。
-2. **a2_tunnel 是隧道两端的小进程**：设备上跑 `agent`，运维机上跑 `client`，中间靠 session 码配对。
+2. **`tea_a2 tunnel` 是隧道两端的小进程**：设备上跑 `agent`，运维机上跑 `client`，中间靠 session 码配对。
 3. **a2_broker 是公网上的会合点**：STUN + TURN + 信令（+ 可选 MQTT 控制通道），是唯一需要公网 IP 的角色。
 
 > 下文的 `a2` 就是 `tea_a2`（发布包里的文件名）；现场常把它软链成 `~/bin/a2`。
@@ -36,7 +36,7 @@
 
 ---
 
-## 1. 三个程序与整体结构
+## 1. 两个程序与整体结构
 
 ### 1.1 tea_a2（a2 本体）
 
@@ -56,7 +56,7 @@
 它在隧道里的角色是**被访问的服务**：
 
 ```
-浏览器/curl ──HTTP──▶ a2_tunnel agent ──HTTP──▶ 127.0.0.1:8383 (tea_a2)
+浏览器/curl ──HTTP──▶ tea_a2 tunnel agent ──HTTP──▶ 127.0.0.1:8383 (tea_a2)
 ```
 
 所以：
@@ -65,13 +65,11 @@
 - 隧道断了、broker 挂了，a2 照常在本机工作；
 - 通过隧道访问时，你用的是**设备本机的 a2**，不是运维机上的 a2。
 
-### 1.2 a2_tunnel（隧道侧载 / sidecar）
+### 1.2 tea_a2 tunnel（隧道侧载 / sidecar）
 
-一句话：**把一头收到的字节原样送到另一头的单二进制小进程**。它不是 a2 的一部分，
-a2 停了它也可以单独跑；它挂了 a2 也不受影响。
-
-> **合并说明**：这份功能现在也已编进 `tea_a2`：用 `tea_a2 tunnel --role ...`
-> 运行同样的命令；`a2_tunnel` 可执行文件继续保留作兼容入口（旧脚本不用改）。
+一句话：**把一头收到的字节原样送到另一头的单二进制小进程**。它已经编进 `tea_a2`，
+用 `tea_a2 tunnel --role ...` 启动；`tea_a2` 正常服务时不会运行隧道模式，a2 停了也不影响
+另一端的隧道进程独立运行。
 
 它有四个角色：
 
@@ -87,9 +85,9 @@ a2 停了它也可以单独跑；它挂了 a2 也不受影响。
 **一次隧道只有一个东西需要在两边传递：session 码。**
 
 ```
-设备：a2_tunnel --role agent
+设备：tea_a2 tunnel --role agent
       → sidecar: ready. ... session 43910a0ab1600dc462b072114fe90132
-运维：a2_tunnel --role client --session 43910a0ab1600dc462b072114fe90132
+运维：tea_a2 tunnel --role client --session 43910a0ab1600dc462b072114fe90132
 ```
 
 session 码同时派生**房间名**和**房间令牌**；谁拿到码谁就能进这个房间。
@@ -132,7 +130,7 @@ session 码同时派生**房间名**和**房间令牌**；谁拿到码谁就能�
 - TURN 账号保护的是中继带宽，和 MQTT 账号是两张表，**不能互相登录**。
 
 broker 是唯一站在公网上的组件，所以它也是唯一需要认真做防火墙、容量和备份的组件。
-现网默认的 broker 是 **103.232.92.54:8382**（`a2_tunnel` 不写 `--broker` 时就用它）；
+现网默认的 broker 是 **103.232.92.54:8382**（`tea_a2 tunnel` 不写 `--broker` 时就用它）；
 自己部署时换成你的 VPS 地址即可。
 
 ### 1.4 整体网络结构图
@@ -148,7 +146,7 @@ broker 是唯一站在公网上的组件，所以它也是唯一需要认真做�
 | --- | --- | --- | --- |
 | ① | 运维 CLI → broker | MQTT over TLS，TCP 8382 | `list` / `wake` / `stop` / `status`，发到 `mt_control/<注册名>/cmd` |
 | ② | 设备 a2 → broker | MQTT over TLS，TCP 8382 | 注册（retained）+ 订阅自己的 cmd；断开时用 will 标 offline |
-| ③ | a2 → 本机 agent | 进程拉起 | 收到 `tunnel.start` 后启动 `a2_tunnel --role agent`，从 stdout 抓 session 码 |
+| ③ | a2 → 本机 agent | 进程拉起 | 收到 `tunnel.start` 后启动 `tea_a2 tunnel --role agent`，从 stdout 抓 session 码 |
 | ④ | 运维 client → broker | 信令 over TLS，TCP 8382 | 用 session 码进房间，交换 ICE/SDP |
 | ⑤ | 设备 agent → broker | 信令 over TLS，TCP 8382 | 同一个房间的另一侧 |
 | ⑥ | 运维 client ↔ 设备 agent | WebRTC 数据通道（DTLS） | HTTP/SSE 字节；desktop 时还有 screen 通道 |
@@ -164,13 +162,13 @@ broker 是唯一站在公网上的组件，所以它也是唯一需要认真做�
 
 | 姿势 | 设备需要什么 | 谁发起 | session 码怎么到运维手上 | 适合 |
 | --- | --- | --- | --- | --- |
-| **A. 现场起 agent** | 人工在设备上跑 `a2_tunnel --role agent` | 设备侧 | 现场人员把命令行念/发给运维 | 临时排障、没有 MQTT 的环境 |
+| **A. 现场起 agent** | 人工在设备上跑 `tea_a2 tunnel --role agent` | 设备侧 | 现场人员把命令行念/发给运维 | 临时排障、没有 MQTT 的环境 |
 | **B. MQTT 召唤**（推荐） | a2 常驻并带 `--mqtt ...` | 运维侧 | `mqtt_cli.py wake` 自动打印 | 设备无人值守、需要随时召唤 |
 | **C. 微信 `/tunnel`** | 设备上跑着微信 bot | 运维/用户发微信 | bot 回复一条命令 | 人不在电脑前、只有手机 |
 
 三种姿势的**隧道本身完全一样**，区别只在「谁把 agent 拉起来、码怎么传」。
 
-### 1.6 对比：ssh -L 还是 a2_tunnel
+### 1.6 对比：ssh -L 还是 tea_a2 tunnel
 
 > 运维同事都会 `ssh -L`，那就得说清楚：**这俩不是替代关系，而是两种不同的「怎么连到设备」**。
 > 先看结论，再看细节。
@@ -178,18 +176,18 @@ broker 是唯一站在公网上的组件，所以它也是唯一需要认真做�
 **一句话结论**
 
 - **设备上能 ssh 进去（能开 22 端口、或者有堡垒机/VPN）** → 用 `ssh -L`。零部署成本、身份可审计，是首选。
-- **设备在客户内网、不能开入站端口、没有 sshd、或者要「无人值守地随时召唤」** → 用 `a2_tunnel`。它只要求设备**能主动 outbound**。
+- **设备在客户内网、不能开入站端口、没有 sshd、或者要「无人值守地随时召唤」** → 用 `tea_a2 tunnel`。它只要求设备**能主动 outbound**。
 
 #### 1.6.1 两条路走的是同一段路
 
-`a2_tunnel` 的 client 侧在本机开的那个 `127.0.0.1:9931`，**就是一个字节透明的 TCP 转发**
+`tea_a2 tunnel` 的 client 侧在本机开的那个 `127.0.0.1:9931`，**就是一个字节透明的 TCP 转发**
 （一条数据通道上按连接 id 复用多路 TCP 流），和 `ssh -L` 的本地端口是同一个角色：
 
 ```bash
 # ssh -L：本地 9931 → 设备的 127.0.0.1:8383
 ssh -L 9931:127.0.0.1:8383 user@device
-# a2_tunnel：本地 9931 → 设备的 127.0.0.1:8383（中间隔着 broker/ICE）
-a2_tunnel --role client --session <码>
+# tea_a2 tunnel：本地 9931 → 设备的 127.0.0.1:8383（中间隔着 broker/ICE）
+tea_a2 tunnel --role client --session <码>
 ```
 
 所以**用法完全一样**：浏览器开 `http://127.0.0.1:9931/`、`curl http://127.0.0.1:9931/api/health`，
@@ -198,9 +196,9 @@ a2_tunnel --role client --session <码>
 
 #### 1.6.2 逐项对比
 
-| 维度 | `ssh -L` | `a2_tunnel` |
+| 维度 | `ssh -L` | `tea_a2 tunnel` |
 | --- | --- | --- |
-| 设备侧要装什么 | **sshd**（很多嵌入式设备、Windows 工控机没有） | 两个二进制（`tea_a2` + `a2_tunnel`），随包发布 |
+| 设备侧要装什么 | **sshd**（很多嵌入式设备、Windows 工控机没有） | 一个二进制（`tea_a2`，含隧道侧载），随包发布 |
 | 网络方向 | 需要**能连到设备的 22**（直连 / 堡垒机 / VPN） | 只需要设备**主动 outbound** 到 broker（8382/TCP、3478/UDP）；**客户网络不暴露任何入站端口** |
 | 认证 | **账号 + 密钥**：有身份、有权限、每次登录有审计（sshd 日志） | **session 码即钥匙**：谁拿到码谁能进，没有用户身份 |
 | 加密 | SSH 端到端 | 数据通道 DTLS 端到端（broker 只转发密文）；信令走 TLS；房间令牌是唯一的门 |
@@ -218,16 +216,16 @@ a2_tunnel --role client --session <码>
 | 现场情况 | 选哪个 | 理由 |
 | --- | --- | --- |
 | 设备有 sshd，运维能直接 ssh | **ssh -L** | 最省事、身份清楚、路径最短 |
-| 设备没有 sshd（嵌入式/工控机/客户定制系统） | **a2_tunnel** | 不依赖 sshd |
-| 客户不允许在设备上开入站端口 | **a2_tunnel** | 只出站，不暴露 22 |
-| 设备在多层 NAT 后面，没有公网入口也没有 VPN | **a2_tunnel** | 靠 STUN 打洞 + TURN 中继 |
+| 设备没有 sshd（嵌入式/工控机/客户定制系统） | **tea_a2 tunnel** | 不依赖 sshd |
+| 客户不允许在设备上开入站端口 | **tea_a2 tunnel** | 只出站，不暴露 22 |
+| 设备在多层 NAT 后面，没有公网入口也没有 VPN | **tea_a2 tunnel** | 靠 STUN 打洞 + TURN 中继 |
 | 客户已有堡垒机 / VPN / 零信任接入 | **ssh -L**（经堡垒机） | 复用现有合规通道，别再开一条新链路 |
-| 设备无人值守，随时可能要连进去 | **a2_tunnel**（MQTT 召唤） | 不需要现场配合 |
-| 要看设备屏幕、动鼠标 | **a2_tunnel**（desktop/control） | 隧道自带 screen 通道 |
-| 客户审计要求「谁在什么时候连了哪台设备」 | **ssh -L** | a2_tunnel 只有一把共享的码 |
+| 设备无人值守，随时可能要连进去 | **tea_a2 tunnel**（MQTT 召唤） | 不需要现场配合 |
+| 要看设备屏幕、动鼠标 | **tea_a2 tunnel**（desktop/control） | 隧道自带 screen 通道 |
+| 客户审计要求「谁在什么时候连了哪台设备」 | **ssh -L** | tea_a2 tunnel 只有一把共享的码 |
 
 > 经验法则：**先把 ssh -L 当默认**。只有当 ssh 这条路走不通（没 sshd / 开不了端口 / 到不了），
-> 或者需要「远程召唤、无人值守」时，再上 a2_tunnel。两者也可以并存（见下）。
+> 或者需要「远程召唤、无人值守」时，再上 tea_a2 tunnel。两者也可以并存（见下）。
 
 #### 1.6.4 两者混用
 
@@ -236,21 +234,21 @@ a2_tunnel --role client --session <码>
 ```bash
 # 运维机：先 ssh 到 VPS，把 broker 的 8382 拉到本地
 ssh -N -L 18382:broker.internal:8382 vps
-a2_tunnel --role client --session <码> --broker 127.0.0.1:18382
+tea_a2 tunnel --role client --session <码> --broker 127.0.0.1:18382
 
 # 设备侧同理：设备自己 outbound 一条 ssh 隧道到 broker
 ssh -N -L 18382:broker.internal:8382 vps
-a2_tunnel --role agent --broker 127.0.0.1:18382
+tea_a2 tunnel --role agent --broker 127.0.0.1:18382
 ```
 
-**② 在 a2_tunnel 隧道里跑 ssh**（现在是默认路径：`--target auto` 先看 22 上有没有 sshd）
+**② 在 tea_a2 tunnel 隧道里跑 ssh**（现在是默认路径：`--target auto` 先看 22 上有没有 sshd）
 ：
 
 ```bash
 # 设备侧：默认 auto —— 22 上有 ssh 就带 ssh，没有就退回 a2
-a2_tunnel --role agent
+tea_a2 tunnel --role agent
 # 想「必须是 ssh、不许退回 a2」，就把它写死：
-a2_tunnel --role agent --target ssh          # 或 --target ssh:2222 / --ssh-port 2222
+tea_a2 tunnel --role agent --target ssh          # 或 --target ssh:2222 / --ssh-port 2222
 
 # 运维机：照常 ssh，只是主机和端口换成本地的
 ssh -p 9931 qdbot@127.0.0.1
@@ -266,12 +264,12 @@ curl http://127.0.0.1:18383/api/health
 - 多台设备都连 9931 会撞 `known_hosts`（`[127.0.0.1]:9931` 的主机密钥每台不同）→ 给每台一个别名：
   `ssh -o HostKeyAlias=device31 -p 9931 qdbot@127.0.0.1`，或干脆每台换一个 `--port`。
 
-**③ 想让一台机器同时用两种方式**：ssh 走公司堡垒机（合规），a2_tunnel 走隧道做远程桌面，
-互不干扰——它们只是各自占一个本地端口（`ssh -L 9931` 与 `a2_tunnel --port 9932`）。
+**③ 想让一台机器同时用两种方式**：ssh 走公司堡垒机（合规），tea_a2 tunnel 走隧道做远程桌面，
+互不干扰——它们只是各自占一个本地端口（`ssh -L 9931` 与 `tea_a2 tunnel --port 9932`）。
 
-#### 1.6.5 什么时候**不要**用 a2_tunnel
+#### 1.6.5 什么时候**不要**用 tea_a2 tunnel
 
-- 客户有等保/审计要求，要**逐用户身份**追溯 → 用 ssh（a2_tunnel 的码是「谁拿都能用」）；
+- 客户有等保/审计要求，要**逐用户身份**追溯 → 用 ssh（tea_a2 tunnel 的码是「谁拿都能用」）；
 - 只是临时看一眼、且 ssh 能通 → 一条 `ssh -L` 就行，别为一个端口起一套 broker；
 - 要传大文件/跑 rsync 批处理 → 直接 `scp/rsync over ssh`，别让隧道中继去扛带宽
   （中继流量要算 VPS 出口的）。
@@ -288,11 +286,11 @@ curl http://127.0.0.1:18383/api/health
 | 角色 | 机器 | 地址 | 跑什么 |
 | --- | --- | --- | --- |
 | 公网 | VPS | `203.0.113.10` | `a2_broker` |
-| 内网 | 客户设备 | `192.168.1.50` | `tea_a2` + `a2_tunnel` |
-| 运维 | 你的笔记本 | 任意 | `a2_tunnel` + `mqtt_cli.py` |
+| 内网 | 客户设备 | `192.168.1.50` | `tea_a2` |
+| 运维 | 你的笔记本 | 任意 | `tea_a2` + `mqtt_cli.py` |
 
 > 下面把发布包解压后的平台目录记作 `PKG/`（例如 `tea_a2-1.8.2/linux_x86_64`）。
-> 三个二进制必须**放在同一目录**（a2 会从自己旁边找 `a2_tunnel`）。
+> `tea_a2` 与 `tea_agent.buildinfo` 放在同一目录；隧道侧载已编进 `tea_a2` 自身。
 
 ### 2.2 第 0 分钟：broker 起来并建账号
 
@@ -387,7 +385,6 @@ systemctl --user status a2_broker
 ```bash
 mkdir -p ~/bin
 install -m 755 PKG/tea_a2   ~/bin/tea_a2
-install -m 755 PKG/a2_tunnel ~/bin/a2_tunnel
 install -m 644 tea_agent.buildinfo ~/bin/tea_agent.buildinfo   # 与二进制同目录
 
 # 1) 先算出注册名（这一步不连 broker，也不启动服务）
@@ -422,10 +419,10 @@ install -m 644 tea_agent.buildinfo ~/bin/tea_agent.buildinfo   # 与二进制同
 ### 2.4 第 2 分钟：运维机召唤并接上
 
 运维机上（`mqtt_cli.py` 在发布包的 `sched/` 里，单文件、纯标准库；
-`a2_tunnel` 也放一份，下面要用）：
+`tea_a2 tunnel` 也放一份，下面要用）：
 
 ```bash
-install -m 755 PKG/a2_tunnel ~/bin/a2_tunnel
+install -m 755 PKG/tea_a2 ~/bin/tea_a2
 
 export TEA_MQTT_USER=ops
 export TEA_MQTT_PASS='<运维口令>'
@@ -447,14 +444,14 @@ state   : ready
 session : 41b457649298c7ef027e6f6aa4567034
 broker  : 203.0.113.10:8382
 expires : 1800s
-next    : a2_tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --port 9931
+next    : tea_a2 tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 --port 9931
           (every tunnel needs its own --port: 9931, 9932, ...)
 ```
 
 照最后一行跑（**端口自己定**，每条隧道一个）：
 
 ```bash
-a2_tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 \
+tea_a2 tunnel --role client --session 41b457649298c7ef027e6f6aa4567034 \
   --broker 203.0.113.10:8382 --port 9931
 ```
 
@@ -494,7 +491,7 @@ python3 sched/mqtt_cli.py --broker 203.0.113.10:8382 status \
 | --- | --- | --- |
 | `mqtt_cli list` 空 | 设备没注册上：账号错 / 注册名错 / `--mqtt` 参数不全 | 设备上 `curl -s 127.0.0.1:8383/api/status` 看 `mqtt.connected` 和 `mqtt.name` |
 | 设备日志 `closed by the broker` | 账号能登录，但订阅被 ACL 拒：注册名和账号不匹配 | 确认用 `--print-registration` 得到的完整名字；账号只决定能不能登录，不绑定设备 |
-| `wake` 超时，设备没回执 | 设备在线但 a2 旁边没有 `a2_tunnel` | 把 `a2_tunnel` 放到 **a2 真实二进制所在目录**（不是软链所在目录） |
+| `wake` 超时，设备没回执 | 设备在线但 a2 旁边没有 `tea_a2 tunnel` | 把 `tea_a2 tunnel` 放到 **a2 真实二进制所在目录**（不是软链所在目录） |
 
 ---
 
@@ -502,16 +499,15 @@ python3 sched/mqtt_cli.py --broker 203.0.113.10:8382 status \
 
 ### 3.1 安装与目录布局
 
-发布包解压后是这样（平台目录里只有三个二进制）：
+发布包解压后是这样（平台目录里有两个二进制）：
 
 ```text
 tea_a2-1.8.2/
 ├── linux_x86_64/
-│   ├── tea_a2          # a2 本体（静态链接）
-│   ├── a2_tunnel       # 侧载
+│   ├── tea_a2          # a2 本体（含隧道侧载，静态链接）
 │   └── a2_broker       # 公网 broker
 ├── linux_aarch64/      # 同上，aarch64
-├── win_x86_64/         # tea_a2.exe / a2_tunnel.exe / a2_broker.exe
+├── win_x86_64/         # tea_a2.exe / a2_broker.exe
 ├── sched/              # 队列、微信/Telegram、mqtt_cli.py 等 Python 工具
 ├── scripts/            # systemd 模板、构建脚本
 ├── docs/               # 手册
@@ -522,7 +518,6 @@ tea_a2-1.8.2/
 
 ```bash
 install -m 755 PKG/tea_a2         ~/bin/tea_a2
-install -m 755 PKG/a2_tunnel      ~/bin/a2_tunnel
 install -m 644 tea_agent.buildinfo ~/bin/tea_agent.buildinfo
 ```
 
@@ -530,15 +525,13 @@ install -m 644 tea_agent.buildinfo ~/bin/tea_agent.buildinfo
 > `version` 和 `git_hash`；没有它也能跑，但 `--version`/`/api/status` 里的 commit 是空的，
 > 排障时无法确认现场到底是哪个构建。
 
-> **a2_tunnel 也必须放在 a2 真实二进制旁边**。Linux 上 `/proc/self/exe` 会解析软链，
-> 所以如果 `~/bin/a2` 是 `~/a2/bin/tea_a2` 的软链，`a2_tunnel` 要放在 `~/a2/bin/`，
-> 而不是 `~/bin/`。
+> 隧道侧载已经编进 `tea_a2` 本身，不再需要把第二个二进制放到 `~/a2/bin/`。
 
 **版本自检**：
 
 ```bash
 ~/bin/tea_a2 --version        # tea_agent 1.8.2
-~/bin/a2_tunnel --version     # a2_tunnel 1.8.2
+~/bin/tea_a2 tunnel --version     # tea_a2 tunnel 1.8.2
 ~/bin/a2_broker --version     # a2_broker 1.8.2
 cat ~/bin/tea_agent.buildinfo # version=1.8.2 / commit=...
 ```
@@ -745,7 +738,7 @@ curl -s http://127.0.0.1:8383/api/chat/turns
 #### 3.5.1 它解决什么问题
 
 设备在客户内网、没有人守着，运维也不需要 ssh 进去。a2 主动连到公网 broker，
-保持一条 MQTT 长连接；运维发一条 `tunnel.start`，a2 自己拉起 `a2_tunnel --role agent`，
+保持一条 MQTT 长连接；运维发一条 `tunnel.start`，a2 自己拉起 `tea_a2 tunnel --role agent`，
 把 session 码回执出来。
 
 **它只做三件事**：`tunnel.start` / `tunnel.stop` / `status`。其它动作一律
@@ -804,7 +797,7 @@ curl -s http://127.0.0.1:8383/api/status | python3 -m json.tool
 ```
 mqtt: connected to 203.0.113.10:8382 as plant-a-01@...
 mqtt: command wake-... action=tunnel.start
-mqtt: tunnel.start: spawning /home/.../a2_tunnel (target 127.0.0.1:8383, wait 1800s)
+mqtt: tunnel.start: spawning /home/.../tea_a2 tunnel (target 127.0.0.1:8383, wait 1800s)
 mqtt: tunnel.start: state=ready
 ```
 
@@ -890,12 +883,12 @@ replaces the old one）。所以：
 **多人要用的三种做法**：
 
 1. **串行用**（最省事）：共用一条隧道，谁用完谁 `tunnel.stop`，下一个重新 `wake`；
-2. **各开各的**（真隔离）：每人手工起一条——设备侧 `a2_tunnel --role agent --wait-timeout 1800`
+2. **各开各的**（真隔离）：每人手工起一条——设备侧 `tea_a2 tunnel --role agent --wait-timeout 1800`
    （可以起多个，见 [3.5.6](#356-一台设备上能同时开几条隧道)），运维侧各自 `--port 9931` /
    `--port 9932`（默认端口会撞）；代价是每个侧载都占 broker 的一个中继分配；
 3. **要审计**：给不同的人不同的 **MQTT operator 账号**（按人分，离职即 `enabled=0`），
    这样能控制**谁能召唤**；但隧道内部的操作仍然查不出人 —— 真要逐人审计，用
-   [1.6](#16-对比ssh--l-还是-a2_tunnel) 里的 `ssh -L`（账号 + 密钥，sshd 那边有日志），
+   [1.6](#16-对比ssh--l-还是-tea_a2 tunnel) 里的 `ssh -L`（账号 + 密钥，sshd 那边有日志），
    或者每人一台设备 / 一个 a2 实例。
 
 ### 3.6 把 a2 装成 systemd 服务（设备侧）
@@ -955,8 +948,6 @@ cp ~/bin/tea_a2 ~/bin/tea_a2.bak-$(date +%Y%m%d-%H%M%S)
 # 3) 原子替换（mv 而不是 cp：cp 会 ETXTBSY）
 install -m 755 PKG/tea_a2 /tmp/tea_a2.new
 mv /tmp/tea_a2.new ~/bin/tea_a2
-install -m 755 PKG/a2_tunnel /tmp/a2_tunnel.new
-mv /tmp/a2_tunnel.new ~/bin/a2_tunnel
 install -m 644 tea_agent.buildinfo ~/bin/tea_agent.buildinfo
 
 # 4) 重启
@@ -1050,19 +1041,19 @@ TEA_LOG_KEEP=3
 
 ---
 
-## 4. a2_tunnel 使用详解
+## 4. tea_a2 tunnel 使用详解
 
 ### 4.1 安装与放置
 
 | 机器 | 需要什么 | 放哪 |
 | --- | --- | --- |
-| 内网设备 | `a2_tunnel` | **与 a2 真实二进制同目录**（MQTT 召唤要靠它） |
-| 运维机 | `a2_tunnel` | 任意目录，建议 `~/bin` 或 `/usr/local/bin` |
+| 内网设备 | `tea_a2` | 任意目录，建议 `~/bin`（隧道功能已内置） |
+| 运维机 | `tea_a2` | 任意目录，建议 `~/bin` 或 `/usr/local/bin` |
 | 公网 VPS | 不需要（broker 是另一个二进制） | — |
 
 ```bash
-install -m 755 PKG/a2_tunnel ~/bin/a2_tunnel
-a2_tunnel --version
+install -m 755 PKG/tea_a2 ~/bin/tea_a2
+tea_a2 tunnel --version
 ```
 
 **一个文件就是全部**：没有配置文件必须存在，没有 Python/动态库依赖（Linux 静态构建）。
@@ -1072,7 +1063,7 @@ a2_tunnel --version
 #### 4.2.1 手工起
 
 ```bash
-a2_tunnel --role agent
+tea_a2 tunnel --role agent
 ```
 
 输出：
@@ -1083,17 +1074,17 @@ sidecar: ready. Waiting in room "s43910a0a" for the other side.
   room token    : 43910a0ab1600dc462b072114fe90132
   target        : 127.0.0.1:8383
   give this to whoever connects from the outside:
-      a2_tunnel --role client --session 43910a0ab1600dc462b072114fe90132
+      tea_a2 tunnel --role client --session 43910a0ab1600dc462b072114fe90132
   giving up in 300 seconds if nobody connects.
 ```
 
-把最后那条 `a2_tunnel --role client --session ...` 发给运维。**只发这一条**，
+把最后那条 `tea_a2 tunnel --role client --session ...` 发给运维。**只发这一条**，
 房间名和令牌都在码里。
 
 #### 4.2.2 目标不是默认的 8383
 
 ```bash
-a2_tunnel --role agent --target 127.0.0.1:9000
+tea_a2 tunnel --role agent --target 127.0.0.1:9000
 ```
 
 `--target` 可以是 `host:port`，也可以是域名（1.2.1 起）。
@@ -1101,7 +1092,7 @@ a2_tunnel --role agent --target 127.0.0.1:9000
 #### 4.2.3 只要一个终端，不要 a2
 
 ```bash
-a2_tunnel --role agent --target terminal
+tea_a2 tunnel --role agent --target terminal
 ```
 
 设备上会开一个真实 shell（Linux pty / Windows ConPTY），外面用 client 连上后
@@ -1126,7 +1117,7 @@ a2_tunnel --role agent --target terminal
 
 | 方式 | 命令 |
 | --- | --- |
-| 手工 | `a2_tunnel --role agent` |
+| 手工 | `tea_a2 tunnel --role agent` |
 | MQTT 召唤 | a2 收到 `tunnel.start` 后自动拉起，session 从 stdout 抓 |
 | 微信 bot | 给 bot 发 `/tunnel`，它回一条 client 命令 |
 | systemd（不推荐常驻） | 只在确实需要 7×24 可连时用 `--wait-timeout 0` |
@@ -1137,7 +1128,7 @@ a2_tunnel --role agent --target terminal
 ### 4.3 client 侧（运维机）
 
 ```bash
-a2_tunnel --role client --session <码>
+tea_a2 tunnel --role client --session <码>
 ```
 
 输出（关键三行）：
@@ -1159,7 +1150,7 @@ curl -s http://127.0.0.1:9931/api/health
 #### 4.3.1 换端口
 
 ```bash
-a2_tunnel --role client --session <码> --port 9494
+tea_a2 tunnel --role client --session <码> --port 9494
 ```
 
 端口被占时日志会直接说 `cannot listen on 127.0.0.1:9931`；用
@@ -1168,7 +1159,7 @@ a2_tunnel --role client --session <码> --port 9494
 #### 4.3.2 让同网段别的机器也能用
 
 ```bash
-a2_tunnel --role client --session <码> --host 0.0.0.0 --port 9931
+tea_a2 tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 ```
 
 > ⚠️ 代理转过去的是设备 a2 的**完整 API**（包括不需要令牌的 `/api/chat`），
@@ -1198,8 +1189,8 @@ a2_tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 
 | 角色 | 跑在哪 | 命令 |
 | --- | --- | --- |
-| `desktop` | 设备 | `a2_tunnel --role desktop` |
-| `control` | 运维机 | `a2_tunnel --role control --session <码>` |
+| `desktop` | 设备 | `tea_a2 tunnel --role desktop` |
+| `control` | 运维机 | `tea_a2 tunnel --role control --session <码>` |
 
 浏览器打开 **`http://127.0.0.1:9932/`**（`--viewer-port` 可改）。
 
@@ -1242,7 +1233,7 @@ pin=<broker 启动时打印的 sha256 指纹，可选>
 （默认 = 本机默认路由地址 + 信令端口）。它会被 broker 盖进 MQTT 唤醒命令与 answer，设备侧载和
 运维机的 `next` 行都用同一个地址——公网映射变了只改 broker 一处。broker 在内网、映射到公网时**必须**写。
 
-> ⚠️ 用域名时注意侧载的 DNS：静态编译的 `a2_tunnel` 会把自己钉在 glibc 内置的 `files dns` 上
+> ⚠️ 用域名时注意侧载的 DNS：静态编译的 `tea_a2 tunnel` 会把自己钉在 glibc 内置的 `files dns` 上
 > （`src/net_nss.h`）——这是静态链接下解析域名的唯一办法。不带这个 pin，静态 arm64 侧载解析域名会
 > `dl-call-libc-early-init.c` 断言 abort（rc=134）。glibc 2.34 起 `libnss_files`/`libnss_dns`
 > 已并入 libc，**没有** `.a` 可以显式链接（`-lnss_files` 直接链不上）。
@@ -1274,7 +1265,7 @@ sidecar: using the TURN account "alice" from /etc/a2/a2_broker.db
 #### 4.5.4 只走中继（测 TURN 账号）
 
 ```bash
-a2_tunnel --role client --session <码> --ice-relay-only
+tea_a2 tunnel --role client --session <码> --ice-relay-only
 ```
 
 强制不直连，用来看 TURN 账号/中继端口是否真的通。
@@ -1282,13 +1273,13 @@ a2_tunnel --role client --session <码> --ice-relay-only
 #### 4.5.5 内网 broker（不用 TLS）
 
 ```bash
-a2_tunnel --role agent --broker 192.168.1.10:8382 --no-tls
-a2_tunnel --role client --session <码> --broker 192.168.1.10:8382 --no-tls
+tea_a2 tunnel --role agent --broker 192.168.1.10:8382 --no-tls
+tea_a2 tunnel --role client --session <码> --broker 192.168.1.10:8382 --no-tls
 ```
 
 broker 侧也要 `--no-tls`。**公网 broker 绝不能这样跑**：房间令牌会明文过网。
 
-### 4.6 a2_tunnel 参数全表
+### 4.6 tea_a2 tunnel 参数全表
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
@@ -1765,7 +1756,7 @@ state   : ready
 session : 09caefec5f54fb00fde5e11f90714dd7
 broker  : 127.0.0.1:18382
 expires : 120s
-next    : a2_tunnel --role client --session 09caefec5f54fb00fde5e11f90714dd7 --port 9931
+next    : tea_a2 tunnel --role client --session 09caefec5f54fb00fde5e11f90714dd7 --port 9931
           (every tunnel needs its own --port: 9931, 9932, ...)
 ```
 
@@ -1855,7 +1846,7 @@ systemctl --user restart a2_broker
 | 组件 | 什么时候更新 |
 | --- | --- |
 | `tea_a2`（装成 `a2` 还是 `tea_a2`，看现场） | 总是 |
-| `a2_tunnel` | 总是 |
+| `tea_a2 tunnel` | 总是 |
 | `a2_broker` | **本地已经装了才更新**（中枢那端才有；设备上用不到） |
 | `sched/` 下的 py | 给了 `--sched-dir` 才更新（队列脚本自己报版本，不换就一直说自己是上一版） |
 
@@ -1945,7 +1936,7 @@ pin=<原指纹>
 ```
 
 STUN/TURN 地址会跟着 broker 走；`pin` 不用改（证书没换）。
-也可以命令行 `a2_tunnel --broker 新地址:8382`。
+也可以命令行 `tea_a2 tunnel --broker 新地址:8382`。
 
 #### 5.7.5 broker 重启会发生什么
 
@@ -1979,14 +1970,14 @@ STUN/TURN 地址会跟着 broker 走；`pin` 不用改（证书没换）。
 
 ### 6.1 场景 A：现场没有 MQTT，手工传码
 
-> 先看一眼 [1.6 的对比](#16-对比ssh--l-还是-a2_tunnel)：**如果这台设备本来就能 ssh 进去，
+> 先看一眼 [1.6 的对比](#16-对比ssh--l-还是-tea_a2 tunnel)：**如果这台设备本来就能 ssh 进去，
 > 一条 `ssh -L` 就够了**，用不着起隧道。下面的场景是「ssh 这条路走不通」时的方案。
 
 **设备**：
 
 ```bash
 a2 --port 8383 --workspace /data &
-a2_tunnel --role agent --wait-timeout 1800
+tea_a2 tunnel --role agent --wait-timeout 1800
 ```
 
 把打印出来的 client 命令发给运维。
@@ -1994,7 +1985,7 @@ a2_tunnel --role agent --wait-timeout 1800
 **运维**：
 
 ```bash
-a2_tunnel --role client --session <码>
+tea_a2 tunnel --role client --session <码>
 curl -s http://127.0.0.1:9931/api/health
 ```
 
@@ -2007,7 +1998,7 @@ curl -s http://127.0.0.1:9931/api/health
 1. 设备 a2 常驻带 `--mqtt`；
 2. 运维 `mqtt_cli.py list` 确认在线；
 3. `wake` 拿 session；
-4. `a2_tunnel --role client --session ...`；
+4. `tea_a2 tunnel --role client --session ...`；
 5. 用完 `stop`。
 
 ### 6.3 场景 C：微信 `/tunnel`
@@ -2018,7 +2009,7 @@ curl -s http://127.0.0.1:9931/api/health
 /tunnel
 ```
 
-bot 会立即回一条 `a2_tunnel --role client --session ...`（死命令，不走模型）。
+bot 会立即回一条 `tea_a2 tunnel --role client --session ...`（死命令，不走模型）。
 在**你所在的那台机器**上跑它即可。
 
 - 侧载 5 分钟没人连会自己退出 → 拿到码尽快连；
@@ -2066,7 +2057,7 @@ bot 会立即回一条 `a2_tunnel --role client --session ...`（死命令，不
 | 症状 | 先查哪一层 |
 | --- | --- |
 | `list` 空 | ②③：设备注册 |
-| `wake` 60s 超时 | ②③④：设备在线但没回执（常见：没 `a2_tunnel`） |
+| `wake` 60s 超时 | ②③④：设备在线但没回执（常见：没 `tea_a2 tunnel`） |
 | `state=rejected` + `too_many_tunnels` | 设备上已经有 4 条隧道：先 `stop` 一条 |
 | `state=rejected` + `session_required` | `tunnel.stop` 忘了带 session |
 | `state=rejected` + `unknown_session` | session 不对（过期？别的设备的？） |
@@ -2120,7 +2111,7 @@ bot 会立即回一条 `a2_tunnel --role client --session ...`（死命令，不
 | 路径 | 在哪 | 是什么 |
 | --- | --- | --- |
 | `~/bin/tea_a2` | 设备/运维机 | a2 本体（发布包里叫 `tea_a2`） |
-| `~/bin/a2_tunnel` | 设备/运维机 | 侧载，必须与 a2 真实二进制同目录 |
+| `~/bin/tea_a2` | 设备/运维机 | a2 本体（含隧道侧载） |
 | `~/bin/a2_broker` | VPS | broker |
 | `~/bin/tea_agent.buildinfo` | 各机器 | 版本 + commit，放二进制旁边 |
 | `~/.tea_agent/provider.yaml` | a2 | 模型配置 |
@@ -2149,7 +2140,7 @@ curl -s http://127.0.0.1:8383/api/status | grep -A5 mqtt
 export TEA_MQTT_USER=ops TEA_MQTT_PASS='***'
 python3 sched/mqtt_cli.py --broker 203.0.113.10:8382 list
 python3 sched/mqtt_cli.py wake <注册名> --wait-timeout 1800
-a2_tunnel --role client --session <码> --broker 203.0.113.10:8382 --port 9931
+tea_a2 tunnel --role client --session <码> --broker 203.0.113.10:8382 --port 9931
 curl -s http://127.0.0.1:9931/api/health
 python3 sched/mqtt_cli.py status <注册名>
 python3 sched/mqtt_cli.py stop <注册名> --session <码>
@@ -2161,8 +2152,8 @@ a2_broker --usage --turn-db ~/.tea_agent/tunnel/a2_broker.db
 systemctl --user restart a2_broker
 
 # ---- 现场无 MQTT ----
-a2_tunnel --role agent --wait-timeout 1800
-a2_tunnel --role client --session <码>
+tea_a2 tunnel --role agent --wait-timeout 1800
+tea_a2 tunnel --role client --session <码>
 ```
 
 ### 7.4 版本与兼容
@@ -2191,7 +2182,7 @@ a2_tunnel --role client --session <码>
 | 术语 | 意思 |
 | --- | --- |
 | a2 / tea_a2 / tea_agent | 同一个东西：内网设备上的 agent |
-| 侧载 / sidecar / a2_tunnel | 隧道两端的小进程 |
+| 侧载 / sidecar / tea_a2 tunnel | 隧道两端的小进程 |
 | broker / a2_broker | 公网会合点（STUN+TURN+信令+MQTT） |
 | session 码 | 一次隧道的房间钥匙（房间名 + 令牌） |
 | STUN | 让两侧发现自己的公网映射地址 |
@@ -2235,7 +2226,7 @@ a2_tunnel --role client --session <码>
 export BROKER="103.232.92.54:8382"
 ```
 
-在内网平台服务器上，放 tea_a2 和 a2_tunnel 放到一个目录中（根据 arch，支持 x86_64 和 arm64）。
+在内网平台服务器上，放 tea_a2 和 tea_a2 tunnel 放到一个目录中（根据 arch，支持 x86_64 和 arm64）。
 
 内网平台服务器上启动 tea_a2（建议使用 systemd），启动参数为：
 ``` bash
@@ -2258,7 +2249,7 @@ qdbot-31@172.16.1.31-00044bdf176f              1.8.2    172.16.1.31     00044bdf
 sunkw_wsl2@172.16.1.219-000000000100           1.8.2    172.16.1.219    000000000100  8383  12s
 ```
 
-拉起内网平台服务器上的隧道，如果成功，会显示 a2_tunnel --role client --session xxxxxxxxx
+拉起内网平台服务器上的隧道，如果成功，会显示 tea_a2 tunnel --role client --session xxxxxxxxx
 ``` bash
 python3 sched/mqtt_cli.py --broker $BROKER \
       --user zonekey \
@@ -2272,8 +2263,8 @@ state   : ready
 session : d8c572b660ca1e36b6d36f5ec880cd04
 broker  : 103.232.92.54:8382
 expires : 1800s
-next    : a2_tunnel --role client --session d8c572b660ca1e36b6d36f5ec880cd04 --port 9931
+next    : tea_a2 tunnel --role client --session d8c572b660ca1e36b6d36f5ec880cd04 --port 9931
           (every tunnel needs its own --port: 9931, 9932, ...)
 ```
 
-本地启动 a2_tunnel --role client --session d8c572b660ca1e36b6d36f5ec880cd04，后，使用浏览器打开 http://localhost:9931 即可打开内网的 a2_agent。
+本地启动 tea_a2 tunnel --role client --session d8c572b660ca1e36b6d36f5ec880cd04，后，使用浏览器打开 http://localhost:9931 即可打开内网的 a2_agent。
