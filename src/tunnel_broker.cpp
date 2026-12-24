@@ -377,7 +377,9 @@ void on_turn_usage(const juice_turn_usage_t* usage, void* user_ptr) {
 struct BrokerOptions {
   uint16_t stun_port = kDefaultStunPort;
   uint16_t signal_port = kDefaultSignalPort;
-  std::string signal_bind = "0.0.0.0";
+  // Both families by default: a peer that cannot use the IPv4 path still
+  // has IPv6 (see listen_tcp).
+  std::string signal_bind = "::";
   uint16_t relay_begin = kDefaultRelayBegin;
   uint16_t relay_end = kDefaultRelayEnd;
   int max_peer_pair = kDefaultMaxPeerPair;
@@ -590,31 +592,106 @@ bool load_or_make_certificate(const std::vector<std::string>& names, TlsMaterial
 }
 
 // ---- the signalling server -------------------------------------------------
+// The listener takes **both** address families by default. An IPv6 socket
+// with IPV6_V6ONLY turned off accepts the IPv4 connections as IPv4-mapped
+// addresses, so one port serves both, and a peer whose IPv4 path is broken
+// (a lossy one, a NAT that eats the ports) still gets in over IPv6.
+//
+// A host whose kernel has no IPv6 at all falls back to an IPv4 socket: the
+// broker still starts there.
+//
+// The bind address says what to listen on:
+//
+//   ""  or  "::"     IPv4 and IPv6 (the default)
+//   "0.0.0.0"        IPv4 only
+//   an address       that one address, IPv4 or IPv6
+//
+// A bracketed literal ("[::1]") is accepted too: that is how people write
+// an IPv6 address next to a port.
 int listen_tcp(uint16_t port, const std::string& bind_addr) {
   tea_net_init();
-  tea_socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd == kTeaInvalidSocket) return -1;
-  int one = 1;
-  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(port);
-  if (bind_addr.empty() || bind_addr == "0.0.0.0") {
-    addr.sin_addr.s_addr = INADDR_ANY;
-  } else if (::inet_pton(AF_INET, bind_addr.c_str(), &addr.sin_addr) != 1) {
+  std::string host = bind_addr.empty() ? std::string("::") : bind_addr;
+  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+    host = host.substr(1, host.size() - 2);
+  }
+
+  sockaddr_in v4{};
+  v4.sin_family = AF_INET;
+  v4.sin_port = htons(port);
+  sockaddr_in6 v6{};
+  v6.sin6_family = AF_INET6;
+  v6.sin6_port = htons(port);
+
+  bool ipv6 = false;  // an AF_INET6 socket
+  bool dual = false;  // ... that also takes the IPv4 connections
+  if (host == "::") {
+    ipv6 = true;
+    dual = true;
+    ::inet_pton(AF_INET6, "::", &v6.sin6_addr);
+  } else if (host == "0.0.0.0") {
+    v4.sin_addr.s_addr = INADDR_ANY;
+  } else if (::inet_pton(AF_INET6, host.c_str(), &v6.sin6_addr) == 1) {
+    ipv6 = true;
+  } else if (::inet_pton(AF_INET, host.c_str(), &v4.sin_addr) != 1) {
     std::fprintf(stderr, "broker: bad bind address %s\n", bind_addr.c_str());
-    tea_net_close(fd);
     return -1;
   }
-  if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-    tea_net_close(fd);
-    return -1;
+
+  tea_socket_t fd = kTeaInvalidSocket;
+  if (ipv6) {
+    fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd != kTeaInvalidSocket) {
+      int one = 1;
+      ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+      // Dual stack means "this IPv6 socket takes the IPv4 connections too".
+      // Windows defaults IPV6_V6ONLY to 1 (IPv6 only), so it is always
+      // said out loud instead of being left to the platform.
+      int v6only = dual ? 0 : 1;
+      ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+      if (::bind(fd, reinterpret_cast<sockaddr*>(&v6), sizeof(v6)) != 0) {
+        tea_net_close(fd);
+        fd = kTeaInvalidSocket;
+      }
+    }
+    if (fd == kTeaInvalidSocket) {
+      if (!dual) return -1;  // the operator named an address: no second guess
+      ipv6 = false;           // no IPv6 on this host: an IPv4 socket will do
+      v4.sin_addr.s_addr = INADDR_ANY;
+    }
+  }
+  if (fd == kTeaInvalidSocket) {
+    fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == kTeaInvalidSocket) return -1;
+    int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&v4), sizeof(v4)) != 0) {
+      tea_net_close(fd);
+      return -1;
+    }
   }
   if (::listen(fd, 16) != 0) {
     tea_net_close(fd);
     return -1;
   }
   return fd;
+}
+
+/// What the listener ended up being, for the startup banner: the address
+/// and the families it takes.
+std::string bind_description(const std::string& bind_addr) {
+  std::string host = bind_addr.empty() ? std::string("::") : bind_addr;
+  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+    host = host.substr(1, host.size() - 2);
+  }
+  std::string families;
+  if (host == "::") {
+    families = "IPv4+IPv6";
+  } else if (host.find(':') != std::string::npos) {
+    families = "IPv6";
+  } else {
+    families = "IPv4";
+  }
+  return host + " (" + families + ")";
 }
 
 }  // namespace
@@ -667,17 +744,50 @@ std::string local_primary_ipv4() {
 
 /// Split "host:port". The port may be left out (signal_port is used then).
 /// The host may be a name: the broker only hands the string out, and the peer
-/// resolves it. IPv6 is not supported yet (the sidecar connects over AF_INET).
+/// resolves it.
+///
+/// An IPv6 address is written in brackets ("[::1]:8382"): the colons in the
+/// address would otherwise be indistinguishable from the port's. A bare IPv6
+/// address without a port is taken as the address (the last colon belongs
+/// to the address then, not to a port).
 bool split_broker_addr(const std::string& text, uint16_t default_port, std::string* host,
                        uint16_t* port, std::string* err) {
   std::string h = text;
   long p = default_port;
-  const std::string::size_type colon = text.rfind(':');
-  if (colon != std::string::npos) {
-    h = text.substr(0, colon);
-    if (!parse_number(text.substr(colon + 1), &p)) {
-      *err = "--broker_addr wants host:port, got '" + text + "'";
+  if (!h.empty() && h.front() == '[') {
+    const std::string::size_type close = h.find(']');
+    if (close == std::string::npos) {
+      *err = "--broker_addr wants [address]:port for an IPv6 address, got '" + text + "'";
       return false;
+    }
+    h = h.substr(1, close - 1);
+    const std::string tail = text.substr(close + 1);
+    if (!tail.empty()) {
+      if (tail.front() != ':') {
+        *err = "--broker_addr wants [address]:port, got '" + text + "'";
+        return false;
+      }
+      if (!parse_number(tail.substr(1), &p)) {
+        *err = "--broker_addr wants host:port, got '" + text + "'";
+        return false;
+      }
+    }
+  } else {
+    const std::string::size_type colon = text.rfind(':');
+    if (colon != std::string::npos) {
+      const std::string head = text.substr(0, colon);
+      const std::string tail = text.substr(colon + 1);
+      if (head.find(':') == std::string::npos) {
+        // host:port
+        if (!parse_number(tail, &p)) {
+          *err = "--broker_addr wants host:port, got '" + text + "'";
+          return false;
+        }
+        h = head;
+      } else {
+        // A bare IPv6 address: the last colon belongs to the address.
+        h = text;
+      }
     }
   }
   if (h.empty()) {
@@ -685,8 +795,11 @@ bool split_broker_addr(const std::string& text, uint16_t default_port, std::stri
     return false;
   }
   if (h.find(':') != std::string::npos) {
-    *err = "--broker_addr: IPv6 is not supported yet; use an IPv4 address or a name";
-    return false;
+    in6_addr probe{};
+    if (::inet_pton(AF_INET6, h.c_str(), &probe) != 1) {
+      *err = "--broker_addr: '" + h + "' is neither an IPv6 address nor a name";
+      return false;
+    }
   }
   if (p < 1 || p > 65535) {
     *err = "--broker_addr: the port must be between 1 and 65535";
@@ -714,7 +827,7 @@ bool looks_private_ipv4(const std::string& host) {
 [[noreturn]] void print_usage() {
   std::fprintf(stderr,
         "a2_broker [--version] [--stun-port %u] [--signal-port %u]\n"
-        "          [--signal-bind 0.0.0.0]\n"
+        "          [--signal-bind ::]\n"
         "          [--realm a2] [--relay-begin %u] [--relay-end %u]\n"
         "          [--max-peer-pair %d]\n"
         "          [--token <secret>] [--turn-user <user>] [--turn-pass <pass>]\n"
@@ -729,6 +842,12 @@ bool looks_private_ipv4(const std::string& host) {
         "  One process, one file: STUN + TURN + the signalling (with TLS).\n"
         "  The signalling port speaks TLS by default; the certificate is made\n"
         "  on the first start and kept in %s.\n"
+        "\n"
+        "  --signal-bind <addr>  where the signalling listens. The default\n"
+        "                   (\"::\") takes both address families on one port:\n"
+        "                   an IPv4 peer and an IPv6 peer both get in. Use\n"
+        "                   \"0.0.0.0\" for IPv4 only, or name one address\n"
+        "                   to listen on that one.\n"
         "\n"
         "  --peer-idle-timeout <s>  drop a sidecar that has said nothing for\n"
         "                   <s> seconds (default 600 = 10 minutes; 0 = never).\n"
@@ -1312,7 +1431,10 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "broker: %s\n", addr_error.c_str());
       return 2;
     }
-    opts.broker_addr = host + ":" + std::to_string(port);
+    // An IPv6 address goes back out in brackets, so the peer can split it
+    // from the port again.
+    opts.broker_addr = (host.find(':') != std::string::npos ? "[" + host + "]" : host) +
+                       ":" + std::to_string(port);
   } else {
     const std::string local = local_primary_ipv4();
     if (!local.empty()) {
@@ -1581,13 +1703,13 @@ int main(int argc, char** argv) {
               capacity.peer_pairs, capacity.allocations);
   if (opts.use_tls) {
     std::printf("broker: signalling on tcp/%u (TLS, bound to %s)\n", opts.signal_port,
-                opts.signal_bind.c_str());
+                bind_description(opts.signal_bind).c_str());
     std::printf("broker: certificate fingerprint (sha256): %s\n", material.fingerprint.c_str());
     std::printf("broker: the client can pin it with --tls-pin %s\n", material.fingerprint.c_str());
     std::printf("broker: the certificate itself is in %s\n", material.cert_path.c_str());
   } else {
     std::printf("broker: signalling on tcp/%u (plain, bound to %s)\n", opts.signal_port,
-                opts.signal_bind.c_str());
+                bind_description(opts.signal_bind).c_str());
   }
   std::fflush(stdout);
 

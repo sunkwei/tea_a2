@@ -88,7 +88,7 @@
 struct BrokerOptions {
   uint16_t stun_port = 3478;
   uint16_t signal_port = 8382;
-  std::string signal_bind = "0.0.0.0";
+  std::string signal_bind = "::";
   uint16_t relay_begin = 49160;      // 需求 v3 §0
   uint16_t relay_end = 50175;        // 需求 v3 §0
   int max_peer_pair = 256;           // 需求 v3 §0；0 = 不限
@@ -188,7 +188,7 @@ TLS 材料 → 信令监听
 ```
 broker: capacity: 256 peer pairs (512 allocations max, shared by all TURN accounts)
 broker: STUN+TURN on udp/3478 (realm a2, relay 49160-50175, 1016 ports)
-broker: signalling on tcp/8382 (TLS, bound to 0.0.0.0)
+broker: signalling on tcp/8382 (TLS, bound to :: (IPv4+IPv6))
 ```
 
 现有那行 `broker: STUN+TURN on udp/3478 (realm a2, relay 49160-49260)` 改为带端口数。
@@ -321,7 +321,7 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-ExecStart=%h/.tea_agent/tunnel/a2_broker --stun-port 3478 --signal-port 8382 --signal-bind 0.0.0.0 --realm a2 --max-peer-pair 256 --relay-begin 49160 --relay-end 50175
+ExecStart=%h/.tea_agent/tunnel/a2_broker --stun-port 3478 --signal-port 8382 --signal-bind :: --realm a2 --max-peer-pair 256 --relay-begin 49160 --relay-end 50175
 WorkingDirectory=%h/.tea_agent/tunnel
 Environment=HOME=%h
 Restart=always

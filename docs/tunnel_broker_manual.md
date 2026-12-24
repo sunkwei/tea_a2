@@ -54,7 +54,7 @@ a2_broker
 ```
 broker: STUN+TURN on udp/3478 (realm a2, relay 49160-50175, 1016 ports)
 broker: capacity: 256 peer pairs (512 allocations max, shared by all TURN accounts)
-broker: signalling on tcp/8382 (TLS, bound to 0.0.0.0)
+broker: signalling on tcp/8382 (TLS, bound to :: (IPv4+IPv6))
 broker: certificate fingerprint (sha256): 3f9a1c...
 broker: the client can pin it with --tls-pin 3f9a1c...
 broker: the certificate itself is in /root/.tea_agent/tunnel/broker.crt
@@ -172,7 +172,7 @@ sysctl net.core.rmem_default net.core.wmem_default
 | --- | --- | --- |
 | `--stun-port <n>` | 3478 | STUN/TURN 的 UDP 端口 |
 | `--signal-port <n>` | 8382 | 信令的 TCP 端口 |
-| `--signal-bind <addr>` | 0.0.0.0 | 信令绑在哪个地址 |
+| `--signal-bind <addr>` | `::` | 信令绑在哪个地址（默认 `::` 同时听 IPv4+IPv6；`0.0.0.0` 只 IPv4） |
 | `--relay-begin <n>` | 49160 | TURN 中继端口池的起点（必须在 49152-65535 内） |
 | `--relay-end <n>` | 50175 | TURN 中继端口池的终点 |
 | `--max-peer-pair <n>` | 256 | **能力上限**：多少对 peers。0 = 不限（端口池说了算）。所有 TURN 账号共用 |
@@ -249,7 +249,7 @@ a2_broker list_users [--role device|operator]              [--turn-db <file>]
 a2_broker ... --broker_addr tunnel.example.com:8382
 ```
 
-启动横幅会回显它；如果是私有地址（10/172.16-31/192.168/169.254/127），横幅会多一句提醒——那通常意味着你漏了公网映射。写错了不会悄悄跑：空主机、非数字端口、端口越界、IPv6 都在启动时拒绝，退出码 2。
+启动横幅会回显它；如果是私有地址（10/172.16-31/192.168/169.254/127），横幅会多一句提醒——那通常意味着你漏了公网映射。写错了不会悄悄跑：空主机、非数字端口、端口越界、非法绑定地址都在启动时拒绝，退出码 2。
 
 > ⚠️ 域名要能解析得动。静态编译的 `tea_a2` 会把自己钉在 glibc **内置**的 `files dns` 上（`src/net_nss.h`），这是静态链接下解析域名的唯一办法；不带这个 pin，静态 arm64 侧载拿域名去 `getaddrinfo` 会直接 abort（`dl-call-libc-early-init.c:37 ... Assertion 'sym != NULL' failed`，rc=134）。
 

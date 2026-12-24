@@ -237,10 +237,39 @@ std::string frame(unsigned char type, const std::string& payload) {
 
 /// "host:port" -> host, port. A bare host means port 80 (the --target case).
 ///
+/// An IPv6 address is written in brackets ("[::1]:8382"): the colons in the
+/// address would otherwise be indistinguishable from the port's. A bare IPv6
+/// address without a port ("::1") is taken as the address - the colons in it
+/// belong to the address.
+///
 /// A port that is not a number keeps the caller's default instead of throwing:
 /// the sidecar is started by scripts and units, and a typo in an address should
 /// not abort the process with std::invalid_argument.
 void split_hostport(const std::string& s, std::string& host, uint16_t& port) {
+  if (!s.empty() && s.front() == '[') {
+    const size_t close = s.find(']');
+    if (close != std::string::npos) {
+      host = s.substr(1, close - 1);
+      const std::string tail = s.substr(close + 1);
+      if (!tail.empty() && tail.front() == ':') {
+        const std::string number = tail.substr(1);
+        char* end = nullptr;
+        const long value = std::strtol(number.c_str(), &end, 10);
+        if (end != number.c_str() && *end == '\0' && value >= 1 && value <= 65535) {
+          port = static_cast<uint16_t>(value);
+        }
+      }
+      return;
+    }
+  }
+  // A bare IPv6 address: several colons, and it parses as one.
+  if (s.find(':') != std::string::npos && s.find(':') != s.rfind(':')) {
+    in6_addr probe{};
+    if (::inet_pton(AF_INET6, s.c_str(), &probe) == 1) {
+      host = s;
+      return;
+    }
+  }
   const size_t colon = s.rfind(':');
   if (colon == std::string::npos) {
     host = s;
@@ -254,6 +283,52 @@ void split_hostport(const std::string& s, std::string& host, uint16_t& port) {
   const long value = std::strtol(tail.c_str(), &end, 10);
   if (end == tail.c_str() || *end != '\0' || value < 1 || value > 65535) return;
   port = static_cast<uint16_t>(value);
+}
+
+/// The addresses a host stands for, in the order they should be tried.
+///
+/// A number is that one address (v4 or v6). A name is whatever the resolver
+/// says - both families, in the order the resolver prefers them, so a peer
+/// whose IPv4 path is broken still gets in over IPv6.
+///
+/// The v4 literal is tried through inet_pton and not through the resolver on
+/// purpose: a statically linked binary has no NSS (glibc keeps it in shared
+/// libraries), and a number never needs one.
+std::vector<sockaddr_storage> resolve_addrs(const std::string& host, uint16_t port) {
+  std::vector<sockaddr_storage> out;
+  const std::string port_str = std::to_string(port);
+  sockaddr_in v4{};
+  v4.sin_family = AF_INET;
+  v4.sin_port = htons(port);
+  if (::inet_pton(AF_INET, host.c_str(), &v4.sin_addr) == 1) {
+    sockaddr_storage ss{};
+    std::memcpy(&ss, &v4, sizeof(v4));
+    out.push_back(ss);
+    return out;
+  }
+  sockaddr_in6 v6{};
+  v6.sin6_family = AF_INET6;
+  v6.sin6_port = htons(port);
+  if (::inet_pton(AF_INET6, host.c_str(), &v6.sin6_addr) == 1) {
+    sockaddr_storage ss{};
+    std::memcpy(&ss, &v6, sizeof(v6));
+    out.push_back(ss);
+    return out;
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* resolved = nullptr;
+  if (::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &resolved) != 0 || !resolved) {
+    return out;
+  }
+  for (addrinfo* it = resolved; it != nullptr; it = it->ai_next) {
+    sockaddr_storage ss{};
+    std::memcpy(&ss, it->ai_addr, it->ai_addrlen);
+    out.push_back(ss);
+  }
+  ::freeaddrinfo(resolved);
+  return out;
 }
 
 // ---- the signalling link to the broker -------------------------------------
@@ -417,30 +492,30 @@ class Signal {
                    const std::string& token, const std::string& role, bool use_tls,
                    const std::string& pin, bool registering) {
     tea_net_init();
-    tea_socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd == kTeaInvalidSocket) return false;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    if (::inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
-      addrinfo hints{};
-      hints.ai_family = AF_INET;
-      hints.ai_socktype = SOCK_STREAM;
-      const std::string port_str = std::to_string(port);
-      addrinfo* resolved = nullptr;
-      if (::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &resolved) != 0 || !resolved) {
-        log_line("sidecar: cannot resolve the broker address %s\n", host.c_str());
-        tea_net_close(fd);
-        return false;
-      }
-      addr = *reinterpret_cast<sockaddr_in*>(resolved->ai_addr);
-      ::freeaddrinfo(resolved);
+    // The addresses to try: a name may stand for both families, and the one
+    // whose path works is the one that answers.
+    std::vector<sockaddr_storage> addrs = resolve_addrs(host, port);
+    if (addrs.empty()) {
+      log_line("sidecar: cannot resolve the broker address %s\n", host.c_str());
+      return false;
     }
     // The connection is made here, TLS or not: the socket type is ours
     // (a Windows socket handle does not fit in mbedTLS' int).
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    tea_socket_t fd = kTeaInvalidSocket;
+    for (std::size_t i = 0; i < addrs.size(); ++i) {
+      tea_socket_t s = ::socket(addrs[i].ss_family, SOCK_STREAM, 0);
+      if (s == kTeaInvalidSocket) continue;
+      if (::connect(s, reinterpret_cast<sockaddr*>(&addrs[i]),
+                    static_cast<socklen_t>(addrs[i].ss_family == AF_INET6
+                                               ? sizeof(sockaddr_in6)
+                                               : sizeof(sockaddr_in))) == 0) {
+        fd = s;
+        break;
+      }
+      tea_net_close(s);
+    }
+    if (fd == kTeaInvalidSocket) {
       log_line("sidecar: cannot reach the broker %s:%u\n", host.c_str(), port);
-      tea_net_close(fd);
       return false;
     }
     if (use_tls) {
@@ -535,26 +610,34 @@ int dial_tcp(const std::string& host, uint16_t port) {
     }
   }
 
-  if (!have_addr) {
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* resolved = nullptr;
-    if (::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &resolved) != 0 || !resolved) {
+  if (have_addr) {
+    tea_socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == kTeaInvalidSocket) return -1;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      tea_net_close(fd);
       return -1;
     }
-    addr = *reinterpret_cast<sockaddr_in*>(resolved->ai_addr);
-    ::freeaddrinfo(resolved);
+    tea_net_set_nodelay(fd);
+    return fd;
   }
 
-  tea_socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd == kTeaInvalidSocket) return -1;
-  if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-    tea_net_close(fd);
-    return -1;
+  // A name (or an IPv6 literal): both families are on the table, and the
+  // one whose path works is the one that answers.
+  std::vector<sockaddr_storage> addrs = resolve_addrs(host, port);
+  for (std::size_t i = 0; i < addrs.size(); ++i) {
+    tea_socket_t fd = ::socket(addrs[i].ss_family, SOCK_STREAM, 0);
+    if (fd == kTeaInvalidSocket) continue;
+    const socklen_t len = static_cast<socklen_t>(addrs[i].ss_family == AF_INET6
+                                                    ? sizeof(sockaddr_in6)
+                                                    : sizeof(sockaddr_in));
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addrs[i]), len) != 0) {
+      tea_net_close(fd);
+      continue;
+    }
+    tea_net_set_nodelay(fd);
+    return fd;
   }
-  tea_net_set_nodelay(fd);
-  return fd;
+  return -1;
 }
 
 /// What answers on this port?
