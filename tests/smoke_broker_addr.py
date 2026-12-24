@@ -108,10 +108,18 @@ def main():
         for bad, why in ((":8382", "empty host"),
                          ("broker.example.com:notaport", "non-numeric port"),
                          ("broker.example.com:99999", "port out of range"),
-                         ("[::1]:8382", "IPv6")):
+                         ("[::1", "unterminated IPv6")):
             rc, out = run_broker(["--broker_addr", bad])
             check("a bad --broker_addr (%s) exits 2 with a reason" % why,
                   rc == 2 and "--broker_addr" in out, "rc=%s %s" % (rc, out[-200:]))
+
+        # An IPv6 address is a valid advertised address too (bracketed form);
+        # the broker prints it back in the same [address]:port shape.
+        signal_port = free_port()
+        rc, out = run_broker(["--signal-port", str(signal_port), "--broker_addr",
+                              "[::1]:%d" % signal_port])
+        check("an IPv6 --broker_addr is printed as given",
+              "peers reach this broker at [::1]:%d" % signal_port in out, out[-300:])
 
         # ---- a sidecar really follows it -------------------------------------
         signal_port = free_port()
