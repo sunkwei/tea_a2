@@ -34,6 +34,15 @@
   var avcInfoCache = null;     // the SPS/PPS of the last key frame
   var frameNo = 0;
   var lastSeq = 0;             // the last picture number we have
+  /* The part of each picture that changed (the other side works it out:
+     it still has the picture before this one, so it can compare them).
+     The number of the picture is the key. */
+  var rects = {};
+  /* We asked for a key frame and are waiting for it. A viewer that just
+     joined cannot decode a delta frame (it has no picture to start
+     from), so it asks for one. */
+  var keyRequested = false;
+  var keyRequestedAt = 0;
 
   function canDecodeH264() {
     return typeof window.VideoDecoder !== 'undefined' &&
@@ -119,7 +128,15 @@
   /* The pictures of the stream come in one body:
        4 bytes  how many
        per picture: 4 bytes the number, 1 byte (1 = a key frame),
-                    4 bytes the length, then the bytes */
+                    4 bytes the length, then the bytes
+     and after them the parts that changed:
+       4 bytes  how many
+       per part: 4 bytes the number of the picture, then 4 bytes each:
+                  x, y, width, height
+     A part with a width of 0 means "nothing changed": the picture that
+     is on the canvas is still right. A part that is not there at all
+     means the other side did not say: the whole picture has to be
+     painted. */
   function unpackPictures(buffer) {
     var view = new DataView(buffer);
     // The numbers are written big endian (the way the tunnel writes all
@@ -136,7 +153,23 @@
       out.push({ seq: seq, key: key, bytes: new Uint8Array(buffer, at, length) });
       at += length;
     }
-    return out;
+    // The parts that changed, after the pictures. A viewer that does not
+    // know this part stops reading after the pictures and paints the
+    // whole picture every time, as it always did.
+    var parts = {};
+    if (at + 4 <= buffer.byteLength) {
+      var partCount = view.getUint32(at, false); at += 4;
+      for (var j = 0; j < partCount; j++) {
+        if (at + 20 > buffer.byteLength) break;
+        var pseq = view.getUint32(at, false); at += 4;
+        var x = view.getUint32(at, false); at += 4;
+        var y = view.getUint32(at, false); at += 4;
+        var w = view.getUint32(at, false); at += 4;
+        var h = view.getUint32(at, false); at += 4;
+        parts[pseq] = { x: x, y: y, w: w, h: h };
+      }
+    }
+    return { pictures: out, parts: parts };
   }
 
   function feedH264(picture) {
@@ -152,7 +185,12 @@
     } else {
       info = avcInfoCache;   // a delta frame has no SPS of its own
     }
-    if (!info) return;
+    if (!info) {
+      // There is nothing to decode with yet: the picture needs a key
+      // frame (the one that carries the SPS and the PPS). Ask for it.
+      askKeyframe();
+      return;
+    }
     if (picture.key) {
       // A key frame stands on its own: the decoder can start over here.
       if (decoder) {
@@ -164,9 +202,13 @@
     if (!ensureDecoder(info)) return;
     // Too far behind: skip this one rather than pile up.
     if (decoder.decodeQueueSize > 8) return;
+    // The number of the picture travels in the timestamp: that is how
+    // the picture that comes back from the decoder is matched with the
+    // part that changed in it.
+    frameNo++;
     decoder.decode(new EncodedVideoChunk({
       type: picture.key ? 'key' : 'delta',
-      timestamp: (frameNo++) * 500000,
+      timestamp: picture.seq * 1000,
       data: toLengthPrefixed(units)
     }));
   }
@@ -183,7 +225,29 @@
           canvas.width = frame.displayWidth;
           canvas.height = frame.displayHeight;
         }
-        ctx.drawImage(frame, 0, 0);
+        /* Only the part that changed is painted: the rest of the picture
+           is already on the canvas. The part is in the picture's own
+           pixels, and the canvas is the picture's size, so they are the
+           same. */
+        var seq = Math.round(frame.timestamp / 1000);
+        var part = partOf(seq);
+        if (!part || paintedSeq !== seq - 1) {
+          // Nothing was said about this picture, or the picture before it
+          // is not on the canvas (the viewer just joined, or it missed
+          // one): paint all of it.
+          ctx.drawImage(frame, 0, 0);
+        } else if (part.w > 0 && part.h > 0) {
+          // Only the part that changed: the rest of the picture is
+          // already on the canvas.
+          var x = Math.max(0, Math.min(part.x, frame.displayWidth));
+          var y = Math.max(0, Math.min(part.y, frame.displayHeight));
+          var w = Math.max(0, Math.min(part.w, frame.displayWidth - x));
+          var h = Math.max(0, Math.min(part.h, frame.displayHeight - y));
+          if (w > 0 && h > 0) ctx.drawImage(frame, x, y, w, h, x, y, w, h);
+        }
+        // A part with a width of 0 means "nothing changed": the canvas
+        // is already right, so nothing is painted.
+        paintedSeq = seq;
         drawnFrames++;
         frame.close();
         lastFrameAt = Date.now();
@@ -193,6 +257,11 @@
         decodeError = (e && e.message) ? e.message : String(e);
         setDot('bad');
         decoder = null;
+        // The decoder is lost: it needs a key frame to start over, and
+        // the canvas cannot be trusted any more (the picture on it is
+        // not the one the decoder would produce).
+        paintedSeq = -1;
+        askKeyframe();
       }
     });
     decoder.configure({
@@ -203,6 +272,41 @@
     decoderCodec = info.codec;
     frameNo = 0;
     return true;
+  }
+
+  /* The part that changed, by the number of the picture. The number
+     travels in the timestamp of the chunk, so the picture that comes back
+     from the decoder is matched with the part that belongs to it (the
+     decoder may drop a picture when it is too far behind, and then a
+     list in order would not line up any more). */
+  function partOf(seq) {
+    return rects[seq] || null;
+  }
+
+  /* The number of the picture that is on the canvas. The part that
+     changed says what changed *since that picture*, so it can only be
+     used when that picture is the one before this one: a viewer that
+     just joined (or one that missed a picture) has to paint all of it. */
+  var paintedSeq = -1;
+
+  /* Ask the other side for a key frame: a viewer that just joined (or
+     one whose decoder got lost) cannot decode a delta frame. */
+  function askKeyframe() {
+    var now = Date.now();
+    // Not more than once every two seconds: the answer takes a moment
+    // to come, and asking again and again would not make it faster.
+    if (keyRequested && now - keyRequestedAt < 2000) return;
+    keyRequested = true;
+    keyRequestedAt = now;
+    fetch('api/control/keyframe', { method: 'POST', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok === false) {
+          // The other side is not there (yet): try again later.
+          keyRequested = false;
+        }
+      })
+      .catch(function () { keyRequested = false; });
   }
 
   function poll() {
@@ -230,7 +334,8 @@
         if (r.status !== 200) return null;
         var codec = r.headers.get('X-Codec') || 'jpeg';
         return r.arrayBuffer().then(function (buf) {
-          return { codec: codec, pictures: unpackPictures(buf) };
+          var unpacked = unpackPictures(buf);
+          return { codec: codec, pictures: unpacked.pictures, parts: unpacked.parts };
         });
       }).then(function (batch) {
         if (!batch) {
@@ -239,8 +344,18 @@
         }
         batch.pictures.forEach(function (picture) {
           lastSeq = picture.seq;
+          // The part that changed goes with the picture (by its number).
+          if (batch.parts[picture.seq]) rects[picture.seq] = batch.parts[picture.seq];
           feedH264(picture);
         });
+        // The parts of the old pictures are of no use any more: the
+        // decoder is never that far behind.
+        var oldest = lastSeq - 64;
+        Object.keys(rects).forEach(function (seq) {
+          if (Number(seq) < oldest) delete rects[seq];
+        });
+        // A key frame came: the wait is over.
+        if (batch.pictures.some(function (p) { return p.key; })) keyRequested = false;
       }).catch(function () { setDot('bad'); });
   }
 

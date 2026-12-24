@@ -65,6 +65,22 @@ bool unpack_screen_pictures(const std::string& body, std::vector<ScreenPicture>*
   return true;
 }
 
+std::string pack_screen_pictures_rects(const std::vector<ScreenPicture>& pictures,
+                                        const std::map<uint32_t, ScreenRect>& rects) {
+  std::string out = pack_screen_pictures(pictures);
+  // How many rectangles follow. A browser that only knows the pictures
+  // stops reading after them, so the pictures still come first.
+  put_u32be(&out, static_cast<uint32_t>(rects.size()));
+  for (const auto& entry : rects) {
+    put_u32be(&out, entry.first);
+    put_u32be(&out, static_cast<uint32_t>(entry.second.x));
+    put_u32be(&out, static_cast<uint32_t>(entry.second.y));
+    put_u32be(&out, static_cast<uint32_t>(entry.second.w));
+    put_u32be(&out, static_cast<uint32_t>(entry.second.h));
+  }
+  return out;
+}
+
 std::string pack_screen_frame(const std::vector<ScreenPicture>& pictures,
                                const ScreenGeometry& geometry) {
   // The pictures, then the sizes as JSON, then how long the JSON is. The
@@ -101,6 +117,14 @@ std::string ScreenGeometry::to_json() const {
   body["screen_height"] = screen_height;
   body["screen_x"] = screen_x;
   body["screen_y"] = screen_y;
+  // The part that changed. The fields are always there: a viewer that
+  // does not know them ignores them, and one that does gets the whole
+  // picture when the width is 0.
+  body["dirty_x"] = dirty_x;
+  body["dirty_y"] = dirty_y;
+  body["dirty_w"] = dirty_w;
+  body["dirty_h"] = dirty_h;
+  body["dirty_seq"] = dirty_seq;
   body["locked"] = locked;
   body["note"] = note;
   return body.dump();
@@ -121,6 +145,13 @@ bool ScreenGeometry::from_json(const std::string& text, ScreenGeometry* out) {
   out->screen_height = body.value("screen_height", 0);
   out->screen_x = body.value("screen_x", 0);
   out->screen_y = body.value("screen_y", 0);
+  // The part that changed. An old peer does not send them, so the whole
+  // picture then (a width of 0).
+  out->dirty_x = body.value("dirty_x", 0);
+  out->dirty_y = body.value("dirty_y", 0);
+  out->dirty_w = body.value("dirty_w", 0);
+  out->dirty_h = body.value("dirty_h", 0);
+  out->dirty_seq = body.value("dirty_seq", static_cast<uint32_t>(0));
   // The state of the machine. An old peer does not send them, so they
   // have to have a default: no lock, no note.
   out->locked = body.value("locked", false);

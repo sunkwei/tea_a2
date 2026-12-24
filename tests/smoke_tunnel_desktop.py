@@ -300,6 +300,36 @@ def main():
         check("the pictures are numbered one by one",
               numbers == list(range(numbers[0], numbers[0] + len(numbers))) if numbers else False,
               str(numbers))
+
+        # ---- 变化矩形 ----------------------------------------------------
+        # 画面后面跟着「哪一块变了」：先写几���张，再写几张矩形（每张是
+        # 画面的编号 + x/y/宽/高）。浏览器靠它只重画变了的那一块 ✓。
+        parts = {}
+        if body:
+            at = 4
+            for _ in range(count):
+                at += 9 + int.from_bytes(body[at + 5:at + 9], "big")
+            if at + 4 <= len(body):
+                part_count = int.from_bytes(body[at:at + 4], "big")
+                at += 4
+                for _ in range(part_count):
+                    if at + 20 > len(body):
+                        break
+                    pseq = int.from_bytes(body[at:at + 4], "big")
+                    parts[pseq] = (int.from_bytes(body[at + 4:at + 8], "big"),
+                                   int.from_bytes(body[at + 8:at + 12], "big"),
+                                   int.from_bytes(body[at + 12:at + 16], "big"),
+                                   int.from_bytes(body[at + 16:at + 20], "big"))
+                    at += 20
+        check("the pictures come with the part that changed", len(parts) > 0,
+              "no rectangles in the body")
+        check("every picture says what changed",
+              all(p[0] in parts for p in pictures) if pictures else False,
+              str(sorted(parts)[:8]))
+        check("the rectangles are inside the picture",
+              all(0 <= v[0] and 0 <= v[1] and v[2] >= 0 and v[3] >= 0
+                  for v in parts.values()),
+              str(list(parts.values())[:4]))
         first = pictures[0][2] if pictures else b""
         # H.264 in Annex-B: the NAL units carry their own start codes.
         check("the picture is H.264",
@@ -320,16 +350,47 @@ def main():
         print("     (%d pictures, %d bytes in all; at two a second that is %.0f KB/s)" % (
             len(pictures), total, total * 2 / 1024.0))
 
-        # ---- 画面会一直来 -------------------------------------------------
+        # ---- 画面一直不来也没关系：要的时候能要到 ---------------------
+        # 屏幕不动的时候设备那边**不再编码也不发**（省带宽）✓。所以
+        # 「画面一直在来」不再是保证；但**看的人随时可以要一张关键帧**
+        # —— 刚进来的人没有画面可解，要的就是这个 ✓。
         # 之前有个毛病：第一张能取到，之后就卡住了（连接太多，设备端的
-        # 线程池被占满）。所以这里再等几秒，看画面是不是还在来。
+        # 线程池被占满），所以这里要一张新的，链路必须是活的 ✓。
         status, raw, _ = http(base + "/api/control/info", timeout=10)
-        first = json.loads(raw.decode("utf-8")).get("frames", 0)
-        time.sleep(3)
+        info = json.loads(raw.decode("utf-8"))
+        last_seq = max(numbers) if numbers else 0
+        status, answer = post_json(base + "/api/control/keyframe", {})
+        check("the viewer can ask for a key frame",
+              status == 200 and answer.get("ok") is True,
+              "status=%s %s" % (status, json.dumps(answer)))
+        fresh = []
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                status, raw, _ = http(base + "/api/control/frames?since=%d" % last_seq, timeout=10)
+                if status == 200 and raw:
+                    count = int.from_bytes(raw[0:4], "big")
+                    at = 4
+                    for _ in range(count):
+                        if at + 9 > len(raw):
+                            break
+                        seq = int.from_bytes(raw[at:at + 4], "big")
+                        key = raw[at + 4] != 0
+                        length = int.from_bytes(raw[at + 5:at + 9], "big")
+                        fresh.append((seq, key))
+                        at += 9 + length
+                    if any(key for _, key in fresh):
+                        break
+            except Exception:
+                pass
+            time.sleep(0.5)
+        check("a key frame arrives when the viewer asks for one",
+              any(key for _, key in fresh),
+              "got %s" % str(fresh[:8]))
         status, raw, _ = http(base + "/api/control/info", timeout=10)
         later = json.loads(raw.decode("utf-8")).get("frames", 0)
-        check("the pictures keep coming", later > first,
-              "frames went from %s to %s" % (first, later))
+        check("the frame counter does not go backwards", later >= info.get("frames", 0),
+              "frames went from %s to %s" % (info.get("frames"), later))
 
         # ---- 尺寸 -------------------------------------------------------
         status, raw, _ = http(base + "/api/control/info", timeout=10)

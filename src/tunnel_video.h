@@ -69,8 +69,16 @@ class H264Encoder {
   /// Encode one picture. The Annex-B bytes are appended to `out`. `is_key`
   /// says whether this picture is a key frame (a decoder that missed one
   /// has to wait for the next one).
+  ///
+  /// `force_key` asks for a key frame even when the encoder would not
+  /// make one: the viewer that just joined cannot decode a delta frame,
+  /// so it asks for one and gets it on the next picture.
+  ///
+  /// `out_pts` is the number of the picture that came out (the encoder
+  /// hands a picture back with the next one, so the caller needs to know
+  /// which one it was: 0 means nothing came out yet).
   bool encode(const YuvFrame& frame, int64_t timestamp_ms, std::string* out, bool* is_key,
-              std::string* err);
+              std::string* err, bool force_key = false, int64_t* out_pts = nullptr);
 
   void stop();
   bool running() const { return running_; }

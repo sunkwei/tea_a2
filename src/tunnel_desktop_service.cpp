@@ -12,11 +12,14 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -44,6 +47,110 @@ void send_json(httplib::Response& res, const json& body, int status = 200) {
   res.set_content(body.dump(), "application/json; charset=utf-8");
 }
 
+// The picture is cut into blocks of this many pixels, and every block is
+// hashed. The hashes say two things at once: which blocks changed (that
+// is the part the viewer has to repaint) and, more important, whether
+// anything changed at all. A screen that stands still does not have to
+// be encoded and does not have to travel over the tunnel twice.
+constexpr int kBlockSize = 32;
+
+/// The hashes of the blocks of one picture.
+struct PictureGrid {
+  int cols = 0;
+  int rows = 0;
+  std::vector<uint64_t> hash;
+
+  bool empty() const { return hash.empty(); }
+  bool same(const PictureGrid& other) const {
+    return cols == other.cols && rows == other.rows && hash == other.hash;
+  }
+};
+
+/// The hash of one block of the picture (the pixels, blue first).
+uint64_t hash_block(const uint8_t* data, int width, int height, int bx, int by) {
+  uint64_t hash = 1469598103934665603ULL;
+  const int x0 = bx * kBlockSize;
+  const int y0 = by * kBlockSize;
+  const int x1 = std::min(width, x0 + kBlockSize);
+  const int y1 = std::min(height, y0 + kBlockSize);
+  for (int y = y0; y < y1; ++y) {
+    const uint8_t* row = data + static_cast<size_t>(y) * static_cast<size_t>(width) * 4;
+    for (int x = x0; x < x1; ++x) {
+      uint32_t pixel = 0;
+      std::memcpy(&pixel, row + static_cast<size_t>(x) * 4, 4);
+      hash ^= pixel;
+      hash *= 1099511628211ULL;
+    }
+  }
+  return hash;
+}
+
+/// The hashes of the blocks of the picture.
+PictureGrid make_grid(const ScreenFrame& frame) {
+  PictureGrid grid;
+  grid.cols = (frame.width + kBlockSize - 1) / kBlockSize;
+  grid.rows = (frame.height + kBlockSize - 1) / kBlockSize;
+  grid.hash.resize(static_cast<size_t>(grid.cols) * static_cast<size_t>(grid.rows));
+  for (int by = 0; by < grid.rows; ++by) {
+    for (int bx = 0; bx < grid.cols; ++bx) {
+      grid.hash[static_cast<size_t>(by) * grid.cols + bx] =
+          hash_block(frame.bgra.data(), frame.width, frame.height, bx, by);
+    }
+  }
+  return grid;
+}
+
+/// A picture that is inside the encoder, waiting for its bytes.
+///
+/// The encoder hands a picture back with the *next* picture, so the
+/// picture that is on its way to the other side waits here for a
+/// moment. The number it was given is how the bytes that come out are
+/// matched to the picture they belong to.
+struct PendingFrame {
+  int64_t pts = 0;           // the number the picture was given
+  PictureGrid grid;           // the hashes of its blocks
+  bool forced_key = false;    // the picture was asked to be a key frame
+};
+
+/// The part of the picture that changed between two pictures.
+///
+/// A width of 0 and a height of 0 mean "nothing changed": the viewer
+/// keeps what it has. A rectangle that covers the whole picture means
+/// "everything changed" (or that there was nothing to compare with).
+ScreenRect changed_rect(const PictureGrid& now, const PictureGrid& before, int width,
+                        int height) {
+  ScreenRect rect;
+  if (before.empty() || now.cols != before.cols || now.rows != before.rows) {
+    rect.x = 0;
+    rect.y = 0;
+    rect.w = width;
+    rect.h = height;
+    return rect;
+  }
+  int min_x = now.cols;
+  int min_y = now.rows;
+  int max_x = -1;
+  int max_y = -1;
+  for (int by = 0; by < now.rows; ++by) {
+    for (int bx = 0; bx < now.cols; ++bx) {
+      if (now.hash[static_cast<size_t>(by) * now.cols + bx] ==
+          before.hash[static_cast<size_t>(by) * before.cols + bx]) {
+        continue;
+      }
+      if (bx < min_x) min_x = bx;
+      if (bx > max_x) max_x = bx;
+      if (by < min_y) min_y = by;
+      if (by > max_y) max_y = by;
+    }
+  }
+  if (max_x < 0) return rect;   // nothing changed
+  rect.x = min_x * kBlockSize;
+  rect.y = min_y * kBlockSize;
+  rect.w = std::min(width, (max_x + 1) * kBlockSize) - rect.x;
+  rect.h = std::min(height, (max_y + 1) * kBlockSize) - rect.y;
+  return rect;
+}
+
 }  // namespace
 
 struct DesktopService::Impl {
@@ -66,10 +173,30 @@ struct DesktopService::Impl {
 
   double fps = 2.0;
   int bitrate = 2000000;        // bits per second
-  int keyint_seconds = 10;      // a key frame every this many seconds
+  int keyint_seconds = 30;      // a key frame every this many seconds
   H264Encoder encoder;          // the H.264 encoder (x264)
   int encoder_width = 0;
   int encoder_height = 0;
+  // The picture that went into the encoder last, and the picture the
+  // other side has, each one as the hashes of its blocks. The two are
+  // compared to see what changed (the part the viewer has to repaint)
+  // and, more important, whether anything changed at all: a screen that
+  // stands still is neither encoded nor sent.
+  PictureGrid sent_grid;        // the last picture the other side got
+  bool sent_any = false;        // the other side got something
+  // The pictures that went into the encoder and whose bytes have not
+  // come out yet. x264 hands a picture back with the next picture, so
+  // this is where the picture that is on its way to the other side
+  // waits.
+  std::deque<PendingFrame> pending;
+  // A key frame was asked for (a viewer that just joined cannot decode
+  // a delta frame).
+  std::atomic<bool> want_key{false};   // a key frame was asked for
+  int64_t last_pts = 0;         // the last number that went in
+  int64_t last_key_ms = 0;      // when the last key frame went out
+  // What changed in each picture that was sent: the viewer repaints
+  // that part only.
+  std::map<uint32_t, ScreenRect> rects;
   int64_t last_picture_log_ms = 0;   // when the frame line was printed last
   std::atomic<bool> stopping{false};
   // Nobody is watching until the screen channel opens.
@@ -82,8 +209,18 @@ struct DesktopService::Impl {
   /// The input events from the tunnel.
   InputHandler input_handler;
 
-  /// Encode one picture the way the other side asked for it.
-  bool encode(const ScreenFrame& frame, std::string* out, std::string* err);
+  /// Take one picture of the screen and send it on, if there is anything
+  /// new to send.
+  ///
+  /// False means "nothing came out": the screen did not change, so
+  /// nothing was encoded and nothing went over the tunnel. When it is
+  /// true, `picture` is the picture that came out (with its number and
+  /// whether it is a key frame) and `geometry` says what changed.
+  bool capture(const ScreenFrame& frame, ScreenPicture* picture, ScreenGeometry* geometry,
+               std::string* err);
+
+  /// Start the encoder for a picture of this size.
+  bool start_encoder(int width, int height, std::string* err);
 
   /// Tell the tunnel that the machine is locked (or that it is not any
   /// more). The sink is called outside the lock.
@@ -91,64 +228,196 @@ struct DesktopService::Impl {
 };
 
 
-bool DesktopService::Impl::encode(const ScreenFrame& frame, std::string* out,
-                                   std::string* err) {
+bool DesktopService::Impl::start_encoder(int width, int height, std::string* err) {
   double fps = 2.0;
   int bitrate = 2000000;
-  int keyint = 10;
+  int keyint = 30;
   {
     std::lock_guard<std::mutex> lock(mu);
     fps = this->fps;
     bitrate = this->bitrate;
     keyint = this->keyint_seconds;
   }
-  // H.264 (x264): the screen is BGRA, x264 wants I420.
+  encoder.stop();
+  if (!encoder.start(width, height, fps, bitrate, keyint, err)) return false;
+  encoder_width = width;
+  encoder_height = height;
+  // The encoder is empty now: nothing of the old stream is left. The
+  // first picture that goes in is a key frame (x264 always starts with
+  // one), so the other side can start over with it.
+  sent_any = false;
+  pending.clear();
+  last_key_ms = 0;
+  return true;
+}
+
+bool DesktopService::Impl::capture(const ScreenFrame& frame, ScreenPicture* picture,
+                                    ScreenGeometry* geometry, std::string* err) {
+  // The hashes of the blocks of the picture: they say what changed and,
+  // more important, whether anything changed at all.
+  const PictureGrid grid = make_grid(frame);
+
+  // The encoder has to run at the size of the picture.
   if (!encoder.running() || frame.width != encoder_width || frame.height != encoder_height) {
-    encoder.stop();
-    if (!encoder.start(frame.width, frame.height, fps, bitrate, keyint, err)) return false;
-    encoder_width = frame.width;
-    encoder_height = frame.height;
+    if (!start_encoder(frame.width, frame.height, err)) return false;
   }
-  const int64_t started = now_ms();
+
+  const int64_t stamp = now_ms();
+
+  // What is inside the encoder: the picture whose bytes come out with
+  // the next picture that goes in. x264 hands a picture back one call
+  // later, so there is always one picture in there.
+  const bool have_inside = !pending.empty();
+  const PictureGrid inside_grid = have_inside ? pending.back().grid : PictureGrid();
+  // The picture changed: there is something new to encode.
+  const bool changed = !have_inside || !grid.same(inside_grid);
+  // The other side still needs a picture that is inside the encoder: its
+  // bytes have to come out, and they only come out with the next picture
+  // that goes in. (This is what gets the last change of a screen that
+  // stands still to the viewer.)
+  bool owed = false;
+  for (const PendingFrame& p : pending) {
+    if (!sent_any || !p.grid.same(sent_grid)) {
+      owed = true;
+      break;
+    }
+  }
+  // A key frame went in and has not come out yet: one more picture has
+  // to go in for it to come out.
+  const bool key_inside = have_inside && pending.back().forced_key;
+  // A key frame was asked for (the viewer that just joined cannot decode
+  // a delta frame). It is given with the next picture that goes in.
+  const bool key_asked = want_key.exchange(false);
+
+  if (!changed && !owed && !key_asked && !key_inside) {
+    // The screen stands still, the viewer has everything, and nobody is
+    // waiting for a key frame: nothing is encoded and nothing is sent.
+    // This is the whole point of the hashes: a screen that stands still
+    // costs nothing at all.
+    return false;
+  }
+
+  // The key frame interval is about seconds, not about pictures: the
+  // pictures that go in are only the ones that changed, so x264's own
+  // counter (which counts pictures) says nothing about the time. So the
+  // time is watched here.
+  //
+  // A key frame is asked for when the picture goes in anyway (a screen
+  // that stands still is not disturbed: nothing goes in, so nothing comes
+  // out, and the viewer that wants a key frame asks for one).
+  bool force_key = key_asked;
+  if (!force_key && changed && keyint_seconds > 0 && last_key_ms > 0 &&
+      stamp - last_key_ms >= keyint_seconds * 1000) {
+    force_key = true;
+  }
+
   YuvFrame yuv;
   bgra_to_yuv(frame.bgra.data(), frame.width, frame.height, frame.width * 4, &yuv);
-  bool is_key = true;
-  const bool ok = encoder.encode(yuv, started, out, &is_key, err);
-  // x264 holds the first picture back until the rate control has settled:
-  // that one comes out empty. An empty picture must not go into the stream
-  // (the browser would try to decode it).
-  if (ok && !out->empty()) {
-    std::lock_guard<std::mutex> lock(mu);
-    ScreenPicture picture;
-    picture.seq = next_seq++;
-    picture.key = is_key;
-    picture.bytes = *out;
-    stream.push_back(picture);
-    last_key = is_key;
-    // Keep the last ones only: the other side may be away for a while.
-    while (stream.size() > 32) stream.pop_front();
+  std::string bytes;
+  bool is_key = false;
+  int64_t out_pts = 0;
+  // The number the picture is given has to grow: it is how the bytes
+  // that come out are matched to the picture they belong to.
+  int64_t pts = stamp;
+  if (pts <= last_pts) pts = last_pts + 1;
+  last_pts = pts;
+  if (!encoder.encode(yuv, pts, &bytes, &is_key, err, force_key, &out_pts)) return false;
+
+  // The picture that went in is the one inside the encoder now.
+  PendingFrame inside;
+  inside.pts = pts;
+  inside.grid = grid;
+  inside.forced_key = force_key;
+  pending.push_back(inside);
+
+  if (bytes.empty()) {
+    // The first picture of a fresh encoder stays inside until the next
+    // one goes in. Nothing to send yet.
+    return false;
   }
+
+  // The bytes that came out belong to the picture that was inside: the
+  // encoder hands a picture back with the next one. The number it was
+  // given says which one it was.
+  PendingFrame emitted;
+  bool have_emitted = false;
+  for (auto it = pending.begin(); it != pending.end(); ++it) {
+    if (it->pts == out_pts) {
+      emitted = *it;
+      pending.erase(it);
+      have_emitted = true;
+      break;
+    }
+  }
+  if (!have_emitted) {
+    // Should not happen (the encoder gives back the number it was
+    // given), but the bytes still have to go to the other side: a gap in
+    // the stream is a picture the decoder cannot make sense of.
+    emitted.pts = out_pts;
+    emitted.grid = have_inside ? inside_grid : grid;
+    emitted.forced_key = false;
+    if (!pending.empty()) pending.pop_front();
+  }
+
+  // What changed: the part between the picture that comes out and the
+  // one the other side got last.
+  ScreenRect rect;
+  if (!sent_any || is_key) {
+    // A key frame stands on its own (the viewer starts over with it),
+    // and the first picture is new as well: the whole picture.
+    rect.x = 0;
+    rect.y = 0;
+    rect.w = frame.width;
+    rect.h = frame.height;
+  } else {
+    rect = changed_rect(emitted.grid, sent_grid, frame.width, frame.height);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    picture->seq = next_seq++;
+    picture->key = is_key;
+    picture->bytes = bytes;
+    this->picture = bytes;
+    last_key = is_key;
+    stream.push_back(*picture);
+    // Keep the last ones only: the other side may be away for a while.
+    while (stream.size() > 32) {
+      rects.erase(stream.front().seq);
+      stream.pop_front();
+    }
+    rects[picture->seq] = rect;
+    frame_width = frame.width;
+    frame_height = frame.height;
+    frame_at_ms = stamp;
+    frames++;
+  }
+  sent_grid = emitted.grid;
+  sent_any = true;
+  if (is_key) last_key_ms = stamp;
+
+  geometry->dirty_x = rect.x;
+  geometry->dirty_y = rect.y;
+  geometry->dirty_w = rect.w;
+  geometry->dirty_h = rect.h;
+  geometry->dirty_seq = picture->seq;
+
   // How big the picture is and how fast it goes: that is worth knowing
   // while setting the picture up, and it is **noise** the rest of the time
   // (a line per frame, forever, over the top of everything else). So it
   // only shows up when A2_DESKTOP_DEBUG is set, and then at most once
   // every five seconds.
-  //
-  // The number of pictures a second is a double: it must not be printed
-  // as an int (that is undefined behaviour and it showed up as a wild
-  // number in the log).
   if (std::getenv("A2_DESKTOP_DEBUG") != nullptr) {
-    const int64_t stamp = now_ms();
-    if (stamp - last_picture_log_ms > 5000) {
-      last_picture_log_ms = stamp;
+    const int64_t log_stamp = now_ms();
+    if (log_stamp - last_picture_log_ms > 5000) {
+      last_picture_log_ms = log_stamp;
       std::fprintf(stderr, "desktop: the picture is %zu bytes (%.2f MB/s at %.1f a second)\n",
-                   out->size(), out->size() * static_cast<double>(fps) / 1048576.0, fps);
+                   bytes.size(), bytes.size() * static_cast<double>(fps) / 1048576.0, fps);
       std::fflush(stderr);
     }
   }
-  return ok;
+  return true;
 }
-
 
 DesktopService::DesktopService() : impl_(new Impl()) {}
 
@@ -160,7 +429,7 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
   (void)max_height;
   impl_->fps = fps > 0.0 ? fps : 2.0;
   impl_->bitrate = bitrate > 0 ? bitrate : 2000000;
-  impl_->keyint_seconds = keyint_seconds > 0 ? keyint_seconds : 10;
+  impl_->keyint_seconds = keyint_seconds > 0 ? keyint_seconds : 30;
   if (!impl_->desktop.start(max_width, max_height, err)) return false;
 
   // The pictures: take one right now so the first request does not wait.
@@ -174,20 +443,15 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
       impl_->desktop.stop();
       return false;
     }
-    std::string encoded;
-    if (!impl_->encode(frame, &encoded, &why)) {
-      if (err) *err = why;
-      impl_->desktop.stop();
-      return false;
-    }
-    {
-      std::lock_guard<std::mutex> lock(impl_->mu);
-      impl_->picture.swap(encoded);
-      impl_->frame_width = frame.width;
-      impl_->frame_height = frame.height;
-      impl_->frame_at_ms = now_ms();
-      impl_->frames = 1;
-    }
+    ScreenPicture picture;
+    ScreenGeometry geometry;
+    geometry.frame_width = frame.width;
+    geometry.frame_height = frame.height;
+    // Nothing may come out of this one (the encoder keeps the first
+    // picture until the next one goes in). That is not an error: the
+    // capture loop takes the next picture right away, and the viewer
+    // gets that one.
+    impl_->capture(frame, &picture, &geometry, &why);
   }
 
   httplib::Server& server = impl_->server;
@@ -240,6 +504,7 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
           std::strtoul(req.get_param_value("since").c_str(), nullptr, 10));
     }
     std::vector<ScreenPicture> wanted;
+    std::map<uint32_t, ScreenRect> wanted_rects;
     int frame_width = 0;
     int frame_height = 0;
     {
@@ -248,6 +513,13 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
       frame_height = impl_->frame_height;
       for (const ScreenPicture& picture : impl_->stream) {
         if (picture.seq > since) wanted.push_back(picture);
+      }
+      // The part that changed, for the pictures that are going out (and
+      // only those: the reader looks them up by the number of the
+      // picture).
+      for (const ScreenPicture& picture : wanted) {
+        auto it = impl_->rects.find(picture.seq);
+        if (it != impl_->rects.end()) wanted_rects[picture.seq] = it->second;
       }
     }
     if (wanted.empty()) {
@@ -266,7 +538,10 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
     res.set_header("X-Screen-Y", std::to_string(impl_->desktop.screen_y()));
     res.set_header("X-Frame-Width", std::to_string(frame_width));
     res.set_header("X-Frame-Height", std::to_string(frame_height));
-    res.set_content(pack_screen_pictures(wanted), "application/octet-stream");
+    // The pictures, then the part of each one that changed (the reader
+    // looks them up by the number of the picture).
+    res.set_content(pack_screen_pictures_rects(wanted, wanted_rects),
+                    "application/octet-stream");
   });
 
   server.Get(DesktopService::info_path(), [this](const httplib::Request&, httplib::Response& res) {
@@ -410,6 +685,13 @@ void DesktopService::set_picture_sink(PictureSink sink) {
   impl_->sink = std::move(sink);
 }
 
+void DesktopService::request_keyframe() {
+  // The next picture that goes into the encoder is a key frame, whatever
+  // the key frame interval says. The capture loop picks it up (it may be
+  // asleep at the moment: the flag waits for it).
+  impl_->want_key.store(true);
+}
+
 void DesktopService::set_capture_enabled(bool enabled) {
   impl_->capture_enabled.store(enabled);
 }
@@ -452,31 +734,25 @@ void DesktopService::capture_loop() {
       }
       // The other side is told only when the state changes.
       if (was_locked) impl_->report_status();
-      std::string encoded;
-      if (impl_->encode(frame, &encoded, &why)) {
-        // The picture that was just made is handed to the tunnel (the
-        // screen channel). The sink is called outside the lock: it writes
-        // to the channel, and that must not hold up the next picture.
+      // The picture that was just made is handed to the tunnel (the
+      // screen channel). The sink is called outside the lock: it writes
+      // to the channel, and that must not hold up the next picture.
+      //
+      // Nothing comes out of the encoder when the screen stands still:
+      // then nothing is encoded and nothing is sent.
+      ScreenPicture picture;
+      ScreenGeometry geometry;
+      geometry.frame_width = frame.width;
+      geometry.frame_height = frame.height;
+      geometry.screen_width = impl_->desktop.screen_width();
+      geometry.screen_height = impl_->desktop.screen_height();
+      geometry.screen_x = impl_->desktop.screen_x();
+      geometry.screen_y = impl_->desktop.screen_y();
+      if (impl_->capture(frame, &picture, &geometry, &why)) {
         PictureSink sink;
-        ScreenGeometry geometry;
-        ScreenPicture picture;
         {
           std::lock_guard<std::mutex> lock(impl_->mu);
-          impl_->picture.swap(encoded);
-          impl_->frame_width = frame.width;
-          impl_->frame_height = frame.height;
-          impl_->frame_at_ms = now_ms();
-          impl_->frames++;
           sink = impl_->sink;
-          picture.seq = impl_->next_seq - 1;
-          picture.key = impl_->last_key;
-          picture.bytes = impl_->picture;
-          geometry.frame_width = impl_->frame_width;
-          geometry.frame_height = impl_->frame_height;
-          geometry.screen_width = impl_->desktop.screen_width();
-          geometry.screen_height = impl_->desktop.screen_height();
-          geometry.screen_x = impl_->desktop.screen_x();
-          geometry.screen_y = impl_->desktop.screen_y();
         }
         if (sink) {
           std::vector<ScreenPicture> pictures;

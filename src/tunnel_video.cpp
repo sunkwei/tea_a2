@@ -480,18 +480,58 @@ bool H264Encoder::start(int width, int height, double fps, int bitrate, int keyi
   // x264 wants the bitrate in kilobits per second.
   const int kbps = bitrate > 0 ? bitrate / 1000 : 2000;
   param.rc.i_bitrate = kbps;
-  param.rc.i_vbv_max_bitrate = kbps;
-  param.rc.i_vbv_buffer_size = kbps;
+  // The rate control: the average is the bitrate above, but a key frame
+  // is allowed to be bigger than one second's worth of it, and the
+  // encoder may save up a few seconds of budget to pay for it.
+  //
+  // With a one-second buffer the key frame was cut to pieces (the
+  // encoder had to fit it into the budget of a single second), and the
+  // picture right after it was bad as well because the budget was gone.
+  // A bigger buffer costs nothing (it is a number in the rate control,
+  // not memory) and buys both: the key frame is as good as it should be,
+  // and the frames after it are not starved.
+  param.rc.i_vbv_max_bitrate = kbps * 3 / 2;
+  param.rc.i_vbv_buffer_size = kbps * 5;
   // No looking ahead: the picture has to be out right now, and waiting for
   // the next one would add a frame of delay to the mouse.
   param.rc.i_lookahead = 0;
   param.i_sync_lookahead = 0;
+  // Scene cut detection needs a look ahead: it compares the picture with
+  // the ones after it to see whether the screen jumped. Without a look
+  // ahead there is nothing to compare with, and the test says "yes, it
+  // jumped" every single time.
+  //
+  // That is not a small mistake: every picture became a key frame, so
+  // half of the traffic was key frames (a key frame is four times the
+  // size of a delta frame) and the key frame interval below was ignored
+  // completely. With the detection off, key frames come only where they
+  // are asked for: at the start, when the interval is up, and when the
+  // viewer asks for one.
+  param.i_scenecut_threshold = 0;
+  // No B frames: they come out in a different order than they went in
+  // (the viewer would get the pictures shuffled) and they hold the
+  // pictures back for four frames (the mouse would feel that). Without
+  // them the encoder hands the picture back with the next one, which is
+  // the one frame of delay that is acceptable here.
+  param.i_bframe = 0;
+  param.i_bframe_adaptive = X264_B_ADAPT_NONE;
+  param.i_bframe_pyramid = X264_B_PYRAMID_NONE;
   // The key frames: one every `keyint_seconds` seconds (0 = every
   // picture is one, which is what the tunnel needs when it cannot keep
   // the order of the pictures).
+  //
+  // x264 counts this in pictures, and the tunnel only hands it the
+  // pictures that changed, so this is a ceiling and not a promise: the
+  // caller (the desktop service) also asks for a key frame when too much
+  // time has passed, so the interval is really about seconds.
   const int seconds = keyint_seconds > 0 ? keyint_seconds : 1;
   param.i_keyint_max = static_cast<int>(std::lround((fps > 0.0 ? fps : 2.0) * seconds));
   if (param.i_keyint_max < 1) param.i_keyint_max = 1;
+  // The smallest distance between two key frames: one picture. With the
+  // scene cut detection off this only says "a key frame may follow a
+  // key frame right away" (which is what happens when the viewer asks
+  // for one).
+  param.i_keyint_min = 1;
   param.b_repeat_headers = 1;
   param.b_annexb = 1;            // the NAL units carry their own start codes
   param.i_threads = 1;           // the pictures come one at a time
@@ -509,8 +549,9 @@ bool H264Encoder::start(int width, int height, double fps, int bitrate, int keyi
 }
 
 bool H264Encoder::encode(const YuvFrame& frame, int64_t timestamp_ms, std::string* out,
-                          bool* is_key, std::string* err) {
+                          bool* is_key, std::string* err, bool force_key, int64_t* out_pts) {
   if (is_key != nullptr) *is_key = false;
+  if (out_pts != nullptr) *out_pts = 0;
   if (impl_->encoder == nullptr) {
     if (err) *err = "the H.264 encoder is not running";
     return false;
@@ -536,7 +577,14 @@ bool H264Encoder::encode(const YuvFrame& frame, int64_t timestamp_ms, std::strin
   in.img.i_stride[1] = frame.width / 2;
   in.img.i_stride[2] = frame.width / 2;
   in.i_pts = timestamp_ms;
-  in.i_type = X264_TYPE_AUTO;
+  // A key frame on demand: the viewer that just joined has no picture to
+  // start from, so it asks for one. x264 writes it as an IDR, and the
+  // frames after it are deltas of it as usual.
+  //
+  // Note that x264 hands the picture back one call later (the output of
+  // the picture that went in before), so the key frame comes out with the
+  // next picture. That is fine: it is one frame later, not one second.
+  in.i_type = force_key ? X264_TYPE_IDR : X264_TYPE_AUTO;
 
   x264_picture_t encoded;
   x264_picture_init(&encoded);
@@ -554,12 +602,21 @@ bool H264Encoder::encode(const YuvFrame& frame, int64_t timestamp_ms, std::strin
     // brings it.
     return true;
   }
-  // The bytes are Annex-B: the NAL units carry their own start codes, and
-  // in that mode the whole picture is in the first NAL's payload (this is
-  // what x264's own example does).
-  out->append(reinterpret_cast<const char*>(nals[0].p_payload),
-              static_cast<std::size_t>(size));
+  // The bytes are Annex-B: the NAL units carry their own start codes.
+  //
+  // Every NAL unit is copied with the length it says it has, so the copy
+  // cannot run past the end of a unit even when there are several of them
+  // (a key frame has the SPS, the PPS and the picture itself).
+  for (int i = 0; i < count; i++) {
+    if (nals[i].p_payload == nullptr || nals[i].i_payload <= 0) continue;
+    out->append(reinterpret_cast<const char*>(nals[i].p_payload),
+                static_cast<std::size_t>(nals[i].i_payload));
+  }
   if (is_key != nullptr) *is_key = encoded.b_keyframe != 0;
+  // The number of the picture that came out. The encoder hands a picture
+  // back with the next one, so the caller has to know which picture these
+  // bytes are (it is the one it fed one call ago).
+  if (out_pts != nullptr) *out_pts = encoded.i_pts;
   impl_->frames++;
   return true;
 }

@@ -39,6 +39,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,7 @@ enum ScreenMessage : uint8_t {
   kScreenInfo = 2,         // device -> control: the sizes
   kScreenInput = 3,        // control -> device: the mouse and the keyboard
   kScreenInputResult = 4,  // device -> control: what happened to them
+  kScreenKeyRequest = 5,   // control -> device: give me a key frame
 };
 
 /// Put a 32 bit number into a string, big endian (the way the tunnel
@@ -88,7 +90,27 @@ struct ScreenGeometry {
   int screen_x = 0;
   int screen_y = 0;
 
-  /// The machine is locked (or asleep): there is nothing to see.
+  /// The part of the picture that changed since the picture before it.
+  ///
+  /// The device works it out (the picture before it is still there, so
+  /// it can see which pixels are different) and says it here. The viewer
+  /// uses it to repaint that part only, instead of the whole picture
+  /// again.
+  ///
+  /// A width of 0 and a height of 0 mean "nothing changed": the viewer
+  /// keeps what it has. A rectangle that covers the whole picture means
+  /// "everything is new" (a key frame).
+  int dirty_x = 0;
+  int dirty_y = 0;
+  int dirty_w = 0;
+  int dirty_h = 0;
+  /// The picture the rectangle belongs to (the numbers are per picture).
+  /// A 0 means "this message says nothing about any picture": the
+  /// viewer then paints the whole picture (an older device side does
+  /// not send these).
+  uint32_t dirty_seq = 0;
+
+  /// The machine is locked (or asleep): there is nothing to be seen.
   bool locked = false;
   /// Why there is nothing to see, in words for the operator. Empty when
   /// everything is fine.
@@ -110,6 +132,24 @@ std::string pack_screen_pictures(const std::vector<ScreenPicture>& pictures);
 
 /// Unpack what pack_screen_pictures wrote. False when the body is broken.
 bool unpack_screen_pictures(const std::string& body, std::vector<ScreenPicture>* out);
+
+/// One rectangle of a picture: where something changed.
+struct ScreenRect {
+  int x = 0;
+  int y = 0;
+  int w = 0;
+  int h = 0;
+};
+
+/// The pictures for the browser, with the part of each one that changed.
+///
+/// The pictures come first (the same way pack_screen_pictures writes
+/// them), and after them the rectangles: how many, and then for each of
+/// them the number of the picture and the rectangle itself. A browser
+/// that does not know this part stops reading after the pictures and
+/// repaints the whole picture every time, as it always did.
+std::string pack_screen_pictures_rects(const std::vector<ScreenPicture>& pictures,
+                                        const std::map<uint32_t, ScreenRect>& rects);
 
 /// The pictures and the sizes, in one body. The sizes travel with the
 /// picture: a separate message could arrive later, and the browser needs

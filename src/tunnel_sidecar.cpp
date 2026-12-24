@@ -835,7 +835,7 @@ int tunnel_main(int argc, char** argv) {
   int desktop_max_width = 0;
   int desktop_max_height = 0;
   int desktop_bitrate = 200000;    // bits per second for the H.264 picture
-  int desktop_keyint = 10;         // a key frame every this many seconds
+  int desktop_keyint = 30;         // a key frame every this many seconds
   double desktop_fps = 2.0;
   int desktop_quality = 50;
   // The port the browser opens (the control side only).
@@ -896,7 +896,7 @@ int tunnel_main(int argc, char** argv) {
           "                     on it is soft - the mouse and the keyboard are\n"
           "                     not affected.  --resize 1280x720 makes it much\n"
           "                     clearer for the same bitrate\n"
-          "  --keyint <seconds> how often a key frame comes (default 10).  The\n"
+          "  --keyint <seconds> how often a key frame comes (default 30).  The\n"
           "                     pictures in between are much smaller (a quiet\n"
           "                     screen: a few KB), but they need the ones\n"
           "                     before them - the pictures travel as a\n"
@@ -1314,12 +1314,12 @@ int tunnel_main(int argc, char** argv) {
 
   // The screen channel: the picture goes one way, the mouse and the
   // keyboard the other.
-  auto send_screen_frame = [&](unsigned char type, const std::string& payload) {
+  auto send_screen_frame = [&](unsigned char type, const std::string& payload) -> bool {
     // Before a peer connects (or after it leaves) the channel exists but is
     // not open. Dropping the picture silently is right: the open/close is
     // already logged once, and retrying every frame would only fill the log
     // with "DataChannel not open".
-    if (!screen_dc || !screen_dc->isOpen()) return;
+    if (!screen_dc || !screen_dc->isOpen()) return false;
     note_activity();
     const std::string bytes = frame(type, payload);
     rtc::binary out;
@@ -1329,7 +1329,9 @@ int tunnel_main(int argc, char** argv) {
       screen_dc->send(out);
     } catch (const std::exception& e) {
       log_line("sidecar: the screen send failed: %s\n", e.what());
+      return false;
     }
+    return true;
   };
 
   // The pump that copies bytes out of a local socket into the tunnel.
@@ -1492,6 +1494,16 @@ int tunnel_main(int argc, char** argv) {
           input_answers[id] = answer;
         }
         input_cv.notify_all();
+        return;
+      }
+
+      // A request for a key frame (the control side sends it): the
+      // viewer cannot decode a delta frame (it has no picture to start
+      // from), so the next picture the device side makes is a key frame.
+      if (type == tea_tunnel::kScreenKeyRequest) {
+        if (is_desktop && desktop_service.running()) {
+          desktop_service.request_keyframe();
+        }
         return;
       }
 
@@ -2096,6 +2108,11 @@ int tunnel_main(int argc, char** argv) {
               const tea_tunnel::ScreenGeometry& geometry) {
             control_service.on_pictures(pictures, geometry);
           });
+      // The request for a key frame goes the same way the mouse and the
+      // keyboard go: over the screen channel.
+      control_service.set_key_requester([&]() -> bool {
+        return send_screen_frame(tea_tunnel::kScreenKeyRequest, "{}");
+      });
       control_service.set_input_sender(
           [&](const std::string& body) -> std::string {
             // The answer comes back over the same channel, so the browser

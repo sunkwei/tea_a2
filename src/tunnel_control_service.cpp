@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,6 +61,10 @@ struct ControlService::Impl {
   std::deque<ScreenPicture> stream;     // the pictures, in order
   uint32_t last_seq = 0;                // the last number the other side sent
   ScreenGeometry geometry;
+  // What changed in each picture: the browser repaints that part only.
+  // The device works it out (it still has the picture before this one),
+  // so the browser does not have to compare the pictures itself.
+  std::map<uint32_t, ScreenRect> rects;
   int64_t frame_at_ms = 0;
   int64_t frames = 0;
   int64_t decoded = 0;
@@ -71,6 +76,7 @@ struct ControlService::Impl {
 
   PictureSource source;
   InputSender sender;
+  KeyRequester key_requester;
 
   std::atomic<bool> stopping{false};
 };
@@ -116,10 +122,17 @@ bool ControlService::start(int viewer_port, std::string* err) {
           std::strtoul(req.get_param_value("since").c_str(), nullptr, 10));
     }
     std::vector<ScreenPicture> wanted;
+    std::map<uint32_t, ScreenRect> wanted_rects;
     {
       std::lock_guard<std::mutex> lock(impl_->mu);
       for (const ScreenPicture& picture : impl_->stream) {
         if (picture.seq > since) wanted.push_back(picture);
+      }
+      // The rectangles of the pictures that are going out (and only those:
+      // the browser looks them up by the number of the picture).
+      for (const ScreenPicture& picture : wanted) {
+        auto it = impl_->rects.find(picture.seq);
+        if (it != impl_->rects.end()) wanted_rects[picture.seq] = it->second;
       }
     }
     if (wanted.empty()) {
@@ -130,7 +143,28 @@ bool ControlService::start(int viewer_port, std::string* err) {
     res.set_header("Cache-Control", "no-store");
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("X-Codec", "h264");
-    res.set_content(pack_screen_pictures(wanted), "application/octet-stream");
+    res.set_content(pack_screen_pictures_rects(wanted, wanted_rects), "application/octet-stream");
+  });
+
+  // The viewer asks for a key frame: it cannot decode a delta frame (it
+  // has no picture to start from). The request goes to the device side,
+  // which makes the next picture a key frame.
+  server.Post("/api/control/keyframe", [this](const httplib::Request&, httplib::Response& res) {
+    KeyRequester requester;
+    {
+      std::lock_guard<std::mutex> lock(impl_->mu);
+      requester = impl_->key_requester;
+    }
+    if (!requester) {
+      json out = json::object();
+      out["ok"] = false;
+      out["error"] = "the tunnel to the other side is not up";
+      send_json(res, out, 502);
+      return;
+    }
+    json out = json::object();
+    out["ok"] = requester();
+    send_json(res, out, out["ok"].get<bool>() ? 200 : 502);
   });
 
   // The newest picture. It is handed over as it came: the browser knows
@@ -278,7 +312,25 @@ void ControlService::on_pictures(const std::vector<ScreenPicture>& pictures,
     impl_->last_seq = picture.seq;
   }
   // Keep the last ones only: the browser may be away for a while.
-  while (impl_->stream.size() > 64) impl_->stream.pop_front();
+  while (impl_->stream.size() > 64) {
+    impl_->rects.erase(impl_->stream.front().seq);
+    impl_->stream.pop_front();
+  }
+  // What changed in the picture the device side says about. The number
+  // says which picture it is about: the device side sends one picture at
+  // a time.
+  if (geometry.dirty_seq != 0) {
+    for (const ScreenPicture& picture : pictures) {
+      if (picture.seq != geometry.dirty_seq) continue;
+      ScreenRect rect;
+      rect.x = geometry.dirty_x;
+      rect.y = geometry.dirty_y;
+      rect.w = geometry.dirty_w;
+      rect.h = geometry.dirty_h;
+      impl_->rects[picture.seq] = rect;
+      break;
+    }
+  }
   if (!impl_->stream.empty()) impl_->picture = impl_->stream.back().bytes;
   impl_->geometry = geometry;
   impl_->frame_at_ms = now_ms();
@@ -296,6 +348,11 @@ void ControlService::on_status(bool locked, const std::string& note) {
 void ControlService::set_input_sender(InputSender sender) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   impl_->sender = std::move(sender);
+}
+
+void ControlService::set_key_requester(KeyRequester requester) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  impl_->key_requester = std::move(requester);
 }
 
 void ControlService::stop() {

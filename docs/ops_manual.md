@@ -1201,7 +1201,7 @@ tea_a2 tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 | `--fps <n>` | 2 | 每秒几张，可小数 |
 | `--bitrate <rate>` | 100k | H.264 码率（`100k` / `500k` / `2M`） |
 | `--resize <WxH>` | 屏幕原尺寸 | 缩放画面（比例不同会变形）；`--width` 只限宽 |
-| `--keyint <秒>` | 10 | 关键帧间隔 |
+| `--keyint <秒>` | 30 | 关键帧间隔 |
 | `--quality <1-100>` | 50 | JPEG 质量（仅部分路径） |
 
 **Linux 设备的前置条件**：
@@ -1302,7 +1302,7 @@ broker 侧也要 `--no-tls`。**公网 broker 绝不能这样跑**：房间令�
 | `--viewer-port <n>` | 9932 | control 侧浏览器端口 |
 | `--width <n>` / `--resize <WxH>` | 屏幕原尺寸 | desktop 画面尺寸 |
 | `--bitrate <rate>` | 100k | desktop 码率 |
-| `--keyint <秒>` / `--fps <n>` / `--quality <n>` | 10 / 2 / 50 | desktop 编码参数 |
+| `--keyint <秒>` / `--fps <n>` / `--quality <n>` | 30 / 2 / 50 | desktop 编码参数 |
 | `--verbose` | 关 | 打印 ICE 详细日志 |
 | `--version` | — | 版本号 |
 

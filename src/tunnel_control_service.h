@@ -55,6 +55,12 @@ class ControlService {
   using InputSender = std::function<std::string(const std::string& body)>;
   void set_input_sender(InputSender sender);
 
+  /// Where the request for a key frame goes: the sidecar puts it on the
+  /// screen channel. It says whether the request could be sent (there
+  /// has to be a tunnel for that).
+  using KeyRequester = std::function<bool()>;
+  void set_key_requester(KeyRequester requester);
+
   /// The pictures came in over the screen channel: keep them, so the
   /// browser can ask for the ones it has not seen yet.
   void on_pictures(const std::vector<ScreenPicture>& pictures, const ScreenGeometry& geometry);

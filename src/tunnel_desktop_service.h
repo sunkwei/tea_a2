@@ -50,6 +50,14 @@ class DesktopService {
   using PictureSink = std::function<void(const std::vector<ScreenPicture>&, const ScreenGeometry&)>;
   void set_picture_sink(PictureSink sink);
 
+  /// Ask for a key frame on the next picture.
+  ///
+  /// A viewer that just joined cannot decode a delta frame (it has no
+  /// picture to start from), so it asks the other side for one. The
+  /// picture that comes next is a key frame, whatever the key frame
+  /// interval says.
+  void request_keyframe();
+
   /// Whether anyone is watching. While this is false the capture loop does
   /// not take pictures and the H.264 encoder does nothing (so a desktop side
   /// waiting for its control peer is not busy encoding into the void). The
