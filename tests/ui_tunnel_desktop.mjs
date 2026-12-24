@@ -41,7 +41,7 @@ const binary = (name) => {
 };
 const BROKER = binary('a2_broker');
 const SIDECAR = ['tea_agent', 'tea_a2'].map(binary).find((p) => fs.existsSync(p)) || '';
-const TUNNEL = SIDECAR ? [...TUNNEL, 'tunnel'] : [];
+const TUNNEL = SIDECAR ? [SIDECAR, 'tunnel'] : [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
