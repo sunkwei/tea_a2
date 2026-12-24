@@ -717,13 +717,16 @@ def managed_targets(dest, agent_install, exe_suffix, broker_mode,
     """
     if components:
         wanted = [c.strip() for c in components.split(",") if c.strip()]
-        unknown = [c for c in wanted if c not in ("agent", "broker")]
+        # 老的 COMPONENTS=agent,tunnel 继续接受：隧道已经并进 tea_a2，
+        # 只更新 tea_a2，不再找独立的 a2_tunnel。
+        unknown = [c for c in wanted if c not in ("agent", "tunnel", "broker")]
         if unknown:
             raise SystemExit(
                 "--components 里认不出的组件：%s"
-                "（只有 agent、broker）" % ", ".join(unknown))
+                "（只有 agent、broker；老的 tunnel 已并入 tea_a2）"
+                % ", ".join(unknown))
         targets = []
-        if "agent" in wanted:
+        if "agent" in wanted or "tunnel" in wanted:
             targets.append(("agent", "tea_a2", agent_install))
         if "broker" in wanted:
             targets.append(("broker", BROKER, BROKER + exe_suffix))
@@ -773,6 +776,7 @@ def build_parser():
                    help="不更新 a2_broker")
     p.add_argument("--components", default=None,
                    help="只管这几个组件（逗号分隔：agent,broker；"
+                        "老的 tunnel 也接受，已并入 tea_a2。"
                         "默认 agent，外加**本地已装**的 a2_broker。"
                         "bj_a2 那台机只跑 broker → --components broker")
     p.add_argument("--sched-dir", default=None,
