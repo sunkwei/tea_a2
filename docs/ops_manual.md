@@ -1227,7 +1227,20 @@ address=203.0.113.10:8382
 pin=<broker 启动时打印的 sha256 指纹，可选>
 ```
 
-命令行 `--broker` 优先于文件。
+地址有四个来源，**后面的优先级更高**：内置默认 → 配置文件 → 环境变量
+`TEA_TUNNEL_BROKER` → 命令行 `--broker`。
+
+```bash
+# 命令行不方便时（单元文件、脚本），用环境变量：
+export TEA_TUNNEL_BROKER=bjzk.zonekey.com.cn:58382
+```
+
+只给主机名不给端口 = 标准端口 58382。证书指纹用 `TEA_TUNNEL_BROKER_PIN`（或
+`--tls-pin`）。
+
+**文件里的 pin 只属于文件里那台 broker**：把地址换成别的（命令行或环境变量），
+那个 pin 就不再用（否则每次连接都报一句「证书不是钉住的那个」，说的是另一台
+broker 的证书）。要给新 broker 钉指纹，用 `--tls-pin` / `TEA_TUNNEL_BROKER_PIN`。
 
 **broker 侧也要声明自己**：broker 用 `--broker_addr <host:port>` 声明「对端用哪个地址找我」
 （默认 = 本机默认路由地址 + 信令端口）。它会被 broker 盖进 MQTT 唤醒命令与 answer，设备侧载和
@@ -1286,7 +1299,7 @@ broker 侧也要 `--no-tls`。**公网 broker 绝不能这样跑**：房间令�
 | `--role agent\|client\|desktop\|control` | `client` | 自己是哪一边 |
 | `--session <码>` | 无 | 一次隧道的码（房间名 + 令牌都由它派生） |
 | `--room <名>` / `--token <密>` | 无 | 手工指定房间/令牌（一般不用） |
-| `--broker <host:port>` | `broker.txt` 或内置 | broker 地址 |
+| `--broker <host:port>` | `broker.txt` 或内置 | broker 地址（也认 `TEA_TUNNEL_BROKER`）|
 | `--listen <host:port>` | `127.0.0.1:9931` | client 侧本地代理 |
 | `--host <addr>` / `--port <n>` | — | 分开写，压过 `--listen` 的对应部分 |
 | `--target <host:port>` | `127.0.0.1:8383` | agent 侧要连的 a2 |

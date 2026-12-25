@@ -285,6 +285,40 @@ void split_hostport(const std::string& s, std::string& host, uint16_t& port) {
   port = static_cast<uint16_t>(value);
 }
 
+/// The broker that is used when nothing says otherwise.
+constexpr const char* kDefaultBrokerHost = "bjzk.zonekey.com.cn";
+constexpr uint16_t kDefaultBrokerPort = 58382;
+
+/// The broker's address from a string: "host:port", or just a host.
+///
+/// A host without a port means the standard broker port. The other
+/// spelling ("host" alone) would land on port 80, which no broker
+/// listens on.
+void split_broker_address(const std::string& s, std::string& host, uint16_t& port) {
+  if (s.find(':') == std::string::npos) {
+    host = s;
+    port = kDefaultBrokerPort;
+    return;
+  }
+  split_hostport(s, host, port);
+}
+
+/// Are these the same broker? The host is compared without regard to case
+/// (a name is not case sensitive) and the port has to match.
+bool same_broker(const std::string& host_a, uint16_t port_a,
+                  const std::string& host_b, uint16_t port_b) {
+  if (port_a != port_b) return false;
+  if (host_a.size() != host_b.size()) return false;
+  for (std::size_t i = 0; i < host_a.size(); ++i) {
+    char a = host_a[i];
+    char b = host_b[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return true;
+}
+
 /// The addresses a host stands for, in the order they should be tried.
 ///
 /// A number is that one address (v4 or v6). A name is whatever the resolver
@@ -750,14 +784,27 @@ int tunnel_main(int argc, char** argv) {
     log_line("sidecar: cannot pin the NSS hosts database to 'files dns'\n");
   }
   std::string role = "client";
-  // The broker's address. It can come from three places, in this order:
-  // the command line, the configuration file, and the built-in default. The
-  // file is the one to edit when the broker moves to another address.
+  // The broker's address. It can come from four places, in this order:
+  // the command line, the environment, the configuration file, and the
+  // built-in default. The file is the one to edit when the broker moves
+  // to another address; the environment is the same knob as --broker for
+  // the places where a command line is awkward (a unit file, a script
+  // that starts the sidecar for somebody else).
   const BrokerConfig config = read_broker_config();
-  std::string broker_host = "bjzk.zonekey.com.cn";
-  uint16_t broker_port = 58382;
+  std::string broker_host = kDefaultBrokerHost;
+  uint16_t broker_port = kDefaultBrokerPort;
+  // The address the configuration file names: the pin in that file is
+  // about this broker, so the two have to be compared later.
+  std::string config_host = broker_host;
+  uint16_t config_port = broker_port;
   if (!config.address.empty()) {
-    split_hostport(config.address, broker_host, broker_port);
+    split_broker_address(config.address, config_host, config_port);
+    broker_host = config_host;
+    broker_port = config_port;
+  }
+  const char* env_broker = std::getenv("TEA_TUNNEL_BROKER");
+  if (env_broker != nullptr && *env_broker != '\0') {
+    split_broker_address(env_broker, broker_host, broker_port);
   }
   std::string room;
   std::string token;
@@ -802,7 +849,19 @@ int tunnel_main(int argc, char** argv) {
   // The fingerprint of the broker's certificate. When it is set, the
   // certificate is checked against it - the address of the broker may
   // change, the certificate stays the same.
-  std::string tls_pin = config.pin;
+  //
+  // Where it comes from matters: the pin in the configuration file is
+  // about the broker named in that same file. Point the sidecar at
+  // another broker and that pin no longer describes it - checking the
+  // certificate against it would cry wolf on every connection. So the
+  // file's pin is only used while the file's address is the one in use.
+  std::string tls_pin;
+  bool pin_explicit = false;    // given by --tls-pin or the environment
+  if (const char* env_pin = std::getenv("TEA_TUNNEL_BROKER_PIN");
+      env_pin != nullptr && *env_pin != '\0') {
+    tls_pin = env_pin;
+    pin_explicit = true;
+  }
   // The public broker port speaks TLS (the room token travels over it), so
   // TLS is on by default; --no-tls is for a plain internal broker.
   bool use_tls = true;
@@ -878,6 +937,13 @@ int tunnel_main(int argc, char** argv) {
           "                   only watched: if the broker presents another one,\n"
           "                   the sidecar says so and carries on (the room token\n"
           "                   is what gates the room).\n"
+          "\n"
+          "  The broker's address comes from four places, in this order: the\n"
+          "  command line (--broker), the environment (TEA_TUNNEL_BROKER), the\n"
+          "  file <home>/.tea_agent/tunnel/broker.txt (address= and pin=), and\n"
+          "  the built-in default. The pin in that file belongs to the broker\n"
+          "  named in that file: point the sidecar somewhere else and the pin is\n"
+          "  not used (use --tls-pin or TEA_TUNNEL_BROKER_PIN for that one).\n"
           "  --wait-timeout    how long the agent side waits for the peer before giving\n"
           "                   up (default 300 seconds; 0 = wait forever)\n"
           "  --idle-timeout    how long the tunnel may carry no data before this side\n"
@@ -961,7 +1027,7 @@ int tunnel_main(int argc, char** argv) {
       // The value may be a name: split_hostport keeps the host as it is and
       // the connect path resolves it.
       std::string hp = next();
-      split_hostport(hp, broker_host, broker_port);
+      split_broker_address(hp, broker_host, broker_port);
     } else if (a == "--room") room = next();
     else if (a == "--token") token = next();
     else if (a == "--session") session = next();
@@ -1016,7 +1082,10 @@ int tunnel_main(int argc, char** argv) {
     } else if (a == "--turn-user") { turn_user = next(); turn_user_given = true; }
     else if (a == "--turn-pass") { turn_pass = next(); turn_pass_given = true; }
     else if (a == "--turn-db") turn_db = next();
-    else if (a == "--tls-pin") tls_pin = next();
+    else if (a == "--tls-pin") {
+      tls_pin = next();
+      pin_explicit = true;
+    }
     else if (a == "--ice-relay-only") relay_only = true;
     else if (a == "--wait-timeout") wait_timeout = std::atoi(next().c_str());
     else if (a == "--idle-timeout") {
@@ -1036,6 +1105,17 @@ int tunnel_main(int argc, char** argv) {
     else if (a == "--help" || a == "-h") usage(nullptr);
     else usage(("unknown option '" + a + "'").c_str());
   }
+  // The pin in the configuration file belongs to the broker named in that
+  // same file. When the address was changed (the command line or the
+  // environment), that pin no longer describes the broker that is really
+  // there - checking the certificate against it would complain about every
+  // connection, and the complaint would be about the wrong broker. So the
+  // file's pin is only used while the file's address is the one in use.
+  if (!pin_explicit && !config.pin.empty() &&
+      same_broker(broker_host, broker_port, config_host, config_port)) {
+    tls_pin = config.pin;
+  }
+
   // An unknown role used to be read as "not the agent, so the client side",
   // which turned a typo into a tunnel that listens in the wrong place. "ssh"
   // is the one people try: it is a target, not a side.
@@ -1835,6 +1915,15 @@ int tunnel_main(int argc, char** argv) {
       const bool peer = j.value("peer", false);
       log_line("sidecar: joined room %s (peer present: %s)\n", room.c_str(),
                    peer ? "yes" : "no");
+      if (!peer) {
+        // The room is empty. The other side may simply not have started
+        // yet - but it may also be sitting in another broker's room (the
+        // two sides have to name the same broker, or they never meet).
+        // Say so: it is the one thing that is worth checking.
+        log_line("sidecar:   the peer is not in this room yet. If it never shows up,\n"
+                 "sidecar:   check that both sides name the same broker (this one is %s:%u)\n",
+                 broker_host.c_str(), broker_port);
+      }
       if (peer) {
         peer_epoch++;
         if (is_agent) {
@@ -1971,10 +2060,18 @@ int tunnel_main(int argc, char** argv) {
   // A dropped link (the broker restarted, the network blinked) must not leave
   // the sidecar sitting there with a dead tunnel: reconnect, re-join the room
   // and let the room logic renegotiate.
+  //
+  // The first connection is made further down, and it takes a moment (the
+  // broker may be far away and the handshake with it is not quick). Until
+  // that attempt has finished the link is not "down", it is "not up yet" -
+  // and reconnecting here would open a *second* connection to the broker
+  // while the first one is still on its way.
+  std::atomic<bool> first_connect_done{false};
   std::thread([&]() {
     int backoff = 2;
     while (true) {
       std::this_thread::sleep_for(std::chrono::seconds(2));
+      if (!first_connect_done.load()) continue;
       if (signal.alive()) {
         backoff = 2;
         continue;
@@ -2082,13 +2179,17 @@ int tunnel_main(int argc, char** argv) {
   // The peer connection is built **after** the signalling link is up: the
   // offer is produced the moment the channel is created, and an offer
   // produced before the link exists is a message nobody receives.
-  if (!signal.connect_to(broker_host, broker_port, room, token, role, use_tls, tls_pin,
-                         is_agent))
-    return 1;
-  setup_pc();
-
+  // Say which broker this is **before** connecting to it. When the peer
+  // does not show up, the first question is always "which broker were we
+  // talking to?" - and the answer has to be in the log even when the
+  // connection itself never came up.
   log_line("sidecar: %s side, room %s, broker %s:%u\n", role.c_str(), room.c_str(),
                broker_host.c_str(), broker_port);
+  const bool linked = signal.connect_to(broker_host, broker_port, room, token, role,
+                                        use_tls, tls_pin, is_agent);
+  first_connect_done = true;
+  if (!linked) return 1;
+  setup_pc();
 
   if (!is_agent) {
     start_listener();  // the local proxy is up even before the tunnel
