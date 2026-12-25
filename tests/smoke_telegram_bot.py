@@ -60,6 +60,7 @@ class MockTelegram(BaseHTTPRequestHandler):
     sent = []            # the messages the bot sent
     documents = []       # the files the bot sent
     pending = []         # the updates the bot should receive
+    polls = []           # the bodies of the getUpdates calls
     files = {}           # file_id -> the bytes behind it
     commands = []        # the command menu the bot set
     bot_username = "tea_test_bot"
@@ -102,6 +103,7 @@ class MockTelegram(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         if method == "getUpdates":
+            MockTelegram.polls.append(body)
             if MockTelegram.pending:
                 updates = MockTelegram.pending
                 MockTelegram.pending = []
@@ -327,7 +329,18 @@ def main():
         # ---- the long poll: a message in, a reply out --------------------
         MockTelegram.sent = []
         MockTelegram.pending = [message("排个活儿", chat="4242", update_id=10)]
+        MockTelegram.polls = []
         updates = bot.poll_once()
+        # The poll must name the update types it wants: the Bot API keeps
+        # the allowed_updates of the last getUpdates and applies it to every
+        # later poll, so a poll without it inherits whatever some other
+        # caller asked for - and then the private messages stop arriving
+        # while nothing looks broken (2026-12-19, six days of silence).
+        check("the poll asks for every update type",
+              all(set(p.get("allowed_updates") or []) >= {"message", "edited_message",
+                                                           "channel_post"}
+                  for p in MockTelegram.polls) and MockTelegram.polls,
+              MockTelegram.polls[:1])
         check("the long poll hands the update over", len(updates) == 1, updates)
         for update in updates:
             bot.process_update(update)

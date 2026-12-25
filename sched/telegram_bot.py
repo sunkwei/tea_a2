@@ -61,6 +61,26 @@ DEFAULT_WORKSPACE_PATH = os.path.expanduser("~/.tea_agent/telegram-workspace")
 MAX_MESSAGE_CHARS = 4096
 MESSAGE_CHUNK = 3800
 
+# The update types this bot wants.  The Bot API remembers the allowed_updates
+# of the last getUpdates call and applies it to every later poll: a
+# getUpdates from *anywhere else* (a manual curl with
+# allowed_updates=["channel_post"], say) silently narrows what this bot
+# receives - and then private messages stop arriving while every other sign
+# of life stays perfectly normal (the process runs, the log stays quiet, the
+# outgoing pushes still work).  That happened here on 2026-12-19 and the
+# channel was deaf for six days.  So the poll always names the types it
+# wants: it re-asserts the subscription on every request and cannot be
+# narrowed from the outside.
+ALLOWED_UPDATES = [
+    "message",
+    "edited_message",
+    "channel_post",
+    "edited_channel_post",
+    "callback_query",
+    "my_chat_member",
+    "chat_member",
+]
+
 # The menu the Telegram client shows when you type "/".
 COMMANDS = [
     {"command": "tasks", "description": "任务列表"},
@@ -173,6 +193,15 @@ class Telegram:
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", "replace")
+            if exc.code == 409:
+                # Another getUpdates is running.  That is not a network
+                # hiccup: it is a second poll of the same token (a second bot
+                # instance, or a manual curl) - and it does not only steal
+                # the updates, it also rewrites the subscription.  Say so.
+                raise channel.ChannelError(
+                    "another getUpdates is running (409): a second bot "
+                    "instance or a manual poll is competing for this token",
+                    status=exc.code) from None
             raise channel.ChannelError("telegram: HTTP %s: %s" % (exc.code, raw[:200]),
                                        status=exc.code) from None
         except urllib.error.URLError as exc:
@@ -200,7 +229,10 @@ class Telegram:
     # -- the endpoints ----------------------------------------------------
     def get_updates(self, offset=None, timeout=30):
         """The messages that came in since `offset` (the long poll)."""
-        params = {"timeout": int(timeout)}
+        # allowed_updates goes with every request: it is what keeps the
+        # subscription at the full list (see ALLOWED_UPDATES).
+        params = {"timeout": int(timeout),
+                  "allowed_updates": list(ALLOWED_UPDATES)}
         if offset:
             params["offset"] = int(offset)
         return self.call("getUpdates", params, timeout=timeout + 20) or []
