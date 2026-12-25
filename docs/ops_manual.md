@@ -1199,7 +1199,7 @@ tea_a2 tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--fps <n>` | 2 | 每秒几张，可小数 |
-| `--bitrate <rate>` | 100k | H.264 码率（`100k` / `500k` / `2M`） |
+| `--bitrate <rate>` | 200k | H.264 码率（`100k` / `500k` / `2M`）；**平均**码率 |
 | `--resize <WxH>` | 屏幕原尺寸 | 缩放画面（比例不同会变形）；`--width` 只限宽 |
 | `--keyint <秒>` | 30 | 关键帧间隔 |
 | `--quality <1-100>` | 50 | JPEG 质量（仅部分路径） |
@@ -1212,7 +1212,7 @@ tea_a2 tunnel --role client --session <码> --host 0.0.0.0 --port 9931
 - 只抓**主显示器**；多屏且缩放不同时不保证坐标一致。
 
 > 远程桌面和普通隧道共用同一条 WebRTC 数据通道，但走 `screen` 标签，不会把
-> a2 的 SSE 拖慢。默认 100 kbps 下文字会发虚，想看清就 `--resize 1280x720`。
+> a2 的 SSE 拖慢。默认 200 kbps 下文字会发虚，想看清就 `--resize 1280x720`。
 
 ### 4.5 broker 地址、证书与 TURN 账号
 
@@ -1301,7 +1301,7 @@ broker 侧也要 `--no-tls`。**公网 broker 绝不能这样跑**：房间令�
 | `--wait-timeout <秒>` | 300 | agent 等对端的时限，0=永远 |
 | `--viewer-port <n>` | 9932 | control 侧浏览器端口 |
 | `--width <n>` / `--resize <WxH>` | 屏幕原尺寸 | desktop 画面尺寸 |
-| `--bitrate <rate>` | 100k | desktop 码率 |
+| `--bitrate <rate>` | 200k | desktop 码率（平均码率，真生效） |
 | `--keyint <秒>` / `--fps <n>` / `--quality <n>` | 30 / 2 / 50 | desktop 编码参数 |
 | `--verbose` | 关 | 打印 ICE 详细日志 |
 | `--version` | — | 版本号 |
@@ -1509,7 +1509,8 @@ sysctl net.core.rmem_default net.core.wmem_default
 - 端口范围写反（begin > end）也启动就报错。
 - 改容量要**同时**改 `--max-peer-pair` 和 `--relay-begin/--relay-end`。
 
-带宽：普通运维隧道（网页 + SSE）通常几百 kbps；远程桌面默认 100 kbps/会话。
+带宽：普通运维隧道（网页 + SSE）通常几百 kbps；远程桌面默认 200 kbps/会话
+（实测 201 kbps；屏幕完全静止时不发画面 ⇒ 0）。
 中继流量全部经过 VPS，按客户数量估算出口带宽。
 
 ### 5.4 账号簿与数据库

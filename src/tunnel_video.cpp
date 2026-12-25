@@ -479,6 +479,13 @@ bool H264Encoder::start(int width, int height, double fps, int bitrate, int keyi
   param.i_timebase_den = 1000;   // the timestamps are milliseconds
   // x264 wants the bitrate in kilobits per second.
   const int kbps = bitrate > 0 ? bitrate / 1000 : 2000;
+  // The rate control has to be told to aim for that bitrate. x264's
+  // default is CRF (constant quality), where the bitrate is ignored and
+  // only the VBV ceiling below has a say - so the stream rides that
+  // ceiling instead of the bitrate that was asked for. (x264's own
+  // command line switches to ABR together with the bitrate; we set the
+  // fields ourselves, so we have to switch too.)
+  param.rc.i_rc_method = X264_RC_ABR;
   param.rc.i_bitrate = kbps;
   // The rate control: the average is the bitrate above, but a key frame
   // is allowed to be bigger than one second's worth of it, and the
