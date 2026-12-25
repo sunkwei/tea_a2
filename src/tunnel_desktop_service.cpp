@@ -310,6 +310,19 @@ bool DesktopService::Impl::capture(const ScreenFrame& frame, ScreenPicture* pict
       stamp - last_key_ms >= keyint_seconds * 1000) {
     force_key = true;
   }
+  if (force_key) {
+    // Remember that the key frame starts **now**, not when it comes out.
+    //
+    // x264 hands a picture back one call later, so the bytes of the key
+    // frame only show up with the next picture. Until then `last_key_ms`
+    // still points at the key frame before it, and the interval test
+    // above would say "30 seconds have passed" all over again - so the
+    // encoder was told to make a second key frame right after the first
+    // one. Two key frames in a row: the second one buys nothing (the
+    // first already reset the chain) and costs a picture's worth of
+    // bandwidth.
+    last_key_ms = stamp;
+  }
 
   YuvFrame yuv;
   bgra_to_yuv(frame.bgra.data(), frame.width, frame.height, frame.width * 4, &yuv);
