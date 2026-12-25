@@ -69,6 +69,11 @@ struct ControlService::Impl {
   int64_t frames = 0;
   int64_t decoded = 0;
   std::string last_error;
+  // The bytes that came over the screen channel, with the time they
+  // arrived. They say how much bandwidth the tunnel is using: a screen
+  // that stands still sends nothing, so this falls to zero - which is
+  // the point (the tunnel goes quiet).
+  std::deque<std::pair<int64_t, int64_t>> rate_samples;
   // The state of the machine on the other side: locked (or asleep), and
   // why there is no picture.
   bool locked = false;
@@ -80,6 +85,39 @@ struct ControlService::Impl {
 
   std::atomic<bool> stopping{false};
 };
+
+namespace {
+
+/// How long the bitrate looks back: the average of the last ten
+/// seconds.
+constexpr int64_t kRateWindowMs = 10000;
+
+/// The average bitrate of the last ten seconds, in KB per second.
+///
+/// The samples are the bytes that came over the screen channel, with
+/// the time they arrived. The old ones (older than the window) are
+/// dropped, so what is left is the traffic of the last ten seconds.
+///
+/// The span is the time the samples actually cover - ten seconds once
+/// the stream has been running that long, and less than that when it
+/// has just started (so the first picture does not look like a
+/// one-second burst). A stream that went quiet has no samples left at
+/// all, and the answer is zero: that is the whole point of not sending
+/// a picture that did not change.
+double average_kb_per_s(std::deque<std::pair<int64_t, int64_t>>* samples, int64_t now) {
+  while (!samples->empty() && now - samples->front().first > kRateWindowMs) {
+    samples->pop_front();
+  }
+  if (samples->empty()) return 0.0;
+  int64_t bytes = 0;
+  for (const auto& sample : *samples) bytes += sample.second;
+  int64_t span = now - samples->front().first;
+  if (span < 1000) span = 1000;      // one picture is not a rate
+  if (span > kRateWindowMs) span = kRateWindowMs;
+  return static_cast<double>(bytes) / (static_cast<double>(span) / 1000.0) / 1024.0;
+}
+
+}  // namespace
 
 ControlService::ControlService() : impl_(new Impl()) {}
 
@@ -197,6 +235,10 @@ bool ControlService::start(int viewer_port, std::string* err) {
     body["screen_y"] = impl_->geometry.screen_y;
     body["frames"] = impl_->frames;
     body["codec"] = "h264";
+    // The average bitrate of the last ten seconds, in KB per second.
+    // (The device side's "bitrate" is the configured limit in bits per
+    // second - this one is what actually went over the tunnel.)
+    body["kb_per_s"] = average_kb_per_s(&impl_->rate_samples, now_ms());
     body["decoded"] = impl_->decoded;
     body["frame_at_ms"] = impl_->frame_at_ms;
     body["locked"] = impl_->locked;
@@ -307,9 +349,19 @@ void ControlService::set_picture_source(PictureSource source) {
 void ControlService::on_pictures(const std::vector<ScreenPicture>& pictures,
                                  const ScreenGeometry& geometry) {
   std::lock_guard<std::mutex> lock(impl_->mu);
+  const int64_t now = now_ms();
   for (const ScreenPicture& picture : pictures) {
     impl_->stream.push_back(picture);
     impl_->last_seq = picture.seq;
+    // The bytes that came over the channel, with the time they arrived:
+    // this is what the average bitrate is worked out from.
+    impl_->rate_samples.emplace_back(now, static_cast<int64_t>(picture.bytes.size()));
+  }
+  // The samples older than the window are of no use: drop them here too,
+  // so they do not pile up when nobody asks for the bitrate.
+  while (!impl_->rate_samples.empty() &&
+         now - impl_->rate_samples.front().first > kRateWindowMs) {
+    impl_->rate_samples.pop_front();
   }
   // Keep the last ones only: the browser may be away for a while.
   while (impl_->stream.size() > 64) {

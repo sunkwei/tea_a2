@@ -405,6 +405,17 @@ def main():
               json.dumps(info))
         check("the codec is H.264", info.get("codec") == "h264", json.dumps(info))
 
+        # ---- 码率：最近十秒的平均 -----------------------------------------
+        # 带宽是运维最想看的一个数：屏幕不动的时候设备那边不再发画面，
+        # 这个数就该掉到零（隧道安静下来）。这里只查它是个像样的数，
+        # 对不对得上由上面那段「实际字节」自己说。
+        rate = info.get("kb_per_s")
+        check("the viewer is told the average bitrate of the last ten seconds",
+              isinstance(rate, (int, float)) and rate >= 0,
+              "kb_per_s=%r" % (rate,))
+        if isinstance(rate, (int, float)) and rate > 0:
+            print("     (average bitrate of the last ten seconds: %.1f KB/s)" % rate)
+
         # ---- 锁屏状态要说话 ---------------------------------
         # 对面锁屏了就拿不到画面（Windows 把自己的密码桌面放了过来，
         # GDI 看不到）。那时必须说话，而不是让人看一帧不动的画面。

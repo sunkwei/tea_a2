@@ -316,8 +316,15 @@
       info = d || info;
       var size = (info.frame_width || 0) + 'x' + (info.frame_height || 0);
       var screen = (info.screen_width || 0) + 'x' + (info.screen_height || 0);
+      // The bitrate is what the tunnel is really using: the control side
+      // measures the bytes that came over the screen channel in the last
+      // ten seconds. A screen that stands still sends nothing, so this
+      // falls to zero - which is the point.
+      var rate = (info.kb_per_s === undefined || info.kb_per_s === null)
+          ? null : Math.round(info.kb_per_s);
       say('画面 ' + size + ' · 屏幕 ' + screen + ' · 已收 ' + (info.frames || 0) + ' 帧' +
-          (info.codec ? ' · ' + info.codec.toUpperCase() : ''));
+          (info.codec ? ' · ' + info.codec.toUpperCase() : '') +
+          (rate !== null ? ' · 平均码率 ' + rate + 'KB/s' : ''));
       if (info.error) {
         setDot('bad');
         say(info.error);
@@ -446,6 +453,7 @@
       return {
         frames: frameNo,
         drawn: drawnFrames,
+        kbPerS: info.kb_per_s === undefined ? null : info.kb_per_s,
         error: decodeError,
         lastSeq: lastSeq,
         width: canvas.width,
