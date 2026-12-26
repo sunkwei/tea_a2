@@ -41,6 +41,8 @@ node tests/ui_model_config.mjs                            # 设置页「模型�
 node tests/ui_usage.mjs                                   # 顶栏额度徽标 + 设置页按 provider 查询（需 google-chrome）
 python3 tests/smoke_vision.py                             # 粘贴图片：校验/落盘/多模态请求体
 python3 tests/smoke_asr.py                                # 语音输入：asr: 段 + 转写端点的契约（本地 mock）
+python3 tests/smoke_asr_funasr.py                         # 流式语音输入：FunASR 2pass websocket（本地假 ws server）
+python3 tests/smoke_tts.py                                # 朗读回复：tts: 段 + TTS websocket 契约（本地假 ws server）
 python3 tests/smoke_mcp.py                                # MCP：mcp.yaml、stdio 上的 JSON-RPC、工具并进工具表、手工调工具、
                                                           # 改文件后刷新重读、坏文件不影响正在跑的服务器、
                                                           # 连不上的服务器不影响别的（本地 mock MCP 服务器）

@@ -3589,6 +3589,9 @@
     if (ev.type === 'done' || ev.type === 'stopped') {
       state.ended = true;
       stopRetryTicker();
+      // 这一轮的 AI 最终回答：正常 done 才朗读（被停掉的半截话不读）。
+      // live 气泡的正文在 blocks（md 块）里、不在 content 字段，用 assistantText 取。
+      state.ttsSayText = ev.type === 'done' ? assistantText(state.live) : '';
       state.liveTokens = 0;                    // 服务端数字到了，丢弃本地估算
       if (ev.trajectory_id) state.lastTrajectoryId = ev.trajectory_id;
       if (ev.type === 'done') applyMetrics(ev.metrics, ev.usage);
@@ -3613,6 +3616,8 @@
   }
   function setStreaming(on) {
     state.streaming = on;
+    // 新一轮开始：停掉上一段还在放的朗读。
+    if (on) stopTts();
     updatePlaceholder();
     updateComposer();
     renderInsertChip();
@@ -3640,6 +3645,10 @@
   }
   function finalizeStream() {
     var sid = state.session ? state.session.id : null;
+    // 朗读 AI 的最终回答（朗读开关开着、且 TTS websocket 连得上才做）。
+    var sayFinal = state.ttsSayText || '';
+    state.ttsSayText = '';
+    if (sayFinal && tts.on && ttsAvailable()) speakText(sayFinal);
     // 交接：这一轮结束时，队列里的下一条消息接手了（turn_handover）。收尾之后
     // 跟上去看新一轮。
     var handover = state.handover;
@@ -3765,6 +3774,11 @@
     return !!(state.providers && state.providers.asr && state.providers.asr.configured);
   }
 
+  /// FunASR 2pass websocket server 现在连得上吗？连得上就走流式实时识别。
+  function asrStreaming() {
+    return !!(state.providers && state.providers.asr && state.providers.asr.streaming);
+  }
+
   /// 浏览器在这个页面里能录音吗？麦克风权限只在安全上下文里给。
   function micAllowed() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
@@ -3774,11 +3788,12 @@
   function renderMic() {
     var b = $('mic');
     if (!b) return;
-    var show = asrConfigured() && micAllowed();
+    var show = (asrConfigured() || asrStreaming()) && micAllowed();
     b.classList.toggle('hidden', !show);
     if (!show) {
       b.classList.remove('rec');
       b.title = '语音输入';
+      renderAsrLive();
       return;
     }
     if (asr.recording) {
@@ -3787,8 +3802,11 @@
       b.title = '正在录音 ' + secs + ' 秒（再点一下结束）';
     } else {
       b.classList.remove('rec');
-      b.title = asr.busy ? '正在转写…' : '语音输入（点一下开始录音，再点一下结束）';
+      b.title = (asr.busy || asrStream.busy) ? '正在识别…'
+        : (asrStreaming() ? '语音输入（点一下开始，实时识别；再点一下结束）'
+                          : '语音输入（点一下开始录音，再点一下结束）');
     }
+    renderAsrLive();
     b.innerHTML = asr.recording
       ? '<svg viewBox="0 0 16 16"><rect x="4.5" y="2.5" width="7" height="11" rx="3.2" fill="currentColor" stroke="none"/></svg>'
       : '<svg viewBox="0 0 16 16"><path d="M8 2.4a1.9 1.9 0 0 1 1.9 1.9v3.9a1.9 1.9 0 0 1-3.8 0V4.3A1.9 1.9 0 0 1 8 2.4z"/><path d="M4.3 7.7a.7.7 0 0 1 1.4 0 2.3 2.3 0 0 0 4.6 0 .7.7 0 0 1 1.4 0 3.7 3.7 0 0 1-3 3.6v1.4h1.2a.7.7 0 0 1 0 1.4H6.1a.7.7 0 0 1 0-1.4h1.2v-1.4a3.7 3.7 0 0 1-3-3.6z"/></svg>';
@@ -3865,9 +3883,10 @@
   }
 
   function startRecording() {
-    if (asr.recording || asr.busy) return;
-    if (!asrConfigured()) { toast('没有配置语音识别服务（provider.yaml 的 asr: 段）'); return; }
+    if (asr.recording || asr.busy || asrStream.starting || asrStream.busy) return;
+    if (!asrConfigured() && !asrStreaming()) { toast('没有配置语音识别服务（provider.yaml 的 asr: 段）'); return; }
     if (!micAllowed()) { toast('这个页面拿不到麦克风：需要 https 或 localhost'); return; }
+    if (asrStreaming()) { startStreamRecording(); return; }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       asr.stream = stream;
       asr.chunks = [];
@@ -3902,11 +3921,30 @@
     asr.recording = false;
     stopAsrTimer();
     renderMic();
+    if (asrStream.session) { stopStreamRecording(); return; }
     if (asr.recorder && asr.recorder.state !== 'inactive') {
       try { asr.recorder.stop(); } catch (e) { releaseMic(); }
     } else {
       releaseMic();
     }
+  }
+
+  /// 把转写文字插到输入框光标处。不自动发送：转写可能出错，人看过再按 Enter
+  /// 发送（一轮在跑时就是排队或立即插入）。
+  function insertInputText(text) {
+    // 插在光标处（不是末尾）——用户可能正在句子中间说话。
+    var ta = $('input');
+    var start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+    var end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
+    var before = ta.value.slice(0, start);
+    var after = ta.value.slice(end);
+    // 两个接缝都要看：前后都有字的时候补空格，免得粘成「你好世界」。
+    var sepBefore = (before && !/\s$/.test(before)) ? ' ' : '';
+    var sepAfter = (after && !/^\s/.test(after)) ? ' ' : '';
+    ta.value = before + sepBefore + text + sepAfter + after;
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = before.length + sepBefore.length + text.length;
+    autoGrow();
   }
 
   /// 录音结束 → 解码 → 16k WAV → 转发给服务端 → 文字填进输入框。
@@ -3940,19 +3978,7 @@
       var text = (data && data.text) ? String(data.text).trim() : '';
       if (!text) { toast('没有识别出文字'); return; }
       // 填进输入框而不是直接发：转写会出错，人看过再发。
-      // 插在光标处（不是末尾）——用户可能正在句子中间说话。
-      var ta = $('input');
-      var start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
-      var end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
-      var before = ta.value.slice(0, start);
-      var after = ta.value.slice(end);
-      // 两个接缝都要看：前后都有字的时候补空格，免得粘成「你好世界」。
-      var sepBefore = (before && !/\s$/.test(before)) ? ' ' : '';
-      var sepAfter = (after && !/^\s/.test(after)) ? ' ' : '';
-      ta.value = before + sepBefore + text + sepAfter + after;
-      ta.focus();
-      ta.selectionStart = ta.selectionEnd = before.length + sepBefore.length + text.length;
-      autoGrow();
+      insertInputText(text);
       toast('已转写：' + text.slice(0, 40) + (text.length > 40 ? '…' : ''));
     }).catch(function (err) {
       asr.busy = false;
@@ -3964,6 +3990,371 @@
   function toggleRecording() {
     if (asr.recording) stopRecording();
     else startRecording();
+  }
+
+  /* ---------- 流式语音输入（FunASR 2pass websocket server，服务端中转） ---------- */
+  // /api/providers 的 asr.streaming 说 funasr-wss-server-2pass 现在连得上时走这条路：
+  // Web Audio 把麦克风降采样到 16 kHz 单声道 s16le PCM，每 ~100 ms 一次
+  // POST /api/asr/stream/chunk；轮询 /api/asr/stream/events 拿中间结果
+  // （2pass-online）和句尾纠正（2pass-offline）。
+  // 识别完成后文字**只填进输入框**：用户自己按 Enter 发送（一轮在跑时就是排队
+  // 或立即插入，由插话时机按钮 / Alt+Enter 决定）—— 语音输入是草稿，不自动发。
+  // 连不上（或没配 funasr_ws:）时退回上面的整段 WAV 路径。
+  var asrStream = {
+    session: null,
+    starting: false,
+    ctx: null,
+    source: null,
+    proc: null,
+    sink: null,
+    stream: null,
+    resamplePos: 0,
+    pcmPending: [],
+    sendChain: null,
+    sendError: '',
+    since: 0,
+    partial: '',
+    finalText: '',
+    done: false,
+    error: '',
+    finished: true,
+    busy: false,
+    pollTimer: null
+  };
+
+  function renderAsrLive() {
+    var el = $('asr-live');
+    if (!el) return;
+    var active = asr.recording || asrStream.busy;
+    if (!active) { el.classList.add('hidden'); el.textContent = ''; return; }
+    var text = asrStream.finalText || asrStream.partial || '';
+    if (!asr.recording) el.textContent = text ? ('正在识别：' + text) : '正在识别…';
+    else el.textContent = text ? ('🎙 ' + text) : '🎙 正在听…';
+    el.classList.remove('hidden');
+  }
+
+  function teardownStreamAudio() {
+    if (asrStream.proc) asrStream.proc.onaudioprocess = null;
+    try { if (asrStream.source) asrStream.source.disconnect(); } catch (e) {}
+    try { if (asrStream.proc) asrStream.proc.disconnect(); } catch (e) {}
+    try { if (asrStream.sink) asrStream.sink.disconnect(); } catch (e) {}
+    try { if (asrStream.ctx && asrStream.ctx.close) asrStream.ctx.close(); } catch (e) {}
+    asrStream.source = null; asrStream.proc = null; asrStream.sink = null; asrStream.ctx = null;
+    if (asrStream.stream) {
+      asrStream.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      asrStream.stream = null;
+    }
+  }
+
+  function cancelStream(session) {
+    if (asrStream.pollTimer) { clearTimeout(asrStream.pollTimer); asrStream.pollTimer = null; }
+    if (!session) return;
+    try {
+      fetch(apiUrl('api/asr/stream/cancel?session=' + encodeURIComponent(session)), { method: 'POST' })
+        .catch(function () {});
+    } catch (e) {}
+    if (asrStream.session === session) { asrStream.session = null; asrStream.finished = true; }
+  }
+
+  /// 攒下的 Int16 样本发出去：录音中每满 1600 个样本（100 ms）发一块，结束时全发。
+  function flushStreamPcm(force) {
+    var n = asrStream.pcmPending.length;
+    if (!n || (!force && n < 1600)) return;
+    var take = force ? n : 1600;
+    var samples = asrStream.pcmPending.splice(0, take);
+    var bytes = new Uint8Array(samples.length * 2);
+    var dv = new DataView(bytes.buffer);
+    for (var i = 0; i < samples.length; i++) dv.setInt16(i * 2, samples[i], true);
+    var session = asrStream.session;
+    if (!session) return;
+    asrStream.sendChain = asrStream.sendChain.then(function () {
+      if (asrStream.sendError) return null;
+      return fetch(apiUrl('api/asr/stream/chunk?session=' + encodeURIComponent(session)), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes
+      }).then(function (res) {
+        if (!res.ok) return readJson(res, true);
+      }).catch(function (err) {
+        asrStream.sendError = (err && err.message) ? err.message : '说话音频发送失败';
+      });
+    });
+    if (asrStream.pcmPending.length >= 1600) flushStreamPcm(false);
+  }
+
+  /// Float32 采样块（任意采样率、单声道）→ 线性插值降到 16 kHz → Int16。
+  function pushStreamBlock(block, rate) {
+    if (!block || !block.length) return;
+    var ratio = (rate || ASR_SAMPLE_RATE) / ASR_SAMPLE_RATE;
+    var pos = asrStream.resamplePos;
+    var pending = asrStream.pcmPending;
+    for (;;) {
+      var i = Math.floor(pos);
+      if (i >= block.length) break;
+      var frac = pos - i;
+      var a = block[i];
+      var b = (i + 1 < block.length) ? block[i + 1] : a;
+      var s = a + (b - a) * frac;
+      if (s > 1) s = 1; else if (s < -1) s = -1;
+      pending.push(s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff));
+      pos += ratio;
+    }
+    asrStream.resamplePos = pos - block.length;
+    flushStreamPcm(false);
+  }
+
+  /// 录音中轮询中间结果：只更新实时字幕，不碰输入框。
+  function pollStreamEvents() {
+    asrStream.pollTimer = null;
+    var session = asrStream.session;
+    if (!session || asrStream.finished) return;
+    fetch(apiUrl('api/asr/stream/events?session=' + encodeURIComponent(session) + '&since=' + asrStream.since))
+      .then(function (res) {
+        if (res.status === 404) return { done: true, error: '识别会话已失效' };
+        return readJson(res, true);
+      })
+      .then(function (d) {
+        if (!d || asrStream.session !== session) return;
+        if (typeof d.seq === 'number') asrStream.since = d.seq;
+        if (typeof d.partial === 'string') asrStream.partial = d.partial;
+        if (typeof d.final === 'string' && d.final) asrStream.finalText = d.final;
+        if (typeof d.error === 'string' && d.error) asrStream.error = d.error;
+        if (d.done) asrStream.done = true;
+        renderAsrLive();
+      }, function () {})
+      .then(function () {
+        if (asr.recording && asrStream.session === session && !asrStream.finished && !asrStream.done) {
+          asrStream.pollTimer = setTimeout(pollStreamEvents, 300);
+        }
+      });
+  }
+
+  /// 等句尾结果（2pass-offline 的 is_final）；超时由调用方报告。
+  function waitStreamDone(session, timeoutMs) {
+    var deadline = Date.now() + timeoutMs;
+    function step() {
+      return fetch(apiUrl('api/asr/stream/events?session=' + encodeURIComponent(session) + '&since=' + asrStream.since))
+        .then(function (res) {
+          if (res.status === 404) return { done: true, error: '识别会话已失效' };
+          return readJson(res, true);
+        })
+        .then(function (d) {
+          if (typeof d.partial === 'string') asrStream.partial = d.partial;
+          if (typeof d.final === 'string' && d.final) asrStream.finalText = d.final;
+          if (typeof d.error === 'string' && d.error) asrStream.error = d.error;
+          if (d.done) return d;
+          if (Date.now() >= deadline) return { done: false, timeout: true };
+          return new Promise(function (resolve) { setTimeout(resolve, 200); }).then(step);
+        });
+    }
+    return step();
+  }
+
+  function startStreamRecording() {
+    asrStream.starting = true;
+    asrStream.finished = false;
+    asrStream.busy = false;
+    asrStream.sendError = '';
+    asrStream.partial = '';
+    asrStream.finalText = '';
+    asrStream.done = false;
+    asrStream.error = '';
+    asrStream.since = 0;
+    asrStream.pcmPending = [];
+    asrStream.resamplePos = 0;
+    asrStream.sendChain = Promise.resolve();
+    var session = null;
+    fetch(apiUrl('api/asr/stream/start'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wav_name: 'mic-' + Date.now() })
+    }).then(function (res) {
+      return readJson(res, true);
+    }).then(function (d) {
+      if (!d || !d.session) throw new Error('服务端没有给出识别会话');
+      session = d.session;
+      asrStream.session = session;
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    }).then(function (stream) {
+      asrStream.stream = stream;
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      var ctx;
+      try { ctx = new Ctx({ sampleRate: ASR_SAMPLE_RATE }); } catch (e) { ctx = new Ctx(); }
+      asrStream.ctx = ctx;
+      if (ctx.state === 'suspended' && ctx.resume) { try { ctx.resume(); } catch (e) {} }
+      var src = ctx.createMediaStreamSource(stream);
+      var proc = ctx.createScriptProcessor(4096, 1, 1);
+      var sink = ctx.createGain();
+      sink.gain.value = 0;  // 只为了把 ScriptProcessor 接进音频图，别把麦克风放出来
+      src.connect(proc);
+      proc.connect(sink);
+      sink.connect(ctx.destination);
+      asrStream.source = src; asrStream.proc = proc; asrStream.sink = sink;
+      proc.onaudioprocess = function (ev) {
+        if (!asr.recording) return;
+        pushStreamBlock(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
+      };
+      asrStream.starting = false;
+      asr.recording = true;
+      asr.startedAt = Date.now();
+      renderMic();
+      renderAsrLive();
+      pollStreamEvents();
+      asr.timer = setInterval(function () {
+        if (!asr.recording) { stopAsrTimer(); return; }
+        var secs = (Date.now() - asr.startedAt) / 1000;
+        if (secs >= ASR_MAX_SECONDS) { stopRecording(); return; }
+        renderMic();
+      }, 250);
+    }).catch(function (err) {
+      asrStream.starting = false;
+      asr.recording = false;
+      asrStream.busy = false;
+      asrStream.finished = true;
+      teardownStreamAudio();
+      var msg = (err && err.message) ? err.message : '未知原因';
+      if (err && err.name === 'NotAllowedError') msg = '麦克风权限被拒绝了';
+      else if (err && err.name === 'NotFoundError') msg = '没有找到麦克风';
+      if (session) cancelStream(session);
+      asrStream.session = null;
+      renderMic();
+      renderAsrLive();
+      loadProviders();  // streaming 可能已经断了：刷新按钮状态
+      toast('语音输入失败：' + msg);
+    });
+  }
+
+  function stopStreamRecording() {
+    if (asrStream.pollTimer) { clearTimeout(asrStream.pollTimer); asrStream.pollTimer = null; }
+    teardownStreamAudio();
+    asrStream.busy = true;
+    renderMic();
+    renderAsrLive();
+    flushStreamPcm(true);
+    var session = asrStream.session;
+    asrStream.sendChain.then(function () {
+      if (asrStream.sendError) throw new Error(asrStream.sendError);
+      return fetch(apiUrl('api/asr/stream/finish?session=' + encodeURIComponent(session)), { method: 'POST' })
+        .then(function (res) { return readJson(res, true); });
+    }).then(function () {
+      return waitStreamDone(session, 20000);
+    }).then(function (r) {
+      asrStream.busy = false;
+      var text = (asrStream.finalText || asrStream.partial || '').trim();
+      var failure = asrStream.error || (r && r.timeout ? '等待识别结果超时' : '');
+      cancelStream(session);
+      renderMic();
+      renderAsrLive();
+      if (!text) {
+        toast('没有识别出文字' + (failure ? '（' + failure + '）' : ''));
+        return;
+      }
+      // 填进输入框而不是直接发：用户自己按 Enter 发送或排队（一轮在跑时）。
+      insertInputText(text);
+      toast('已转写：' + text.slice(0, 40) + (text.length > 40 ? '…' : ''));
+    }).catch(function (err) {
+      asrStream.busy = false;
+      cancelStream(session);
+      renderMic();
+      renderAsrLive();
+      toast('转写失败：' + (err && err.message ? err.message : '未知原因'));
+    });
+  }
+
+  /* ---------- 朗读回复（TTS websocket server，服务端合成 WAV） ---------- */
+  // /api/providers 的 tts.available 说 tts: 段配的 TTS websocket server 现在连得上时，
+  // 输入框旁出现「朗读回复」开关（状态记在 localStorage）。开着时，每轮 AI 的最终回答
+  // （done 事件时的 live.content）交给服务端 /api/tts/synthesize 合成 WAV 播放；
+  // 关掉开关、开始新一轮（setStreaming(true)）或流程结束时停掉上一段。
+  var tts = {
+    on: (function () { try { return localStorage.getItem('tea_tts_on') === '1'; } catch (e) { return false; } })(),
+    audio: null,
+    url: '',
+    seq: 0
+  };
+
+  function ttsAvailable() {
+    return !!(state.providers && state.providers.tts && state.providers.tts.available);
+  }
+
+  function renderTtsBtn() {
+    var b = $('tts-toggle');
+    if (!b) return;
+    var show = ttsAvailable();
+    b.classList.toggle('hidden', !show);
+    b.classList.toggle('on', show && tts.on);
+    b.title = !show ? '朗读回复（TTS 服务未连接）'
+      : (tts.on ? '朗读回复：已开启（点一下关闭）'
+                : '朗读回复：已关闭（点一下开启，之后的 AI 最终回复会自动读出）');
+    b.innerHTML = tts.on
+      ? '<svg viewBox="0 0 16 16"><path d="M2.5 6.2h2.3L8 3.6v8.8L4.8 9.8H2.5z"/><path d="M10.2 6.1a2.8 2.8 0 0 1 0 3.8"/><path d="M11.9 4.5a5 5 0 0 1 0 7"/></svg>'
+      : '<svg viewBox="0 0 16 16"><path d="M2.5 6.2h2.3L8 3.6v8.8L4.8 9.8H2.5z"/><path d="M10.5 6.5l3 3M13.5 6.5l-3 3"/></svg>';
+  }
+
+  function stopTts() {
+    if (tts.audio) {
+      try { tts.audio.pause(); } catch (e) {}
+      tts.audio.onended = null; tts.audio.onerror = null;
+      tts.audio = null;
+    }
+    if (tts.url) { try { URL.revokeObjectURL(tts.url); } catch (e) {} tts.url = ''; }
+    var b = $('tts-toggle');
+    if (b) b.classList.remove('speaking');
+  }
+
+  /// 把 Markdown 回答收拾成适合朗读的纯文本：不读代码块，链接读文字。
+  function speakableText(md) {
+    var s = String(md || '');
+    s = s.replace(/```[\s\S]*?```/g, ' ');
+    s = s.replace(/`([^`]*)`/g, '$1');
+    s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, ' ');
+    s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+    s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+    s = s.replace(/^\s*[-*+]\s+/gm, '');
+    s = s.replace(/^\s*\d+[.、)]\s+/gm, '');
+    s = s.replace(/(\*\*|__|~~|\*|_)/g, '');
+    s = s.replace(/\|/g, ' ');
+    s = s.replace(/\s+/g, ' ').trim();
+    if (s.length > 2000) s = s.slice(0, 2000);
+    return s;
+  }
+
+  /// 合成并播放一段文字（只播放最新一次请求的音频）。
+  function speakText(text) {
+    var say = speakableText(text);
+    if (!say || !ttsAvailable()) return;
+    stopTts();
+    var seq = ++tts.seq;
+    var b = $('tts-toggle');
+    if (b) b.classList.add('speaking');
+    fetch(apiUrl('api/tts/synthesize'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: say })
+    }).then(function (res) {
+      if (!res.ok) return readJson(res, true).then(function () { throw new Error('TTS 失败'); });
+      return res.blob();
+    }).then(function (blob) {
+      if (seq !== tts.seq) return;
+      var url = URL.createObjectURL(blob);
+      tts.url = url;
+      var audio = new Audio(url);
+      tts.audio = audio;
+      audio.onended = function () { if (tts.audio === audio) stopTts(); };
+      audio.onerror = function () { if (tts.audio === audio) stopTts(); };
+      return audio.play().catch(function () { if (tts.audio === audio) stopTts(); });
+    }).catch(function () {
+      if (seq === tts.seq && b) b.classList.remove('speaking');
+    });
+  }
+
+  function toggleTts() {
+    if (!ttsAvailable()) return;
+    tts.on = !tts.on;
+    try { localStorage.setItem('tea_tts_on', tts.on ? '1' : '0'); } catch (e) {}
+    if (!tts.on) { tts.seq++; stopTts(); }
+    renderTtsBtn();
+    toast(tts.on ? '朗读回复已开启：之后的 AI 最终回复会自动读出' : '朗读回复已关闭');
   }
 
   /* ---------- 插话时机（会话进行中时，新消息什么时候生效） ---------- */
@@ -5807,6 +6198,7 @@
       if (saved && state.models.some(function (m) { return m.provider === saved.provider && m.model === saved.model; })) state.model = saved;
       renderModelChip(); renderModelMenu(); renderSettings(); renderMetrics();
       renderMic();
+      renderTtsBtn();
       loadUsage();
       // Providers carry max_context_tokens, so the metrics strip can resolve the
       // context window here; without this it stays "模型未配置" until a stream or a
@@ -9631,6 +10023,8 @@
     };
     var micBtn = $('mic');
     if (micBtn) micBtn.onclick = function () { toggleRecording(); };
+    var ttsBtn = $('tts-toggle');
+    if (ttsBtn) ttsBtn.onclick = function () { toggleTts(); };
     // 插话时机：点一下在「等这轮结束」和「立即插入」之间切换。
     var insertChip = $('insert-chip');
     if (insertChip) insertChip.onclick = function () {

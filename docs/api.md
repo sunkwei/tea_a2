@@ -1430,8 +1430,8 @@ Web UI 的麦克风按钮把录好的音频交给服务端转写，转写服务�
 
 | 接口 | 干什么 |
 | --- | --- |
-| `GET /api/asr/status` | 转写服务配了没有：`{configured, url, model, error}`。没配时 `error` 说明原因。 |
-| `POST /api/asr/transcribe` | 请求体是**原始 WAV 字节**（`Content-Type: audio/wav`），返回 `{ok, text, elapsed_ms}`。 |
+| `GET /api/asr/status` | 转写服务配了没有：`{configured, url, funasr_ws, model, streaming, error}`。没配时 `error` 说明原因。`streaming` 是探活结果（`funasr_ws` 指向的 FunASR 2pass websocket server 现在连得上，结果缓存 2 秒）。 |
+| `POST /api/asr/transcribe` | 请求体是**原始 WAV 字节**（`Content-Type: audio/wav`），返回 `{ok, text, elapsed_ms}`。只配了 `funasr_ws` 时走 websocket 流式转写（PCM 分块流过去取 `final`）。 |
 
 ```bash
 # 转写一个 wav 文件
@@ -1445,6 +1445,55 @@ curl --data-binary @hello.wav -H 'Content-Type: audio/wav' \
 - 没配 `asr:` 段 → 400 `asr_not_configured`；转写服务挂了或拒绝 → 502 `asr_failed`，
   里面是服务自己的原话（比如「model not loaded」）。
 - 不是 WAV 的请求体在**转发之前**就被拒了（400 `bad_request`），不会白跑一趟服务。
+
+#### 流式语音输入（FunASR 2pass websocket server）
+
+`asr:` 段配了 `funasr_ws: ws(s)://host:port` 且探活通过（`streaming: true`）时，Web UI 走这条路：
+浏览器把麦克风重采样成 16 kHz 单声道 s16le PCM 推给服务端，服务端对一个录音开一条到
+`funasr-wss-server-2pass` 的 websocket。文字只填进输入框，**用户自己按 Enter 发送或排队**
+（不自动发）。
+
+| 接口 | 干什么 |
+| --- | --- |
+| `POST /api/asr/stream/start` | 可选 JSON `{wav_name}` → `{ok, session, sample_rate:16000, chunk_size:[5,10,5]}`；给 FunASR 发开场消息 `mode=2pass/is_speaking=true` |
+| `POST /api/asr/stream/chunk?session=ID` | 请求体是**原始 PCM**（16 kHz 单声道 s16le，建议 100 ms = 3200 B 一块），转成 binary websocket 帧转发 |
+| `POST /api/asr/stream/finish?session=ID` | 告诉 FunASR `is_speaking=false`，句尾纠正随后到 |
+| `GET /api/asr/stream/events?session=ID&since=N` | `{ok, session, events:[{seq,is_final,mode,text}], partial, final, done, error, seq}`：`partial` = 已确认句子 + 当前句的在线片段；`final` = 整段录音的纠正文本（`is_final=true` 时 `done=true`） |
+| `POST /api/asr/stream/cancel?session=ID` | 立刻结束并清理会话 |
+
+- 未知/已取消的会话 → 404 `not_found`；没配 `funasr_ws` → 400 `asr_not_configured`；
+  连不上 FunASR → 502 `asr_failed`。空闲 120 秒或已完成的会话在下次 start 时清掉。
+- 与 FunASR 2pass 的线协议（runtime/websocket/bin/funasr-wss-server-2pass）：
+  文本帧开场 `{"mode":"2pass","wav_name":...,"is_speaking":true,"wav_format":"pcm","chunk_size":[5,10,5],"audio_fs":16000}`；
+  二进制帧 PCM；文本帧结束 `{"is_speaking":false,"wav_name":...}`。
+  服务端回文本帧：`mode=2pass-online`（`is_final=false`）= 当前句的增量片段（追加）；
+  `mode=2pass-offline`（`is_final=false`）= VAD 断句时该句的**整句**二遍纠错文本
+  （替换该句的在线片段，**不是**追加——追加会重叠）；`is_final=true` 的收尾消息 `text`
+  只含**最后一句**（常以上一句的标点开头；在静音里结束时可能为空），所以最终文本 =
+  已确认句 + 收尾这一句。
+
+### 朗读回复（TTS websocket server）
+
+`tts:` 段配了 `ws:` 指向一个 TTS websocket server（`sched/tts_server.py`，sherpa-onnx 语音模型）
+且探活通过（`/api/providers` 的 `tts.available: true`）时，Web UI 输入框旁出现「朗读回复」开关；
+开着时每轮 AI 的最终回答（`done`）会被合成成 WAV 播放（被停掉的半截话不读）。
+
+| 接口 | 干什么 |
+| --- | --- |
+| `GET /api/tts/status` | `{configured, ws, available, speed, sid, probe_error, error}`：`available` 是 websocket 探活结果（缓存 2 秒） |
+| `POST /api/tts/synthesize` | 请求体 JSON `{"text": "..."}`（或 `Content-Type: text/plain` 的原始文本；上限 8000 字节）→ 成功返回 `audio/wav`（16-bit 单声道，采样率按 TTS 服务报的），带 `X-Tts-Elapsed-Ms`、`X-Tts-Sample-Rate` |
+
+```bash
+curl -s -X POST http://127.0.0.1:8383/api/tts/synthesize \
+     -H 'Content-Type: application/json' -d '{"text":"你好，世界"}' -o hello.wav
+```
+
+- 没配 `tts:` 段 / ws 不合法 → 400 `tts_not_configured`；空文本或超长 → 400 `bad_request`；
+  TTS 服务连不上或报错 → 502 `tts_failed`。
+- 与 `sched/tts_server.py` 的线协议：文本帧 `{"text":"...","speed":1.0,"sid":0}` →
+  文本帧 `{"type":"audio_start","sample_rate":16000,"channels":1,"format":"pcm_s16le","samples":N,"id":1}`
+  → 若干 binary 帧（s16le 单声道 PCM）→ 文本帧 `{"type":"audio_end","id":1,"elapsed_ms":...}`；
+  失败回 `{"type":"error","message":"..."}`。另有 `{"type":"ping"}` → `{"type":"pong"}`。
 
 ### 原语层：给脚本用的 API
 

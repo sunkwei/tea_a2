@@ -289,6 +289,26 @@ providers:
 #     model: FunAudioLLM/SenseVoiceSmall
 #     api_key: sk-...
 #
+# Live captions (streaming): put `funasr_ws` at a FunASR 2pass websocket
+# server instead of (or beside) `url` - `funasr-wss-server-2pass`, for example
+# the Windows CPU package v0.4.5 (port 10095, self-signed TLS). When the probe
+# says it answers, the mic button streams 16 kHz PCM live, shows the partial
+# sentence, and the corrected sentence lands in the input box as a draft (the
+# user still sends it or queues it).
+#
+#   asr:
+#     funasr_ws: wss://127.0.0.1:10095
+#
+# Speaking the assistant's replies (text-to-speech): a TTS websocket server.
+# `sched/tts_server.py` puts a sherpa-onnx voice model behind it (vits-zh-hf-
+# fanchen-C is ~116 MB, Chinese, CPU-only: ws://127.0.0.1:10096). The UI shows
+# the "speak replies" toggle only while the server answers.
+#
+#   tts:
+#     ws: ws://127.0.0.1:10096
+#     speed: 1.0                  # optional, 0.25..4.0
+#     sid: 0                      # optional, speaker id for multi-speaker voices
+#
 # Note: browsers only hand out the microphone in a secure context (https or
 # localhost). Opening the UI over http://<LAN-IP> therefore shows no
 # microphone button - that is the browser's rule, not this program's.

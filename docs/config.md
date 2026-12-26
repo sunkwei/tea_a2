@@ -398,9 +398,61 @@ python3 sched/asr_server.py                   # 监听 127.0.0.1:8284
 - `url` 写**基础地址**就行，路径按 `/v1/audio/transcriptions` 补；已经写全了就不动。
 - `url` 必须是 http(s)，别的协议会在启动时 WARN，配置视作没配。
 - `api_key` 走 `Authorization: Bearer`；本地服务不需要，就别写。
+
+**流式实时识别（FunASR 2pass websocket server）**：`asr:` 段还可以写 `funasr_ws:`
+指向一个 `funasr-wss-server-2pass`（如 Windows 社区包 v0.4.5，默认监听 10095，带自签 TLS）：
+
+```yaml
+asr:
+  funasr_ws: wss://127.0.0.1:10095
+```
+
+- 状态接口（`/api/asr/status`、`/api/providers` 的 `asr` 块）会探活：`funasr_ws` 连得上时
+  `streaming: true`（探活结果缓存 2 秒），连不上时 `streaming: false` 并带 `streaming_error`。
+- 连得上时，Web UI 的麦克风按钮走流式：浏览器把麦克风重采样成 16 kHz 单声道 s16le PCM
+  每 ~100 ms 发给服务端，服务端转给 FunASR 的 websocket；录音时显示实时中间结果，
+  说完后把 `2pass-offline` 的纠正句填进输入框（**仍然不自动发送**——用户自己按 Enter
+  发送或排队）。
+- 连不上/没配 `funasr_ws` 时退回整段 WAV 的 `url:` 路径；只配 `funasr_ws` 时
+  `POST /api/asr/transcribe` 也能用（把 WAV 的 PCM 流过 websocket 取最终句）。
+- `funasr_ws` 必须是 ws:// 或 wss://，否则启动时 WARN、配置视作没配。
+- 协议与端点见 docs/api.md「语音输入」。
 - 浏览器只在**安全上下文**（https 或 localhost）里给麦克风权限。用
   `http://192.168.x.x:8383` 访问设备时，浏览器不给麦克风，界面因此也不显示按钮——
   这是浏览器的规矩，不是这个程序的选择。
+
+### 文本转语音（`tts:` 段）
+
+`tts:` 段指向一个 **TTS websocket server**（`sched/tts_server.py`：sherpa-onnx 的语音模型
+套一个小 websocket 协议，见 docs/api.md「朗读回复」）：
+
+```yaml
+tts:
+  ws: ws://127.0.0.1:10096   # TTS websocket server 的地址（ws:// 或 wss://）
+  speed: 1.0                 # 可选，语速倍率 0.25..4.0，默认 1.0
+  sid: 0                     # 可选，多说话人模型的说话人编号；不写用服务端默认
+  timeout_ms: 30000          # 可选，一次合成的等待上限
+```
+
+- `tts:` 段是 provider.yaml 的**顶层**段（和 `providers:`、`search:`、`asr:` 平级）。
+  没配这一段时 UI 不显示「朗读回复」按钮。
+- 探活：`/api/tts/status` 与 `/api/providers` 的 `tts` 块带 `available`（websocket 现在连得上，
+  结果缓存 2 秒）；连不上时 `available: false` 并带 `probe_error`。UI 只在 `available` 为真时
+  显示「朗读回复」开关。
+- 开关（输入框旁的喇叭按钮，状态记在浏览器 localStorage）开着时，每轮 AI 的**最终回答**
+  （`done` 事件时的文字）由浏览器 POST `/api/tts/synthesize`，服务端经 websocket 让 TTS 服务
+  合成，返回 `audio/wav` 播放；期间再发新一轮 / 关掉开关就停掉上一段。被中断（`stopped`）
+  的半截回答不朗读。Markdown 由浏览器收拾成纯文本（不读代码块）。
+- `ws` 必须是 ws:// 或 wss://，否则启动时 WARN、配置视作没配。
+
+**本地跑一个 TTS 服务**（sherpa-onnx，CPU 即可；vits-zh-hf-fanchen-C 是 116 MB 的中文女声，
+187 个说话人、16 kHz）：
+
+```bash
+pip install sherpa-onnx numpy
+# 从 https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models 下 vits-zh-hf-fanchen-C.tar.bz2 并解压
+python3 sched/tts_server.py --model-dir /path/to/vits-zh-hf-fanchen-C   # 监听 ws://127.0.0.1:10096
+```
 
 ### MCP 服务器（`mcp.yaml`）
 

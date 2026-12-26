@@ -220,6 +220,8 @@
               <div class="attach-strip hidden" id="attach-strip"></div>
               <!-- 会话进行中按 Enter 排队的消息；agent loop 每轮采纳第一条，采纳前都能取消 -->
               <div class="queue-strip hidden" id="queue-strip"></div>
+              <!-- 流式语音输入的实时字幕（识别完成后文字写进输入框，不自动发送） -->
+              <div class="asr-live hidden" id="asr-live"></div>
               <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行（可直接粘贴图片）"></textarea>
             </div>
             <!-- 停止跟随这一轮，但不打断它：任务可能是另一台机器发起的，看够了就
@@ -231,6 +233,11 @@
                  因为这个原因消失——下面 renderMic() 会把原因说清楚。 -->
             <button class="mic hidden" id="mic" type="button" title="语音输入"
                     aria-label="语音输入"></button>
+            <!-- 朗读回复：tts: 段配的 TTS websocket server 连得上时显示
+                 （/api/providers 的 tts.available）；点一下开/关（记在 localStorage）。
+                 开着时每轮 AI 最终回答自动合成成 WAV 播放。 -->
+            <button class="tts-toggle hidden" id="tts-toggle" type="button" title="朗读回复"
+                    aria-label="朗读回复"></button>
             <!-- 插话时机：一轮还在跑时，这条消息什么时候生效。
                  「等这轮结束」= 排队，这一轮跑完后它开**新一轮**；
                  「立即插入」= 插到正在跑的这一轮，下一次工具调用之前生效。

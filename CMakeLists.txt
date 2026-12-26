@@ -494,6 +494,9 @@ set(TEA_SOURCES
   src/log.cpp
   src/config.cpp
   src/asr.cpp
+  src/asr_funasr.cpp
+  src/tts.cpp
+  src/ws_client.cpp
   src/usage.cpp
   src/message.cpp
   src/http.cpp
