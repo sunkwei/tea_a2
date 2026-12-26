@@ -374,6 +374,9 @@ asr:
 
 `asr:` 段是 provider.yaml 的**顶层**段（和 `providers:`、`search:` 平级）。
 没配这一段，界面上就**没有**麦克风按钮——给一个点了没反应的死按钮更糟。
+配了但**服务没起来**（比如只配 `funasr_ws:` 而 websocket server 没运行），
+麦克风按钮也会隐身：页面每 10 秒问一次服务端的真实状态，
+服务起了按钮自己出现，停了按钮自己消失（不用刷新页面）。
 
 服务端做的事很少：把浏览器录好的音频（16 kHz 单声道 WAV）转成
 `multipart/form-data`，POST 到 `<url>/v1/audio/transcriptions`，把返回的 `text` 字段
@@ -415,6 +418,8 @@ asr:
   发送或排队）。
 - 连不上/没配 `funasr_ws` 时退回整段 WAV 的 `url:` 路径；只配 `funasr_ws` 时
   `POST /api/asr/transcribe` 也能用（把 WAV 的 PCM 流过 websocket 取最终句）。
+- 只配 `funasr_ws:` 时，麦克风按钮**只在探活通过时出现**（没配 `url:` 就没有备用路径）；
+  页面每 10 秒轮询一次 `/api/asr/status` 和 `/api/tts/status`，按钮随服务状态起落。
 - `funasr_ws` 必须是 ws:// 或 wss://，否则启动时 WARN、配置视作没配。
 - 协议与端点见 docs/api.md「语音输入」。
 - 浏览器只在**安全上下文**（https 或 localhost）里给麦克风权限。用
