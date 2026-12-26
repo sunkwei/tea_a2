@@ -546,6 +546,7 @@ bool AppConfig::load(const std::string& config_path, const std::string& tea_home
   provider_order.clear();
   search = SearchProviderConfig();
   asr = AsrConfig();
+  tts = TtsConfig();
   mcp = McpConfig();
   loaded = false;
   file_missing = false;
@@ -979,19 +980,66 @@ bool AppConfig::load(const std::string& config_path, const std::string& tea_home
     if (asr_node && asr_node.IsMap()) {
       asr.configured = true;
       const std::string base = trim(ystr(asr_node, "url"));
+      const std::string funasr_ws = trim(ystr(asr_node, "funasr_ws"));
       asr.api_key = trim(ystr(asr_node, "api_key"));
       asr.model = trim(ystr(asr_node, "model"));
       asr.timeout_ms = static_cast<int>(yint(asr_node, "timeout_ms", asr.timeout_ms));
-      if (base.empty()) {
-        asr.error = "the 'asr:' section needs a 'url:' (the base url of the transcription service)";
+      if (!base.empty()) {
+        if (base.rfind("http://", 0) != 0 && base.rfind("https://", 0) != 0) {
+          asr.error = "the 'asr:' url must be an http(s) URL, got '" + base + "'";
+          warnings.push_back(asr.error);
+        } else {
+          asr.url = asr_join_endpoint(base);
+          if (asr.timeout_ms < 1000) asr.timeout_ms = 1000;
+          if (asr.timeout_ms > 600000) asr.timeout_ms = 600000;
+        }
+      }
+      if (!funasr_ws.empty()) {
+        if (funasr_ws.rfind("ws://", 0) != 0 && funasr_ws.rfind("wss://", 0) != 0) {
+          const std::string ws_error =
+              "the 'asr:' funasr_ws must be a ws(s):// URL, got '" + funasr_ws + "'";
+          warnings.push_back(ws_error);
+          if (asr.error.empty()) asr.error = ws_error;
+        } else {
+          asr.funasr_ws = funasr_ws;
+        }
+      }
+      if (!asr.usable() && asr.error.empty()) {
+        asr.error =
+            "the 'asr:' section needs a 'url:' (the base url of the transcription service) or a "
+            "'funasr_ws:' (a FunASR 2pass websocket server)";
         warnings.push_back(asr.error);
-      } else if (base.rfind("http://", 0) != 0 && base.rfind("https://", 0) != 0) {
-        asr.error = "the 'asr:' url must be an http(s) URL, got '" + base + "'";
-        warnings.push_back(asr.error);
+      }
+    }
+  }
+
+  // ---- the text-to-speech service ----------------------------------------
+  // The `tts:` section points at a TTS websocket server (ws:// or wss://):
+  // sched/tts_server.py serves a sherpa-onnx voice model behind its small
+  // protocol (tts.h). Like `asr:`, the speaker usually runs on the machine
+  // that has the voice model, not next to the chat provider.
+  {
+    const YAML::Node tts_node = root["tts"];
+    if (tts_node && tts_node.IsMap()) {
+      tts.configured = true;
+      const std::string ws = trim(ystr(tts_node, "ws"));
+      tts.speed = ydouble(tts_node, "speed", tts.speed);
+      tts.sid = static_cast<int>(yint(tts_node, "sid", tts.sid));
+      tts.timeout_ms = static_cast<int>(yint(tts_node, "timeout_ms", tts.timeout_ms));
+      if (tts.speed < 0.25 || tts.speed > 4.0) {
+        warnings.push_back("the 'tts:' speed must be within 0.25..4.0; using 1.0");
+        tts.speed = 1.0;
+      }
+      if (tts.timeout_ms < 1000) tts.timeout_ms = 1000;
+      if (tts.timeout_ms > 600000) tts.timeout_ms = 600000;
+      if (ws.empty()) {
+        tts.error = "the 'tts:' section needs a 'ws:' (the websocket url of the TTS server)";
+        warnings.push_back(tts.error);
+      } else if (ws.rfind("ws://", 0) != 0 && ws.rfind("wss://", 0) != 0) {
+        tts.error = "the 'tts:' ws must be a ws(s):// URL, got '" + ws + "'";
+        warnings.push_back(tts.error);
       } else {
-        asr.url = asr_join_endpoint(base);
-        if (asr.timeout_ms < 1000) asr.timeout_ms = 1000;
-        if (asr.timeout_ms > 600000) asr.timeout_ms = 600000;
+        tts.ws = ws;
       }
     }
   }

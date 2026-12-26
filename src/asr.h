@@ -10,6 +10,10 @@
 //
 // The browser does the audio work (it records and encodes 16 kHz mono WAV),
 // so this side only has to move bytes and read one JSON field.
+//
+// The alternative is a FunASR 2pass websocket server (`--online-model-dir`),
+// whose server speaks a different protocol entirely; that lives in
+// asr_funasr.h. The `asr:` section may configure either or both.
 #pragma once
 
 #include <cstdint>
@@ -50,5 +54,9 @@ bool is_wav_file(const std::string& bytes);
 /// reason. The service's own error message is passed through, because a
 /// transcription service that says "no such model" is worth showing as it is.
 AsrResult asr_transcribe(const AsrConfig& cfg, const std::string& wav);
+
+/// The PCM bytes of a 16-bit mono WAV file (the RIFF header stripped). Returns
+/// false with `*err` set when the file is not 16-bit PCM.
+bool wav_pcm16(const std::string& wav, std::string* pcm, std::string* err);
 
 }  // namespace tea

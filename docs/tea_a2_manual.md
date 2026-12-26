@@ -760,12 +760,14 @@ curl -s -X POST $B/api/asr/transcribe -H 'Content-Type: audio/wav' \
 # {"ok":true,"text":"开饭时间早上9点至下午5点。","elapsed_ms":181}
 ```
 
-**看不到麦克风按钮？** 三种可能：
+**看不到麦克风按钮？** 四种可能：
 
 1. provider.yaml 里没有 `asr:` 段（或者 url 不是 http(s)）——查 `GET /api/asr/status`。
-2. 浏览器只在**安全上下文**里给麦克风权限：https 或 localhost。用
+2. **转写服务没起来**：只配 `funasr_ws:` 时按钮只在探活通过时出现；
+   服务启动后按钮会在 10 秒内自己出现（不用刷新页面）。
+3. 浏览器只在**安全上下文**里给麦克风权限：https 或 localhost。用
    `http://192.168.x.x:8383` 访问设备时浏览器不给权限，所以按钮不出现。
-3. 浏览器不支持 `MediaRecorder`（很老的浏览器）。
+4. 浏览器不支持 `MediaRecorder`（很老的浏览器）。
 
 ### 2.16 MCP 服务器
 

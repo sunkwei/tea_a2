@@ -480,6 +480,10 @@ struct AsrConfig {
   bool configured = false;
   /// The full transcription endpoint (already resolved from the base url).
   std::string url;
+  /// Optional FunASR 2pass websocket server (ws:// or wss://host:port). When
+  /// it is reachable the UI streams the microphone into it live: partial
+  /// captions while speaking and a corrected sentence at the end.
+  std::string funasr_ws;
   /// Optional bearer token, for a gateway that wants one.
   std::string api_key;
   /// The model name to ask for. The local sidecar ignores it; a cloud
@@ -490,6 +494,35 @@ struct AsrConfig {
   int timeout_ms = 30000;
   /// Why the section cannot be used. Empty when it is fine.
   std::string error;
+
+  /// Something in the section can actually transcribe (an OpenAI-compatible
+  /// endpoint and/or a FunASR 2pass websocket server).
+  bool usable() const { return configured && (!url.empty() || !funasr_ws.empty()); }
+};
+
+/// The text-to-speech service: a websocket that turns text into 16 kHz (or
+/// whatever the model speaks) PCM - `sched/tts_server.py`, a sherpa-onnx
+/// model behind the small protocol in tts.h.
+///
+/// A section of its own, like `asr:`: the speaker runs on the machine with
+/// the voice model (usually the same box as the microphone), not next to the
+/// chat provider.
+struct TtsConfig {
+  /// The section is present.
+  bool configured = false;
+  /// The websocket URL of the TTS server (ws:// or wss://).
+  std::string ws;
+  /// Speaking rate multiplier: 1.0 = the voice model's normal pace.
+  double speed = 1.0;
+  /// Speaker id for multi-speaker voices; negative => the server's default.
+  int sid = -1;
+  /// How long to wait for one synthesis.
+  int timeout_ms = 30000;
+  /// Why the section cannot be used. Empty when it is fine.
+  std::string error;
+
+  /// The section names a TTS websocket server.
+  bool usable() const { return configured && !ws.empty(); }
 };
 
 /// One MCP (Model Context Protocol) server the agent can talk to.
@@ -588,6 +621,8 @@ struct AppConfig {  std::string path;      // provider.yaml that was loaded
   SearchProviderConfig search;
   /// The speech-to-text service (the `asr:` section of provider.yaml).
   AsrConfig asr;
+  /// The text-to-speech service (the `tts:` section of provider.yaml).
+  TtsConfig tts;
   /// The MCP servers (the `mcp.yaml` file next to provider.yaml).
   McpConfig mcp;
   /// Where that file is: the same directory as provider.yaml.

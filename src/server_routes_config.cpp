@@ -166,6 +166,48 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
             handle_config_transcribe(req, res);
   });
 
+  // ---- live voice input (FunASR 2pass websocket) -------------------------
+  // The browser streams 16 kHz mono s16le PCM while the user speaks:
+  //   start   opens one websocket to the configured FunASR 2pass server
+  //   chunk   forwards one piece of PCM (the binary frame)
+  //   finish  says the audio ended; the corrected sentence follows
+  //   events  polls the partial and final text ("since" = last seq seen)
+  //   cancel  aborts early
+  // The transcript stays a draft in the input box: the user sends it or
+  // queues it. Nothing here submits a turn.
+  svr.Post("/api/asr/stream/start", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_asr_stream_start(req, res);
+  });
+
+  svr.Post("/api/asr/stream/chunk", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_asr_stream_chunk(req, res);
+  });
+
+  svr.Post("/api/asr/stream/finish", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_asr_stream_finish(req, res);
+  });
+
+  svr.Get("/api/asr/stream/events", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_asr_stream_events(req, res);
+  });
+
+  svr.Post("/api/asr/stream/cancel", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_asr_stream_cancel(req, res);
+  });
+
+  // ---- text to speech ----------------------------------------------------
+  // The UI speaks the assistant's final message through a sherpa-onnx voice
+  // served as a websocket (`sched/tts_server.py`, the `tts:` section of
+  // provider.yaml). Status says whether that server answers right now; the
+  // synthesize route turns text into a WAV the browser can play.
+  svr.Get("/api/tts/status", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_tts_status(req, res);
+  });
+
+  svr.Post("/api/tts/synthesize", [this](const httplib::Request& req, httplib::Response& res) {
+            handle_tts_synthesize(req, res);
+  });
+
 }
 
 void ApiServer::Impl::handle_config_config(const httplib::Request& req, httplib::Response& res) {
@@ -669,7 +711,7 @@ void ApiServer::Impl::handle_config_root_4(const httplib::Request& req, httplib:
 }
 
 void ApiServer::Impl::handle_config_transcribe(const httplib::Request& req, httplib::Response& res) {
-    if (!config->asr.configured || config->asr.url.empty()) {
+    if (!config->asr.usable()) {
       send_error(res, 400, "asr_not_configured",
        config->asr.error.empty()
            ? "no speech-to-text service is configured; add an 'asr:' section to provider.yaml"
@@ -691,7 +733,15 @@ void ApiServer::Impl::handle_config_transcribe(const httplib::Request& req, http
        "the audio must be a WAV file (the browser encodes 16 kHz mono PCM)");
       return;
     }
-    const AsrResult r = asr_transcribe(config->asr, req.body);
+    // The OpenAI-compatible endpoint is the default path when it is configured;
+    // without one, a FunASR 2pass websocket server still transcribes the clip
+    // (stream the PCM through it and take the corrected sentence).
+    const AsrResult r = config->asr.url.empty()
+                            ? asr_transcribe_funasr(config->asr, req.body,
+                                                    config->asr.timeout_ms > 0
+                                                        ? config->asr.timeout_ms
+                                                        : 30000)
+                            : asr_transcribe(config->asr, req.body);
     if (!r.ok) {
       // The service is unreachable or refused: that is a gateway problem, not
       // a bad request, so it is a 502. The message says what went wrong.
@@ -931,10 +981,37 @@ void ApiServer::Impl::handle_config_providers(const httplib::Request& req, httpl
   // UI needs to know before the user presses the mic button: without a
   // service there is nothing to transcribe with.
   nlohmann::json asr_info = nlohmann::json::object();
-  asr_info["configured"] = config->asr.configured && !config->asr.url.empty();
+  asr_info["configured"] = config->asr.usable();
   asr_info["model"] = config->asr.model;
-  if (!config->asr.error.empty()) asr_info["error"] = config->asr.error;
+  asr_info["url"] = config->asr.url;
+  asr_info["funasr_ws"] = config->asr.funasr_ws;
+  // `streaming` is probed: the FunASR 2pass websocket server may be down
+  // while the config names it, and the UI only offers live captions when it
+  // actually answers.
+  std::string stream_err;
+  const bool streaming = !config->asr.funasr_ws.empty() &&
+                         asr_funasr_reachable(config->asr, &stream_err);
+  asr_info["streaming"] = streaming;
+  if (!streaming && !config->asr.funasr_ws.empty() && !stream_err.empty()) {
+    asr_info["streaming_error"] = stream_err;
+  }
+  if (!config->asr.error.empty() && !config->asr.usable()) asr_info["error"] = config->asr.error;
   j["asr"] = asr_info;
+
+  // The text-to-speech service (the `tts:` section of provider.yaml). The UI
+  // offers the "speak replies" toggle only while the websocket server
+  // actually answers (`available` is probed, cached for two seconds).
+  nlohmann::json tts_info = nlohmann::json::object();
+  tts_info["configured"] = config->tts.usable();
+  tts_info["ws"] = config->tts.ws;
+  std::string tts_probe_err;
+  const bool tts_ready = config->tts.usable() && tts_ws_reachable(config->tts, &tts_probe_err);
+  tts_info["available"] = tts_ready;
+  if (!tts_ready && config->tts.usable() && !tts_probe_err.empty()) {
+    tts_info["probe_error"] = tts_probe_err;
+  }
+  if (!config->tts.error.empty() && !config->tts.usable()) tts_info["error"] = config->tts.error;
+  j["tts"] = tts_info;
 
   j["warnings"] = config->warnings;
   send_json(res, j);
@@ -1046,11 +1123,277 @@ void ApiServer::Impl::handle_config_root_5(const httplib::Request& req, httplib:
 
 void ApiServer::Impl::handle_config_status_2(const httplib::Request& req, httplib::Response& res) {
   nlohmann::json j = nlohmann::json::object();
-  j["configured"] = config->asr.configured && !config->asr.url.empty();
+  j["configured"] = config->asr.usable();
   j["url"] = config->asr.url;
+  j["funasr_ws"] = config->asr.funasr_ws;
   j["model"] = config->asr.model;
-  if (!config->asr.error.empty()) j["error"] = config->asr.error;
+  std::string stream_err;
+  const bool streaming = !config->asr.funasr_ws.empty() &&
+                         asr_funasr_reachable(config->asr, &stream_err);
+  j["streaming"] = streaming;
+  if (!streaming && !config->asr.funasr_ws.empty() && !stream_err.empty()) {
+    j["streaming_error"] = stream_err;
+  }
+  if (!config->asr.error.empty() && !config->asr.usable()) j["error"] = config->asr.error;
   send_json(res, j);
+}
+
+bool ApiServer::Impl::asr_funasr_reachable(const AsrConfig& asr, std::string* err) {
+  if (asr.funasr_ws.empty()) {
+    if (err) *err = "no FunASR websocket server is configured";
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(asr_probe_mu);
+  const int64_t now = now_ms();
+  std::string probe_err;
+  bool ok = false;
+  if (asr_probe_url == asr.funasr_ws && asr_probe_at_ms > 0 &&
+      now - asr_probe_at_ms < 2000) {
+    ok = asr_probe_ok;
+    probe_err = asr_probe_err;
+  } else {
+    ok = asr_funasr_probe(asr.funasr_ws, 800, &probe_err);
+    if (ok) probe_err.clear();
+    asr_probe_url = asr.funasr_ws;
+    asr_probe_at_ms = now;
+    asr_probe_ok = ok;
+    asr_probe_err = probe_err;
+  }
+  if (!ok && err) *err = probe_err;
+  return ok;
+}
+
+void ApiServer::Impl::handle_asr_stream_start(const httplib::Request& req, httplib::Response& res) {
+  if (config->asr.funasr_ws.empty()) {
+    send_error(res, 400, "asr_not_configured",
+               config->asr.error.empty()
+                   ? "no FunASR 2pass websocket server is configured; add `funasr_ws:` to the "
+                     "`asr:` section of provider.yaml"
+                   : config->asr.error);
+    return;
+  }
+  std::string wav_name = "mic";
+  const nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+  if (body.is_object()) {
+    auto it = body.find("wav_name");
+    if (it != body.end() && it->is_string()) {
+      const std::string v = trim(it->get<std::string>());
+      if (!v.empty()) wav_name = truncate_utf8(sanitize_utf8(v), 64);
+    }
+  }
+  auto stream = std::make_shared<FunasrStream>(config->asr.funasr_ws, wav_name);
+  std::string err;
+  if (!stream->start(&err)) {
+    send_error(res, 502, "asr_failed",
+               "cannot reach the FunASR server at " + config->asr.funasr_ws + ": " + err);
+    return;
+  }
+  std::string id;
+  std::vector<std::shared_ptr<FunasrStream> > retired;
+  {
+    std::lock_guard<std::mutex> lk(asr_mu);
+    for (auto it = asr_sessions.begin(); it != asr_sessions.end();) {
+      // Finished, or nobody came back for it for a while. The shared_ptr is
+      // released outside the lock: the destructor joins the reader thread.
+      if (it->second->done() || it->second->idle_ms() > 120000) {
+        retired.push_back(it->second);
+        it = asr_sessions.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    id = "asr-" + std::to_string(++asr_session_seq);
+    asr_sessions[id] = stream;
+  }
+  retired.clear();
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["session"] = id;
+  j["sample_rate"] = 16000;
+  j["chunk_size"] = nlohmann::json::array({5, 10, 5});
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_asr_stream_chunk(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.get_param_value("session");
+  if (id.empty()) {
+    send_error(res, 400, "bad_request",
+               "the request needs a ?session= id (the one /api/asr/stream/start returned)");
+    return;
+  }
+  std::shared_ptr<FunasrStream> stream;
+  {
+    std::lock_guard<std::mutex> lk(asr_mu);
+    auto it = asr_sessions.find(id);
+    if (it != asr_sessions.end()) stream = it->second;
+  }
+  if (!stream) {
+    send_error(res, 404, "not_found", "no live speech stream named '" + id + "'");
+    return;
+  }
+  if (req.body.size() > 1024u * 1024u) {
+    send_error(res, 413, "too_large", "one audio chunk is at most 1 MB");
+    return;
+  }
+  std::string err;
+  if (!stream->push_pcm(req.body, &err)) {
+    send_error(res, 502, "asr_failed",
+               err.empty() ? "the FunASR stream refused the audio" : err);
+    return;
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  j["bytes"] = static_cast<int>(req.body.size());
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_asr_stream_finish(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.get_param_value("session");
+  if (id.empty()) {
+    send_error(res, 400, "bad_request", "the request needs a ?session= id");
+    return;
+  }
+  std::shared_ptr<FunasrStream> stream;
+  {
+    std::lock_guard<std::mutex> lk(asr_mu);
+    auto it = asr_sessions.find(id);
+    if (it != asr_sessions.end()) stream = it->second;
+  }
+  if (!stream) {
+    send_error(res, 404, "not_found", "no live speech stream named '" + id + "'");
+    return;
+  }
+  std::string err;
+  if (!stream->finish(&err)) {
+    send_error(res, 502, "asr_failed", err.empty() ? "the FunASR stream could not be ended" : err);
+    return;
+  }
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_asr_stream_events(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.get_param_value("session");
+  if (id.empty()) {
+    send_error(res, 400, "bad_request", "the request needs a ?session= id");
+    return;
+  }
+  int since = 0;
+  const std::string since_text = req.get_param_value("since");
+  if (!since_text.empty()) since = std::atoi(since_text.c_str());
+  if (since < 0) since = 0;
+  std::shared_ptr<FunasrStream> stream;
+  {
+    std::lock_guard<std::mutex> lk(asr_mu);
+    auto it = asr_sessions.find(id);
+    if (it != asr_sessions.end()) stream = it->second;
+  }
+  if (!stream) {
+    send_error(res, 404, "not_found", "no live speech stream named '" + id + "'");
+    return;
+  }
+  nlohmann::json j = stream->events_json(since);
+  j["ok"] = true;
+  j["session"] = id;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_asr_stream_cancel(const httplib::Request& req, httplib::Response& res) {
+  const std::string id = req.get_param_value("session");
+  if (id.empty()) {
+    send_error(res, 400, "bad_request", "the request needs a ?session= id");
+    return;
+  }
+  std::shared_ptr<FunasrStream> stream;
+  {
+    std::lock_guard<std::mutex> lk(asr_mu);
+    auto it = asr_sessions.find(id);
+    if (it != asr_sessions.end()) {
+      stream = it->second;
+      asr_sessions.erase(it);
+    }
+  }
+  if (stream) stream->cancel();
+  nlohmann::json j = nlohmann::json::object();
+  j["ok"] = true;
+  send_json(res, j);
+}
+
+bool ApiServer::Impl::tts_ws_reachable(const TtsConfig& tts, std::string* err) {
+  if (tts.ws.empty()) {
+    if (err) *err = "no TTS websocket server is configured";
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(tts_probe_mu);
+  const int64_t now = now_ms();
+  std::string probe_err;
+  bool ok = false;
+  if (tts_probe_url == tts.ws && tts_probe_at_ms > 0 && now - tts_probe_at_ms < 2000) {
+    ok = tts_probe_ok;
+    probe_err = tts_probe_err;
+  } else {
+    ok = tts_probe(tts.ws, 800, &probe_err);
+    if (ok) probe_err.clear();
+    tts_probe_url = tts.ws;
+    tts_probe_at_ms = now;
+    tts_probe_ok = ok;
+    tts_probe_err = probe_err;
+  }
+  if (!ok && err) *err = probe_err;
+  return ok;
+}
+
+void ApiServer::Impl::handle_tts_status(const httplib::Request& req, httplib::Response& res) {
+  nlohmann::json j = nlohmann::json::object();
+  const TtsConfig& tts = config->tts;
+  j["configured"] = tts.usable();
+  j["ws"] = tts.ws;
+  j["speed"] = tts.speed;
+  j["sid"] = tts.sid;
+  std::string probe_err;
+  const bool available = tts.usable() && tts_ws_reachable(tts, &probe_err);
+  j["available"] = available;
+  if (!available && tts.usable() && !probe_err.empty()) j["probe_error"] = probe_err;
+  if (!tts.error.empty() && !tts.usable()) j["error"] = tts.error;
+  send_json(res, j);
+}
+
+void ApiServer::Impl::handle_tts_synthesize(const httplib::Request& req, httplib::Response& res) {
+  if (!config->tts.usable()) {
+    send_error(res, 400, "tts_not_configured",
+               config->tts.error.empty()
+                   ? "no text-to-speech service is configured; add a 'tts:' section (ws:) to "
+                     "provider.yaml"
+                   : config->tts.error);
+    return;
+  }
+  const nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+  std::string text;
+  if (body.is_object()) {
+    auto it = body.find("text");
+    if (it != body.end() && it->is_string()) text = trim(it->get<std::string>());
+  } else {
+    // Raw text body is accepted too: curl --data-binary "你好" .../synthesize
+    text = trim(req.body);
+  }
+  if (text.empty()) {
+    send_error(res, 400, "bad_request",
+               "the request needs a JSON {\"text\": \"...\"} body (or raw text)");
+    return;
+  }
+  if (text.size() > 8000) {
+    send_error(res, 400, "bad_request", "the text is too long to speak (max 8000 bytes)");
+    return;
+  }
+  const TtsResult r = tts_synthesize(config->tts, text, config->tts.timeout_ms);
+  if (!r.ok) {
+    send_error(res, 502, "tts_failed", r.error);
+    return;
+  }
+  res.set_header("X-Tts-Elapsed-Ms", std::to_string(r.elapsed_ms));
+  res.set_header("X-Tts-Sample-Rate", std::to_string(r.sample_rate));
+  res.set_content(r.wav, "audio/wav");
 }
 
 }  // namespace tea

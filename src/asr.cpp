@@ -74,8 +74,87 @@ std::string asr_join_endpoint(const std::string& base_url) {
 
 std::string asr_endpoint_url(const AsrConfig& cfg) { return cfg.url; }
 
+namespace {
+
+std::uint16_t wav_u16(const std::string& s, std::size_t at) {
+  return static_cast<std::uint16_t>(static_cast<unsigned char>(s[at]) |
+                                    (static_cast<unsigned char>(s[at + 1]) << 8));
+}
+
+std::uint32_t wav_u32(const std::string& s, std::size_t at) {
+  return static_cast<std::uint32_t>(static_cast<unsigned char>(s[at])) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(s[at + 1])) << 8) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(s[at + 2])) << 16) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(s[at + 3])) << 24);
+}
+
+}  // namespace
+
 bool is_wav_file(const std::string& bytes) {
   return bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WAVE") == 0;
+}
+
+bool wav_pcm16(const std::string& wav, std::string* pcm, std::string* err) {
+  pcm->clear();
+  if (!is_wav_file(wav)) {
+    *err = "the audio is not a WAV file";
+    return false;
+  }
+  bool have_fmt = false;
+  int format = 0;
+  int channels = 0;
+  int bits = 0;
+  std::size_t pos = 12;
+  while (pos + 8 <= wav.size()) {
+    const std::string id = wav.substr(pos, 4);
+    const std::uint32_t size = wav_u32(wav, pos + 4);
+    pos += 8;
+    if (id == "fmt ") {
+      if (size < 16 || pos + 16 > wav.size()) {
+        *err = "the WAV fmt chunk is truncated";
+        return false;
+      }
+      format = wav_u16(wav, pos);
+      channels = wav_u16(wav, pos + 2);
+      bits = wav_u16(wav, pos + 14);
+      have_fmt = true;
+    } else if (id == "data") {
+      if (!have_fmt) {
+        *err = "the WAV data chunk comes before its fmt chunk";
+        return false;
+      }
+      if (format != 1 || bits != 16) {
+        *err = "the WAV audio is not 16-bit PCM";
+        return false;
+      }
+      if (channels < 1) {
+        *err = "the WAV has no channels";
+        return false;
+      }
+      const std::size_t avail = wav.size() - pos;
+      const std::size_t n = size <= avail ? static_cast<std::size_t>(size) : avail;
+      if (channels == 1) {
+        pcm->assign(wav, pos, n);
+        return true;
+      }
+      // Downmix to mono: the 2pass server wants one channel.
+      pcm->reserve((n / (static_cast<std::size_t>(channels) * 2)) * 2);
+      for (std::size_t i = 0; i + static_cast<std::size_t>(channels) * 2 <= n;
+           i += static_cast<std::size_t>(channels) * 2) {
+        int sum = 0;
+        for (int c = 0; c < channels; ++c) {
+          sum += static_cast<std::int16_t>(wav_u16(wav, pos + i + static_cast<std::size_t>(c) * 2));
+        }
+        const std::int16_t avg = static_cast<std::int16_t>(sum / channels);
+        pcm->push_back(static_cast<char>(avg & 0xff));
+        pcm->push_back(static_cast<char>((static_cast<std::uint16_t>(avg) >> 8) & 0xff));
+      }
+      return true;
+    }
+    pos += size + (size & 1u);
+  }
+  *err = "the WAV has no data chunk";
+  return false;
 }
 
 AsrResult asr_transcribe(const AsrConfig& cfg, const std::string& wav) {

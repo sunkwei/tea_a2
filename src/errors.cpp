@@ -19,6 +19,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"asr_not_configured", 400, false, 0,
                       "there is no speech recognition configured on this machine",
                       "add an `asr:` section to provider.yaml (see docs/api.md)"});
+  entries.push_back({"tts_not_configured", 400, false, 0,
+                      "there is no text-to-speech service configured on this machine",
+                      "add a `tts:` section (ws:) to provider.yaml (see docs/api.md)"});
   entries.push_back({"bad_bundle", 400, false, 0,
                       "the file is not a workspace bundle",
                       "export a bundle first (GET /api/workspaces/{id}/bundle) and send that file"});
@@ -224,6 +227,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"asr_failed", 502, true, 10,
                       "the speech recognition service did not answer",
                       "try again, or check the asr: section"});
+  entries.push_back({"tts_failed", 502, true, 10,
+                      "the text-to-speech service did not answer",
+                      "try again, or check the tts: section"});
   entries.push_back({"mcp_call_failed", 502, true, 5,
                       "the MCP server did not answer the call",
                       "the message says what the server said"});

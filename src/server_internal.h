@@ -41,6 +41,8 @@
 
 #include "agent.h"
 #include "asr.h"
+#include "asr_funasr.h"
+#include "tts.h"
 #include "archive.h"
 #include "command.h"
 #include "env.h"
@@ -2045,6 +2047,33 @@ struct ApiServer::Impl {
   /// agent: no model, no tools, no sessions.
   ShellRegistry shells;
 
+  /// Live voice-input streams (one FunASR 2pass websocket per recording), by
+  /// session id. Guarded by `asr_mu`; a session is dropped when it finished and
+  /// the browser stopped asking, or when a new one starts and it is long idle.
+  std::mutex asr_mu;
+  std::map<std::string, std::shared_ptr<FunasrStream>> asr_sessions;
+  unsigned long long asr_session_seq = 0;
+  /// Cached answer of "is the FunASR websocket server reachable" - the UI asks
+  /// through /api/providers and /api/asr/status, and probing on every call
+  /// would add a handshake to a page load. Guarded by `asr_probe_mu`.
+  std::mutex asr_probe_mu;
+  std::string asr_probe_url;
+  int64_t asr_probe_at_ms = 0;
+  bool asr_probe_ok = false;
+  std::string asr_probe_err;
+  /// Is `funasr_ws` reachable right now (cached for a couple of seconds)?
+  bool asr_funasr_reachable(const AsrConfig& asr, std::string* err);
+
+  /// Cached answer of "is the TTS websocket server reachable" (the UI asks
+  /// through /api/providers before offering the speak toggle). Guarded by
+  /// `tts_probe_mu`.
+  std::mutex tts_probe_mu;
+  std::string tts_probe_url;
+  int64_t tts_probe_at_ms = 0;
+  bool tts_probe_ok = false;
+  std::string tts_probe_err;
+  bool tts_ws_reachable(const TtsConfig& tts, std::string* err);
+
   /// Workspace token usage, summed from the trajectory files. One entry per
   /// file, keyed by name and validated by size + mtime: a request only re-reads
   /// the trajectory that changed (the session that just finished), so the
@@ -2104,6 +2133,13 @@ struct ApiServer::Impl {
   void handle_config_root_3(const httplib::Request& req, httplib::Response& res);
   void handle_config_root_4(const httplib::Request& req, httplib::Response& res);
   void handle_config_transcribe(const httplib::Request& req, httplib::Response& res);
+  void handle_asr_stream_start(const httplib::Request& req, httplib::Response& res);
+  void handle_asr_stream_chunk(const httplib::Request& req, httplib::Response& res);
+  void handle_asr_stream_finish(const httplib::Request& req, httplib::Response& res);
+  void handle_asr_stream_events(const httplib::Request& req, httplib::Response& res);
+  void handle_asr_stream_cancel(const httplib::Request& req, httplib::Response& res);
+  void handle_tts_status(const httplib::Request& req, httplib::Response& res);
+  void handle_tts_synthesize(const httplib::Request& req, httplib::Response& res);
   void handle_chat_chat(const httplib::Request& req, httplib::Response& res);
   bool chat_same_session_policy(httplib::Response& res, const std::string& message,
                                     const nlohmann::json& images_json,
