@@ -3779,6 +3779,17 @@
     return !!(state.providers && state.providers.asr && state.providers.asr.streaming);
   }
 
+  /// 麦克风按钮该不该出现：
+  ///  - 配的是 HTTP 转写端点（asr.url）：探活不便宜（真转一次才算数），配了就给；
+  ///  - 只配了 FunASR 2pass websocket：探不通（asr.streaming=false）就不给——
+  ///    服务不在的时候，那个按钮点了只会报错，是个死按钮。
+  function asrMicUsable() {
+    var a = state.providers && state.providers.asr;
+    if (!a || !a.configured) return false;
+    if (a.url) return true;
+    return !!a.streaming;
+  }
+
   /// 浏览器在这个页面里能录音吗？麦克风权限只在安全上下文里给。
   function micAllowed() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
@@ -3788,7 +3799,7 @@
   function renderMic() {
     var b = $('mic');
     if (!b) return;
-    var show = (asrConfigured() || asrStreaming()) && micAllowed();
+    var show = asrMicUsable() && micAllowed();
     b.classList.toggle('hidden', !show);
     if (!show) {
       b.classList.remove('rec');
@@ -3884,7 +3895,8 @@
 
   function startRecording() {
     if (asr.recording || asr.busy || asrStream.starting || asrStream.busy) return;
-    if (!asrConfigured() && !asrStreaming()) { toast('没有配置语音识别服务（provider.yaml 的 asr: 段）'); return; }
+    if (!asrConfigured()) { toast('没有配置语音识别服务（provider.yaml 的 asr: 段）'); return; }
+    if (!asrMicUsable()) { toast('语音识别服务没连上（FunASR websocket server 没响应）'); return; }
     if (!micAllowed()) { toast('这个页面拿不到麦克风：需要 https 或 localhost'); return; }
     if (asrStreaming()) { startStreamRecording(); return; }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
@@ -4272,6 +4284,40 @@
     url: '',
     seq: 0
   };
+
+  /* ---------- 语音服务的可用性（麦克风/喇叭按钮跟着服务端走） ---------- */
+  // 服务端随时可能停/起：用户关了 FunASR 的 ws server，或者机器睡了一会儿。
+  // /api/providers 里的 asr/tts 块带的是**加载那一刻**的探活结果，按钮会留在
+  // 旧状态上——用户看到「按钮还在，点了却报错」。所以另外问一次状态接口，
+  // 把两个按钮跟着服务端的实际情况改掉。
+  function refreshVoiceStatus() {
+    if (!state.providers) return;
+    var jobs = [];
+    if (state.providers.asr) {
+      jobs.push(api('api/asr/status').then(function (d) {
+        if (!d) return;
+        var a = state.providers.asr = state.providers.asr || {};
+        a.configured = !!d.configured;
+        a.url = d.url || '';
+        a.funasr_ws = d.funasr_ws || '';
+        a.streaming = !!d.streaming;
+        if (d.streaming_error) a.streaming_error = d.streaming_error;
+        renderMic();
+      }, function () {}));
+    }
+    if (state.providers.tts) {
+      jobs.push(api('api/tts/status').then(function (d) {
+        if (!d) return;
+        var t = state.providers.tts = state.providers.tts || {};
+        t.configured = !!d.configured;
+        t.ws = d.ws || '';
+        t.available = !!d.available;
+        if (d.probe_error) t.probe_error = d.probe_error;
+        renderTtsBtn();
+      }, function () {}));
+    }
+    return Promise.all(jobs).catch(function () {});
+  }
 
   function ttsAvailable() {
     return !!(state.providers && state.providers.tts && state.providers.tts.available);
@@ -5145,11 +5191,13 @@
     healthTimer = setInterval(function () {
       if (document.hidden) return;              // 后台标签页不需要轮询
       loadHealth(false).catch(function () {});
+      refreshVoiceStatus();                     // 语音服务可能刚被停/起
     }, 10000);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) return;
       stopTabBlink();                           // 回到这个标签页就不闪了
       loadHealth(false).catch(function () {});
+      refreshVoiceStatus();                     // 语音服务可能刚被停/起
       // 标签页回来时连接可能已经断了（合盖、断网、被系统挂起）：那一轮如果还在
       // 服务端跑着，就接回去继续直播，而不是让用户以为它停了。
       if (state.session && !state.streaming) maybeAttach(state.session.id);
