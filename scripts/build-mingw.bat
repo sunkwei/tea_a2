@@ -72,7 +72,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-cmake --build "%BUILD_DIR%" --parallel
+cmake --build "%BUILD_DIR%" -j 3
 if errorlevel 1 (
   echo.
   rem The link step fails with "cannot open output file ... Permission denied" when
