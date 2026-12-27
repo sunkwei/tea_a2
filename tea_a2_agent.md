@@ -180,6 +180,19 @@ node tests/ui_shell.mjs             # 单个浏览器测试（需 CHROME_BIN）
   在本机恒失败——那是 e2e 的期望跟当前 `sched/task_server.py` 的返回结构对不上，与本仓库无关，
   别去追。
 - 浏览器测试要 `TMP/TEMP` 指向仓库内，否则 node 的 `mkdtemp` 会 EPERM。
+- **本机 `/tmp` 是 tmpfs，安装器按设计跳过它**（写在 tmpfs 上的东西重启就没了），
+  所以 `smoke_install_base` / `smoke_install_upgrade` 在这里必然红（候选目录全被否掉，
+  报 `no writable directory found`）。把 `TMPDIR` 指到持久盘（`~/` 是 btrfs）就绿——
+  **但反过来**：`smoke_log_rotate` 在持久盘的 TMPDIR 下会卡死（它有个
+  `while size(log_file) <= THRESHOLD` 的忙等，tmpfs 上才过得去）。两者要求相反：
+  **整套跑用默认 TMPDIR，安装那两项单独跑**。
+- **想知道失败项是不是自己引入的，别读代码猜**：另开一个 worktree 停在改动之前的
+  commit、编一份二进制，把同一批失败项在上面重跑——同样红就是既有红。
+  （`git worktree add /tmp/x <commit>` + `cmake -S . -B build-pre` + `--target tea_agent`）
+- **Linux 上「关掉一个监听端口」不能只 `close()` 那个 fd**：还有线程阻塞在
+  `accept()` 里时，**监听套接字继续活着**，端口照收连接（`connect()` 照样成功）。
+  写假服务必须先 `shutdown(SHUT_RDWR)` 再 `close()`；否则「服务已停」这个前提是假的，
+  后面所有基于它的断言都是假的。
 - 预置会话的 UI 测试必须同时写 `sessions/index.json`，否则新建/分叉第一个会话时索引重建会把
   预置会话从侧栏弄丢。
 
