@@ -101,6 +101,15 @@ class Desktop {
   /// line the operator sees.
   std::string unavailable_reason() const;
 
+  /// Whether this process runs with administrator rights.
+  ///
+  /// On Windows the input of a process that does not have them is refused
+  /// by a window that has them (Task Manager, a program started as
+  /// administrator): that is UIPI, and the operator has to be told why
+  /// the keyboard does nothing. True everywhere there is no such thing
+  /// (Linux).
+  bool elevated() const;
+
   /// The size of the whole (virtual) screen: the coordinates the mouse is
   /// given are on it.
   int screen_width() const { return screen_width_; }

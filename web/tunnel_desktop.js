@@ -352,6 +352,9 @@
       if (info.error) {
         setDot('bad');
         say(info.error);
+      } else if (inputError && Date.now() - inputErrorAt < 6000) {
+        setDot('bad');
+        say('输入没有送到：' + inputError);
       } else if (info.locked) {
         // 对面锁屏了：画面不会再变。与其让人盯着一个不动的画面猜，
         // 不如直接说清楚。
@@ -404,6 +407,11 @@
     if (pending.length > 64) pending.shift();
   }
 
+  // The reason the last input did not go through, and when it was said
+  // (the message is shown for a few seconds, then it goes away).
+  var inputError = '';
+  var inputErrorAt = 0;
+
   function flush() {
     if (sending || !pending.length) return;
     sending = true;
@@ -413,7 +421,18 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ events: events })
     }).then(function (r) { return r.json(); }).then(function (d) {
-      if (d && d.ok === false) setDot('bad');
+      if (d && d.ok === false) {
+        setDot('bad');
+        // The other side says why (for example the window in front runs as
+        // administrator and a normal desktop side may not drive it): show
+        // it, instead of leaving only a red dot.
+        if (d.error) {
+          inputError = String(d.error);
+          inputErrorAt = Date.now();
+        }
+      } else {
+        inputError = '';
+      }
     }).catch(function () {
       setDot('bad');
       // 送不出去的事件丢掉，不要攒成一个越来越长的队列。

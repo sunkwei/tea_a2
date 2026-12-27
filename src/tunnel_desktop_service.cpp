@@ -574,6 +574,11 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
     body["frames"] = impl_->frames;
     body["frame_at_ms"] = impl_->frame_at_ms;
     body["locked"] = impl_->locked;
+    // Whether this side runs with the rights an elevated window requires
+    // (Windows: an administrator token). The viewer reads it to say so when
+    // the mouse and keyboard stop reaching a program that runs as
+    // administrator (Task Manager, ...).
+    body["elevated"] = impl_->desktop.elevated();
     if (!impl_->note.empty()) body["note"] = impl_->note;
     // The input method of this machine: the operator has to know that it
     // is on, because it would translate what they type.

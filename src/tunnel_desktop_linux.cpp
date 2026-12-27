@@ -1029,6 +1029,12 @@ std::string Desktop::unavailable_reason() const {
   return impl_->unavailable;
 }
 
+bool Desktop::elevated() const {
+  // There is no such thing on Linux: the input goes into the session of
+  // the user, and there is no administrator window it is refused by.
+  return true;
+}
+
 bool Desktop::grab(ScreenFrame* out, std::string* err) {
   if (!running_) {
     if (err) *err = "the screen is not open";

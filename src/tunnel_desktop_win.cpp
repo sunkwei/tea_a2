@@ -205,6 +205,89 @@ class Dib {
   int height_ = 0;
 };
 
+/// Whether this process token is elevated (runs as administrator).
+bool token_is_elevated() {
+  HANDLE token = nullptr;
+  if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  TOKEN_ELEVATION elevation{};
+  DWORD size = 0;
+  const BOOL ok = ::GetTokenInformation(token, TokenElevation, &elevation,
+                                        sizeof(elevation), &size);
+  ::CloseHandle(token);
+  return ok && elevation.TokenIsElevated != 0;
+}
+
+/// The integrity level of a token: the last part of its mandatory label
+/// SID (0x2000 = medium, 0x3000 = high, 0x4000 = system). 0 = unknown.
+DWORD token_integrity_level(HANDLE token) {
+  DWORD size = 0;
+  ::GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &size);
+  if (size == 0) return 0;
+  std::vector<unsigned char> buffer(size);
+  if (!::GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), size, &size)) {
+    return 0;
+  }
+  const TOKEN_MANDATORY_LABEL* label =
+      reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data());
+  if (label->Label.Sid == nullptr) return 0;
+  const UCHAR* count = ::GetSidSubAuthorityCount(label->Label.Sid);
+  if (count == nullptr || *count == 0) return 0;
+  const DWORD* rid = ::GetSidSubAuthority(label->Label.Sid, *count - 1);
+  return rid != nullptr ? *rid : 0;
+}
+
+/// The integrity level of this process (cached: it never changes).
+DWORD own_integrity_level() {
+  static DWORD level = 0;
+  static bool looked = false;
+  if (looked) return level;
+  looked = true;
+  HANDLE token = nullptr;
+  if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    level = token_integrity_level(token);
+    ::CloseHandle(token);
+  }
+  return level;
+}
+
+/// Whether the window in front belongs to a process with a higher integrity
+/// level than ours.
+///
+/// That is the rule UIPI (User Interface Privilege Isolation) enforces:
+/// SendInput from a medium-integrity process into a high-integrity window
+/// (Task Manager, a program started as administrator, a UAC prompt) is
+/// refused. The foreground window is the one the input would go to, so it
+/// is the one that decides.
+bool foreground_is_higher_integrity() {
+  const DWORD own = own_integrity_level();
+  if (own == 0) return false;
+  HWND foreground = ::GetForegroundWindow();
+  if (foreground == nullptr) return false;
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(foreground, &pid);
+  if (pid == 0) return false;
+  HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == nullptr) return false;
+  HANDLE token = nullptr;
+  DWORD theirs = 0;
+  if (::OpenProcessToken(process, TOKEN_QUERY, &token)) {
+    theirs = token_integrity_level(token);
+    ::CloseHandle(token);
+  }
+  ::CloseHandle(process);
+  return theirs > own;
+}
+
+/// Why SendInput failed: the specific reason when it can be told, the
+/// plain one otherwise.
+std::string send_input_failure(const char* plain) {
+  if (foreground_is_higher_integrity()) {
+    return std::string("the window in front is running as administrator (for example Task "
+                       "Manager); the desktop side has to run as administrator to drive it");
+  }
+  return std::string(plain);
+}
+
 /// The UTF-16 units of a UTF-8 text.
 ///
 /// A character outside the basic plane takes two units (a pair of
@@ -301,6 +384,10 @@ std::string Desktop::unavailable_reason() const {
   return impl_->unavailable;
 }
 
+bool Desktop::elevated() const {
+  return token_is_elevated();
+}
+
 bool Desktop::grab(ScreenFrame* out, std::string* err) {
   if (!running_) {
     if (err) *err = "the screen is not open";
@@ -393,7 +480,7 @@ bool Desktop::move_mouse(int x, int y, std::string* err) {
   // primary display - that is the one we are showing.
   input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
   if (::SendInput(1, &input, sizeof(input)) != 1) {
-    if (err) *err = "the mouse did not move";
+    if (err) *err = send_input_failure("the mouse did not move");
     return false;
   }
   return true;
@@ -418,7 +505,7 @@ bool Desktop::mouse_button(int button, bool down, std::string* err) {
   input.type = INPUT_MOUSE;
   input.mi.dwFlags = flags;
   if (::SendInput(1, &input, sizeof(input)) != 1) {
-    if (err) *err = "the mouse button did not go through";
+    if (err) *err = send_input_failure("the mouse button did not go through");
     return false;
   }
   return true;
@@ -436,7 +523,7 @@ bool Desktop::wheel(int delta, std::string* err) {
   input.mi.dwFlags = MOUSEEVENTF_WHEEL;
   input.mi.mouseData = static_cast<DWORD>(delta);
   if (::SendInput(1, &input, sizeof(input)) != 1) {
-    if (err) *err = "the wheel did not turn";
+    if (err) *err = send_input_failure("the wheel did not turn");
     return false;
   }
   return true;
@@ -482,12 +569,12 @@ bool Desktop::type_text(const std::string& text, std::string* err) {
     input.ki.wScan = static_cast<WORD>(unit);
     input.ki.dwFlags = KEYEVENTF_UNICODE;
     if (::SendInput(1, &input, sizeof(input)) != 1) {
-      if (err) *err = "the text did not go through";
+      if (err) *err = send_input_failure("the text did not go through");
       return false;
     }
     input.ki.dwFlags |= KEYEVENTF_KEYUP;
     if (::SendInput(1, &input, sizeof(input)) != 1) {
-      if (err) *err = "the text did not go through";
+      if (err) *err = send_input_failure("the text did not go through");
       return false;
     }
   }
@@ -529,7 +616,7 @@ bool Desktop::key(int vk, const std::string& text, bool down, std::string* err) 
     input.ki.dwFlags = KEYEVENTF_UNICODE | (down ? 0 : KEYEVENTF_KEYUP);
   }
   if (::SendInput(1, &input, sizeof(input)) != 1) {
-    if (err) *err = "the key did not go through";
+    if (err) *err = send_input_failure("the key did not go through");
     return false;
   }
   return true;
