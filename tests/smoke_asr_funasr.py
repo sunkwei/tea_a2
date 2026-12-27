@@ -216,6 +216,15 @@ class FakeFunasr:
 
     def close(self):
         self.alive = False
+        # `shutdown()` first: while a thread is still blocked in
+        # `accept()`, closing the listening fd alone does NOT take the
+        # port down on Linux - the socket stays alive and keeps
+        # accepting.  The probe would then still reach "the closed"
+        # server.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
