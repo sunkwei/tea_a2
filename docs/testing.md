@@ -641,7 +641,7 @@ SSE 事件序列与 `metrics` 指标块、两个工具的落盘副作用、`.tea
 | **跨设备（普通路由 + `X-A2-Chain`）** | ✅ 两台真 agent 跑通：控制端的模型 → `toolkit_exec` + curl → 对端自己的 agent → 答案回来（`tests/smoke_peer.py` 28/28） |
 | **macOS 构建与运行** | ✅ 在 Mac OS X 10.6 Snow Leopard 测试通过 |
 | **真实 ARM 交叉编译产物** | ✅ aarch64-linux-gnu-gcc (Linaro GCC 6.5-2018.12) 6.5.0 编译，到 horizon x3 执行正常 GLIBC 2.28 |
-| Linux→Windows MinGW-w64 交叉构建（`win64-mingw-cross` preset） | ✅ 产出 PE32+ `tea_agent.exe` 且内嵌 CA；运行需在 Windows 上验证 |
+| Linux→Windows MinGW-w64 交叉构建（`win64-mingw-cross` preset） | ✅ 产出 PE32+ `tea_agent.exe` 且内嵌 CA；运行需在 Windows 上验证（本机：mingw-w64 16.2 用户目录安装，`tea_agent.exe` / `a2_broker.exe` / `appstub.exe` 三个都编出来） |
 | **ARM64 设备实跑**（x3sdbx3, kernel 4.14.74, glibc 2.28） | ✅ 全静态 11.3 产物：启动不崩，`/`、`/app.css`、`/app.js`、`/api/health`、`/api/workspaces` 全 200，`/favicon.ico` 204，驻留 15s+ |
 
 Linux / macOS 首次构建若报错，最可能集中在 `src/command.cpp`（`fork`/`setsid`/进程组）与

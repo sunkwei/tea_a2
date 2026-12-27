@@ -5029,3 +5029,33 @@ sidecar: cannot start the desktop: that is not a PNG
 `src/tunnel_ime_linux.cpp` 跑真实行为：认得出 fcitx5、开/关真的调了 `-o`/`-c`、
 中文和空格原样过去、反斜杠被转义了、读回来还是原来那句。**不需要真的屏幕**。
 
+## 这台机器上装 mingw-w64（没有 root）：windres 会退回宿主机的 gcc（2026-12-27）
+
+用户要求「别把 Windows 版本搞崩了，本机应该装 mingw toolkit 编译测试」。
+本机 `sudo` 要密码，所以走**用户目录**：下载 deb → `dpkg-deb -x` 解到
+`~/.local/mingw64` → PATH 指过去。
+
+**真正的坑**：`mingw-w64` 的 Debian 包把编译器装成 `x86_64-w64-mingw32-gcc-posix`
+（带线程模型后缀），**没有** `x86_64-w64-mingw32-gcc` 这个名字（那是
+`update-alternatives` 建的软链）。而 **windres 找预处理器是按自己所在目录
+找同名文件**的：找不到 `x86_64-w64-mingw32-gcc`，它就**退回宿主机的 `gcc`**——
+Linux 的 gcc 当然没有 `winver.h`，于是报了个完全误导人的错：
+
+```
+tools/appstub/resources/appstub.rc:3:10: fatal error: winver.h: 没有那个文件或目录
+```
+
+看起来像「缺头文件」，其实是**用错了编译器**。解法就是自己把那条软链补上：
+
+```
+ln -sf x86_64-w64-mingw32-gcc-posix  x86_64-w64-mingw32-gcc
+ln -sf x86_64-w64-mingw32-g++-posix  x86_64-w64-mingw32-g++
+ln -sf x86_64-w64-mingw32-cpp-posix  x86_64-w64-mingw32-cpp
+```
+
+**教训**：交叉编译报「找不到头文件」时，先确认**用的是不是交叉编译器**
+（`windres -v` 会打出它实际调的那一条命令），别急着装头文件。
+
+**验证**：`cmake --preset win64-mingw-cross` + `cmake --build build-win64` 全绿，
+产出 `tea_agent.exe` / `a2_broker.exe` / `appstub.exe`（PE32+，x86-64）；
+Linux 侧同一次改动也照常编译。
