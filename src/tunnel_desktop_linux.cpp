@@ -91,6 +91,19 @@ const ScreenshotTool kTools[] = {
     {"scrot", "-o"},                             // X11
 };
 
+/// How long the picture file may take to become a whole PNG.
+///
+/// The program that was started is often gone before the picture is
+/// there: when the program is already running, the new one only hands
+/// the request over and exits (KDE's Spectacle does that over D-Bus),
+/// and the running one writes the file a moment later. So the file is
+/// watched for a while instead of being read right away.
+constexpr int64_t kPictureWaitMs = 4000;
+
+/// How long a program that failed gets: it is not going to produce
+/// anything, so there is no point in waiting long.
+constexpr int64_t kFailedPictureWaitMs = 1500;
+
 bool program_exists(const char* program) {
   const char* path = std::getenv("PATH");
   if (path == nullptr) return false;
@@ -128,8 +141,31 @@ void ensure_wayland_display() {
   }
 }
 
+/// Wait until the file the screenshot program wrote is a whole PNG.
+///
+/// False when it does not become one in time (or when it is there but
+/// is not a PNG at all - that will not change into one).
+bool wait_for_picture(const std::string& path, int64_t timeout_ms) {
+  const int64_t deadline = now_ms() + timeout_ms;
+  while (true) {
+    const PngFileState state = png_file_state(path);
+    if (state == PngFileState::kComplete) return true;
+    // A file that is there but does not begin with a PNG will not become
+    // one: waiting for it would only waste the time.
+    if (state == PngFileState::kGarbage) return false;
+    if (now_ms() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
 /// Take a picture with the compositor's program. The picture lands in
 /// `path` as a PNG.
+///
+/// The program is not always the one that writes the file: when it is
+/// already running, the one that is started here only hands the request
+/// over and goes away, and the file is written a moment later by the
+/// other one. So the file is waited for - and it has to be a **whole**
+/// PNG, not a picture that is still being written.
 bool take_picture(const ScreenshotTool& tool, const std::string& path, std::string* err) {
   ensure_wayland_display();
   // The file of the last picture is removed first: a program that fails
@@ -199,14 +235,17 @@ bool take_picture(const ScreenshotTool& tool, const std::string& path, std::stri
   // Some of these programs abort (a core dump) when they cannot talk to
   // the compositor, so the exit code alone does not tell whether there is
   // a picture: the file is what counts.
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    struct stat info {};
-    if (::stat(path.c_str(), &info) != 0 || info.st_size == 0) {
-      if (err) {
-        *err = std::string("the screenshot program (") + tool.program + ") did not work";
-      }
-      return false;
+  //
+  // And the file can still be on its way (see above), so it is waited
+  // for. A program that failed is given less time: it is not going to
+  // produce anything.
+  const bool failed = !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+  const int64_t wait_ms = failed ? kFailedPictureWaitMs : kPictureWaitMs;
+  if (!wait_for_picture(path, wait_ms)) {
+    if (err) {
+      *err = std::string("the screenshot program (") + tool.program + ") did not work";
     }
+    return false;
   }
   return true;
 }
@@ -635,46 +674,45 @@ const NamedKey kNamedKeys[] = {
     {18, KEY_LEFTALT},
 };
 
-/// The US layout: what a key produces without and with shift. It is the
-/// fallback when the X server cannot tell us the layout.
-const char* kUsLetters = "qwertyuiopasdfghjklzxcvbnm";
-const char* kUsLettersShift = "QWERTYUIOPASDFGHJKLZXCVBNM";
+/// The US layout: what every key produces without and with shift.
+///
+/// The kernel numbers the keys by the place they have on the board and
+/// not by the alphabet - 'a' is 30, 'b' is 48 and 'z' is 44 - so every
+/// letter has to be named one by one.  Counting from KEY_A would give
+/// the wrong key for 25 of the 26 letters.
+struct UsKey {
+  char plain;      // what the key types
+  char shifted;    // and what it types with shift
+  int code;        // the kernel's code for the key
+};
+
+const UsKey kUsKeys[] = {
+    {'a', 'A', KEY_A}, {'b', 'B', KEY_B}, {'c', 'C', KEY_C}, {'d', 'D', KEY_D},
+    {'e', 'E', KEY_E}, {'f', 'F', KEY_F}, {'g', 'G', KEY_G}, {'h', 'H', KEY_H},
+    {'i', 'I', KEY_I}, {'j', 'J', KEY_J}, {'k', 'K', KEY_K}, {'l', 'L', KEY_L},
+    {'m', 'M', KEY_M}, {'n', 'N', KEY_N}, {'o', 'O', KEY_O}, {'p', 'P', KEY_P},
+    {'q', 'Q', KEY_Q}, {'r', 'R', KEY_R}, {'s', 'S', KEY_S}, {'t', 'T', KEY_T},
+    {'u', 'U', KEY_U}, {'v', 'V', KEY_V}, {'w', 'W', KEY_W}, {'x', 'X', KEY_X},
+    {'y', 'Y', KEY_Y}, {'z', 'Z', KEY_Z},
+    {'1', '!', KEY_1}, {'2', '@', KEY_2}, {'3', '#', KEY_3}, {'4', '$', KEY_4},
+    {'5', '%', KEY_5}, {'6', '^', KEY_6}, {'7', '&', KEY_7}, {'8', '*', KEY_8},
+    {'9', '(', KEY_9}, {'0', ')', KEY_0},
+    {'-', '_', KEY_MINUS}, {'=', '+', KEY_EQUAL}, {'[', '{', KEY_LEFTBRACE},
+    {']', '}', KEY_RIGHTBRACE}, {'\\', '|', KEY_BACKSLASH}, {';', ':', KEY_SEMICOLON},
+    {'\'', '"', KEY_APOSTROPHE}, {'`', '~', KEY_GRAVE}, {',', '<', KEY_COMMA},
+    {'.', '>', KEY_DOT}, {'/', '?', KEY_SLASH}, {' ', ' ', KEY_SPACE},
+};
 
 /// The key code of a character, and whether shift has to be held down.
 bool key_for_char(char c, int* code, bool* shift) {
-  if (c >= 'a' && c <= 'z') {
-    *code = KEY_A + (c - 'a');
-    *shift = false;
-    return true;
-  }
-  if (c >= 'A' && c <= 'Z') {
-    *code = KEY_A + (c - 'A');
-    *shift = true;
-    return true;
-  }
-  if (c >= '1' && c <= '9') {
-    *code = KEY_1 + (c - '1');
-    *shift = false;
-    return true;
-  }
-  static const struct {
-    char plain;
-    char shifted;
-    int code;
-  } kPunctuation[] = {
-      {'-', '_', KEY_MINUS}, {'=', '+', KEY_EQUAL},  {'[', '{', KEY_LEFTBRACE},
-      {']', '}', KEY_RIGHTBRACE}, {'\\', '|', KEY_BACKSLASH}, {';', ':', KEY_SEMICOLON},
-      {'\'', '"', KEY_APOSTROPHE}, {'`', '~', KEY_GRAVE}, {',', '<', KEY_COMMA},
-      {'.', '>', KEY_DOT},    {'/', '?', KEY_SLASH}, {' ', ' ', KEY_SPACE},
-  };
-  for (const auto& entry : kPunctuation) {
-    if (c == entry.plain) {
-      *code = entry.code;
-      *shift = entry.plain != entry.shifted;
+  for (const auto& key : kUsKeys) {
+    if (c == key.plain) {
+      *code = key.code;
+      *shift = false;
       return true;
     }
-    if (c == entry.shifted) {
-      *code = entry.code;
+    if (c == key.shifted) {
+      *code = key.code;
       *shift = true;
       return true;
     }
@@ -864,7 +902,6 @@ bool screen_saver_running() {
 
 }  // namespace linux_backend
 
-using linux_backend::ScreenshotTool;
 using linux_backend::VirtualDevice;
 
 struct Desktop::Impl {
@@ -875,8 +912,12 @@ struct Desktop::Impl {
   linux_backend::ScreenRect primary;
   int screen_width = 0;
   int screen_height = 0;
-  linux_backend::ScreenshotTool tool{};
-  bool have_tool = false;
+  // The screenshot programs that are installed on this machine. The
+  // first one that works is the one that is used; when one stops
+  // working (the compositor changed, the program was removed), the
+  // next one is tried instead of the whole desktop giving up.
+  std::vector<linux_backend::ScreenshotTool> tools;
+  size_t tool_index = 0;
   std::string picture_path;
   linux_backend::VirtualDevice pointer;
   linux_backend::VirtualDevice keyboard;
@@ -891,11 +932,9 @@ bool Desktop::start(int max_width, int max_height, std::string* err) {
   // The picture comes from the compositor's program.
   for (const linux_backend::ScreenshotTool& candidate : linux_backend::kTools) {
     if (!linux_backend::program_exists(candidate.program)) continue;
-    impl_->tool = candidate;
-    impl_->have_tool = true;
-    break;
+    impl_->tools.push_back(candidate);
   }
-  if (!impl_->have_tool) {
+  if (impl_->tools.empty()) {
     if (err) {
       *err = "there is no desktop on this platform (no screenshot program found: "
              "spectacle, gnome-screenshot, grim, maim or scrot - on X11 install "
@@ -911,8 +950,18 @@ bool Desktop::start(int max_width, int max_height, std::string* err) {
   impl_->picture_path = "/tmp/a2-tunnel-screen-" + std::to_string(::getpid()) + ".png";
   PngImage probe;
   std::string why;
-  if (!linux_backend::take_picture(impl_->tool, impl_->picture_path, &why) ||
-      !png_read_file(impl_->picture_path, &probe, &why)) {
+  // Every installed program is tried: one that is there is not always
+  // one that works (it can be there and still not be able to talk to
+  // the compositor), and the next one may well manage.
+  bool got_picture = false;
+  for (size_t index = 0; index < impl_->tools.size(); ++index) {
+    if (!linux_backend::take_picture(impl_->tools[index], impl_->picture_path, &why)) continue;
+    if (!png_read_file(impl_->picture_path, &probe, &why)) continue;
+    impl_->tool_index = index;
+    got_picture = true;
+    break;
+  }
+  if (!got_picture) {
     if (err) *err = why.empty() ? "cannot take a picture of the screen" : why;
     return false;
   }
@@ -986,13 +1035,22 @@ bool Desktop::grab(ScreenFrame* out, std::string* err) {
     return false;
   }
   std::string why;
-  if (!linux_backend::take_picture(impl_->tool, impl_->picture_path, &why)) {
-    if (err) *err = why;
-    return false;
-  }
+  // The program that worked last is tried first. When it stops working
+  // (the compositor is busy, the program was removed), the next one is
+  // tried: a remote desktop that shows nothing because one program
+  // misbehaves is worse than one that takes its picture another way.
   PngImage image;
-  if (!png_read_file(impl_->picture_path, &image, &why)) {
-    if (err) *err = why;
+  bool got_picture = false;
+  for (size_t step = 0; step < impl_->tools.size(); ++step) {
+    const size_t index = (impl_->tool_index + step) % impl_->tools.size();
+    if (!linux_backend::take_picture(impl_->tools[index], impl_->picture_path, &why)) continue;
+    if (!png_read_file(impl_->picture_path, &image, &why)) continue;
+    impl_->tool_index = index;   // the one that worked is the one to try next time
+    got_picture = true;
+    break;
+  }
+  if (!got_picture) {
+    if (err) *err = why.empty() ? "cannot take a picture of the screen" : why;
     return false;
   }
   // Only the primary screen (the picture is the whole virtual desktop).

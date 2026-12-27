@@ -2389,6 +2389,13 @@ uinput 那套（ioctl + struct uinput_user_dev + input_event）有三个文件�
   合成器认得新设备。建完要 `sleep` 一下，不然第一个事件没人接。
 - 键码：X 的 keycode 比 evdev 的**大 8**；布局从 X 服务器读（Xwayland 的键盘布局
   是合成器给的），读不到就用内置的 US 表。
+- **内核的字母键码是按物理位置编号的，不是按字母表**：'a'=30、'b'=48、'z'=44。
+  所以**不能拿 `KEY_A + (c - 'a')` 算**——那样 26 个字母里错 25 个（只有 'a'
+  碰巧对，因为 'a' 恰好是 30）。**逐个具名**：`{'b','B',KEY_B}`。真值看
+  `/usr/include/linux/input-event-codes.h`。这个错**在屏幕上完全看不出来**：
+  键确实按下去了，只是按错键，远端看到的全是乱码，日志里一点异常都没有。
+  `tests/smoke_desktop_keys.py` 钉住它（C++ 表和 Python 兜底表都跟内核头文件比，
+  并且禁止出现 `KEY_A + (c-'a')` 这种算式）。
 - `fcntl.ioctl` 的常量自己算：`_IOW('U', 100, int) = 0x40045564`（SET_EVBIT）、
   `UI_DEV_SETUP = 0x405c5503`；用旧的 `uinput_user_dev` 写法更省事。
 - `/dev/uinput` 本机有 ACL（`user:sunkw:rw`），不需要 root；换机器可能要
@@ -2396,6 +2403,9 @@ uinput 那套（ioctl + struct uinput_user_dev + input_event）有三个文件�
 - 测「打字」要小心：按键进的是**当前焦点窗口**。测试里先起一个 `xev` 当证人
   （它会打印每个键），或者拿 `kdialog --inputbox` 当靶子（它把输入打到 stdout，
   答案不是猜的）。别在用户正在用的窗口上试。
+- **`xev` 是验键盘最好的证人**：`DISPLAY=:1` 下起 `xev -event keyboard`，注入
+  事件后 `grep keysym` 就看见本机真正收到了哪个键。比读 `/dev/input/event*` 强
+  ——那个节点是 `root:input` 0600，本机没进 input 组读不了。
 
 **测试**：`tests/smoke_ext_desktop.py`（23 项 + `--live` 3 项）。
 **装法**：`~/.tea_agent/ext/` 放三个模块 + `~/.tea_agent/mcp.yaml` 注册 a2ext
@@ -4906,3 +4916,76 @@ HKCU 那条要做对照实验才能下结论：同一个 `wer.dll`、同一事�
 
 **验证**：`tests/smoke_memory_journal_limits.py`（18 项）、`tests/smoke_memory_journal_nightly.py`
 （55 项）、`tests/smoke_memory_layers.py`（30 项）、`tests/e2e.ps1`（159 项）。
+
+## 桌面角色在 Linux Wayland 上：截图程序退出 ≠ 文件写完（2026-12-27）
+
+用户的要求是「为 `tea_a2 tunnel --role desktop` 支持 wayland 抓屏 + h264 压缩」。
+先查现状，结论跟直觉相反：**h264 那条链路本来就已经通了**。
+
+- H.264 编码是 **x264**（`3rd/x264/`，跨平台，`src/tunnel_video.cpp` 里
+  `H264Encoder` 对 Windows 和 Linux 是同一份代码）；Windows 的 Media Foundation
+  只用在**解码**那一侧，而解码根本不在 C++ 里做——**浏览器自己解**（WebCodecs，
+  `web/tunnel_desktop.js`）。所以「Linux 上没有 h264」是错觉，端到端测试
+  `tests/smoke_tunnel_desktop.py` 42/42 通过（本机 KDE Plasma 6 Wayland 实跑）。
+- Wayland 抓屏走的是**合成器自己的截图程序**（`spectacle` / `grim` /
+  `gnome-screenshot` / `maim` / `scrot`），这条路本来就有。
+
+真正的缺口是**抓屏这一环会整个把角色弄死**。本机实跑 `--role desktop` 报：
+
+```
+sidecar: cannot start the desktop: that is not a PNG
+```
+
+**根因**（用实验钉死的，不是猜的）：合成器的截图程序有时把请求**转交给一个
+已经在运行的实例**——KDE 的 Spectacle 走 D-Bus：命令行那个进程把请求递过去就
+退出了，文件由**那个已经在跑的实例**过一会儿写出来。于是**子进程退出时文件
+还没写完**（空文件，或只有头没有尾）。老代码 `take_picture()` 只看退出码，
+然后 `png_read_file()` 读一次就下结论 → 拿到半截 PNG → 整个 desktop 角色
+**拒绝启动**。这不是偶发：用户自己开着 Spectacle、或上一轮隧道留了个实例在，
+就必然踩到。
+
+**修法**（`src/tunnel_png.{h,cpp}` + `src/tunnel_desktop_linux.cpp`）：
+
+1. **按 PNG 的头尾判断文件完整**（新 `png_file_state()`）：头 8 字节是签名、
+   尾 12 字节是 `IEND` 块 → `kComplete`；只有头 → `kPartial`；不是 PNG →
+   `kGarbage`。**不整幅解码**，只看头尾。
+2. `take_picture()` 等那个文件变成 `kComplete`（成功 4 秒 / 程序自己失败 1.5 秒）。
+   `kGarbage` 立刻放弃（等也不会变好）。
+3. **一个工具不行就换下一个**：以前只挑第一个装了的截图程序，它不行整个角色就死；
+   现在启动时挨个试，抓帧时也试（先试上次好用的那个），并记住哪个能用。
+
+**踩过的坑**：
+
+- 复现这个 bug **不能靠"跑一次看看"**：它是竞态，得**构造**——假截图工具先写个
+  空文件、隔 2 秒再补上（`tests/smoke_desktop_capture.py` 这么干）。改动前这个
+  测试 0/3（报的正是 `that is not a PNG`），改动后 3/3。
+- 测这个**不需要真的显示器**：PATH 里只留假的截图程序（把装着真程序的目录整个
+  从 PATH 去掉，`sh`/`cp`/`sleep` 链接进假目录——它们和真程序常常在同一个目录
+  里）。但**要能开 `/dev/uinput`**（虚拟鼠标键盘），否则跳过。
+- 别把「退出码 0」当成「文件写好了」——这是这次的全部教训。**别的进程写的文件
+  更要等**：谁退出都不代表谁写完了。
+
+**顺带查过、结论是不走的路**（省得下次再查）：
+
+- **wlr-screencopy**：KWin 不实现（全局里没有 `zwlr_screencopy_manager_v1`），
+  只对 wlroots 有用。
+- **xdg-desktop-portal 的 ScreenCast**：KDE 的 portal 后端装着
+  （`/usr/lib/x86_64-linux-gnu/libexec/xdg-desktop-portal-kde`），但要 libpipewire
+  的**开发头**（本机没装，`sudo` 要密码）+ 首次要用户点同意 + 得自己实现
+  PipeWire 客户端——做不了。
+- **KWin 自己的 D-Bus 截图接口** `org.kde.KWin.ScreenShot2.CaptureScreen`：
+  Plasma 6.7 起**要授权**，直接调被拒（`The process is not authorized to take a
+  screenshot`）。
+- **常驻一个 `spectacle -s` 再用 D-Bus 叫它**：能省掉每帧 fork 的 Qt 启动
+  （实测每次截图 ~0.7s / 230% CPU，其中 ~0.35s 是 Qt 启动），但本机**没有
+  libdbus 开发头**（只有 `gdbus`/`dbus-send` 命令行），而且 `FullScreen` 写的是
+  它自己 `-o` 指定的路径、信号 `ScreenshotTaken` 给的是**空文件名**，还得自己猜
+  文件写完没有——为省 0.35s 引入一堆脆皮，不划算。
+- 顺带记一笔：**H.264 的解码在浏览器里**（WebCodecs），C++ 侧只有编码器是
+  x264；`jpeg_encode`/`jpeg_decode` 是 Windows 独有的（GDI+），Linux 上是空实现
+  ——别以为「Linux 上 jpeg 不通」是 h264 不通的原因。
+
+**验证**：`tests/smoke_desktop_capture.py`（新增，3/3；改动前 0/3）、
+`tests/smoke_tunnel_desktop.py`（42/42）、本机 KDE Plasma 6 Wayland 实跑
+（常驻 Spectacle 实例在场也能正常起来）。
+

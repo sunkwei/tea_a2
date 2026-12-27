@@ -91,6 +91,10 @@ python3 tests/smoke_queue_spec.py                          # 需求书剩下的�
 python3 tests/smoke_ext_toolkit.py                          # 扩展层：模型存一个工具 → reload → 同一轮里就用它 / 落在模块目录 / 有审计 / 进了 agent 的工具表
 python3 tests/smoke_ext_desktop.py                         # 桌面三件套（截图/鼠标/键盘）：三个模块加载 + schema / 模块回传图片 → 图片块
                                                           # / 截图是 PNG 且有屏幕那么大 / 区域 / 缩放 / 键码（--live 再加真家伙）
+python3 tests/smoke_desktop_capture.py                     # Linux 抓屏后端：截图程序退出时文件还没写完 → 桌面角色照样起来
+                                                          # / 一个截图程序不行就换下一个（不需要真的显示器；要能开 /dev/uinput）
+python3 tests/smoke_desktop_keys.py                        # Linux 键码表：字母/数字的键码跟内核头文件对（不能拿字母表偏移算）
+                                                          # / C++ 后端和扩展层的两张表不许漂移
 node tests/ui_task_form.mjs                                # 队列网页：排任务的表单（主题/工作区/定时/provider/模型/参数）+ 生成物下载（需 google-chrome）
 python3 tests/smoke_fleet.py                                 # 机群：台账 + 并发采集 + 批量作业（灰度/回滚/校验）
 python3 tests/smoke_watchdog.py                             # 看门狗：卡住的任务（默认只告警）/ --auto 才判死 / 队列暂停与恢复 / agent 不通

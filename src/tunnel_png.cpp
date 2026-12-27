@@ -216,6 +216,38 @@ bool png_read_memory(const std::string& data, PngImage* out, std::string* err) {
   return true;
 }
 
+PngFileState png_file_state(const std::string& path) {
+  std::FILE* file = std::fopen(path.c_str(), "rb");
+  if (file == nullptr) return PngFileState::kMissing;
+
+  // The first bytes: the signature says whether this is a PNG at all.
+  unsigned char head[8] = {0};
+  const size_t got = std::fread(head, 1, sizeof(head), file);
+  if (got != sizeof(head)) {
+    std::fclose(file);
+    return PngFileState::kMissing;   // still empty (or too short to tell)
+  }
+  static const unsigned char kSignature[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+  if (std::memcmp(head, kSignature, sizeof(kSignature)) != 0) {
+    std::fclose(file);
+    return PngFileState::kGarbage;
+  }
+
+  // The last bytes: a whole PNG ends with the IEND chunk (four bytes of
+  // length, the name, four bytes of CRC). A file that does not end with
+  // it is one that is still being written.
+  if (std::fseek(file, -12, SEEK_END) != 0) {
+    std::fclose(file);
+    return PngFileState::kPartial;
+  }
+  unsigned char tail[12] = {0};
+  const size_t tail_got = std::fread(tail, 1, sizeof(tail), file);
+  std::fclose(file);
+  if (tail_got != sizeof(tail)) return PngFileState::kPartial;
+  if (std::memcmp(tail + 4, "IEND", 4) != 0) return PngFileState::kPartial;
+  return PngFileState::kComplete;
+}
+
 bool png_read_file(const std::string& path, PngImage* out, std::string* err) {
   std::FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
