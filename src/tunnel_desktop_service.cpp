@@ -575,6 +575,14 @@ bool DesktopService::start(int max_width, int max_height, double fps, int bitrat
     body["frame_at_ms"] = impl_->frame_at_ms;
     body["locked"] = impl_->locked;
     if (!impl_->note.empty()) body["note"] = impl_->note;
+    // The input method of this machine: the operator has to know that it
+    // is on, because it would translate what they type.
+    const ImeInfo ime = impl_->desktop.ime();
+    json ime_body = json::object();
+    ime_body["kind"] = ime.kind;
+    ime_body["active"] = ime.active;
+    ime_body["supported"] = ime.supported;
+    body["ime"] = ime_body;
     send_json(res, body);
   });
 
@@ -657,6 +665,15 @@ std::string DesktopService::apply_input(const std::string& body) {
         const int vk = ev.value("vk", 0);
         const std::string text = ev.value("text", std::string());
         ok = impl_->desktop.key(vk, text, down, &why);
+      } else if (type == "text") {
+        // A whole text at once: what the operator typed in their own
+        // input method (Chinese) goes in as a text, not as keys.
+        const std::string text = ev.value("text", std::string());
+        ok = impl_->desktop.type_text(text, &why);
+      } else if (type == "ime") {
+        // Switch the input method of this machine on or off.
+        const bool active = ev.value("active", true);
+        ok = impl_->desktop.ime_set(active, &why);
       } else {
         continue;
       }
@@ -761,6 +778,14 @@ void DesktopService::capture_loop() {
       geometry.screen_height = impl_->desktop.screen_height();
       geometry.screen_x = impl_->desktop.screen_x();
       geometry.screen_y = impl_->desktop.screen_y();
+      // The input method of this machine: the viewer has to tell the
+      // operator that it is on, because it would translate what they
+      // type (and they may want to switch it off from there).
+      {
+        const ImeInfo ime = impl_->desktop.ime();
+        geometry.ime_kind = ime.kind;
+        geometry.ime_active = ime.active;
+      }
       if (impl_->capture(frame, &picture, &geometry, &why)) {
         PictureSink sink;
         {

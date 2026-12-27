@@ -116,6 +116,15 @@ struct ScreenGeometry {
   /// everything is fine.
   std::string note;
 
+  /// The input method of the machine: what it is ("fcitx5", "ibus"...)
+  /// and whether it is on.
+  ///
+  /// An input method that is on translates what is typed, so the viewer
+  /// has to tell the operator (they can switch it off from there).
+  /// Empty when the machine has no input method.
+  std::string ime_kind;
+  bool ime_active = false;
+
   /// The same, as the JSON that goes over the channel.
   std::string to_json() const;
 

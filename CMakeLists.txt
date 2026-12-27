@@ -602,7 +602,7 @@ if(TEA_AGENT_EMBED_TUNNEL)
   if(WIN32)
     list(APPEND TEA_SOURCES src/tunnel_desktop_win.cpp)
   else()
-    list(APPEND TEA_SOURCES src/tunnel_desktop_linux.cpp)
+    list(APPEND TEA_SOURCES src/tunnel_desktop_linux.cpp src/tunnel_ime_linux.cpp)
   endif()
 endif()
 

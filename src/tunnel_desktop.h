@@ -29,6 +29,28 @@
 
 namespace tea_tunnel {
 
+/// The input method on this machine.
+///
+/// An input method (fcitx5, fcitx4, ibus) sits between the keyboard and
+/// the program that has the focus: while it is **on**, what is typed is
+/// translated ("hello" comes out as Chinese, because the pinyin is
+/// composed into a word) and the candidate window pops up on the machine
+/// - which the operator sees in the picture and picks from with the
+/// keyboard.
+///
+/// The remote support has to know about it: the keys it sends go
+/// through the input method of the machine it drives, so the operator
+/// has to be told when it is translating (and be able to turn it off).
+struct ImeInfo {
+  /// "fcitx5", "fcitx4", "ibus" - or empty when there is no input
+  /// method on this machine.
+  std::string kind;
+  /// It is on: it would translate what is typed.
+  bool active = false;
+  /// It can be switched on and off (some input methods cannot).
+  bool supported = false;
+};
+
 /// One picture of the screen.
 struct ScreenFrame {
   int width = 0;
@@ -97,6 +119,23 @@ class Desktop {
   /// Press or let go of a key. `vk` is the Windows virtual key code; when it
   /// is 0 the text (the character the user typed) is what goes in.
   bool key(int vk, const std::string& text, bool down, std::string* err);
+
+  /// The input method of this machine (what it is, whether it is on).
+  ///
+  /// The answer is cached for a moment: working it out means running a
+  /// program, and this is asked for every key that goes in.
+  ImeInfo ime() const;
+
+  /// Switch the input method on or off.
+  ///
+  /// False when there is none, or when it cannot be switched (`err` says
+  /// which).
+  bool ime_set(bool active, std::string* err);
+
+  /// Type a whole text: the characters that are on the keyboard go in as
+  /// keys, the rest (Chinese, an emoji) through the clipboard and a
+  /// paste.
+  bool type_text(const std::string& text, std::string* err);
 
  private:
   struct Impl;

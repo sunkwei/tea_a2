@@ -95,6 +95,8 @@ python3 tests/smoke_desktop_capture.py                     # Linux 抓屏后端�
                                                           # / 一个截图程序不行就换下一个（不需要真的显示器；要能开 /dev/uinput）
 python3 tests/smoke_desktop_keys.py                        # Linux 键码表：字母/数字的键码跟内核头文件对（不能拿字母表偏移算）
                                                           # / C++ 后端和扩展层的两张表不许漂移
+python3 tests/smoke_desktop_ime.py                         # 输入法和剪贴板：认得出 fcitx5 / 关得掉 / 文字按 GVariant 转义
+                                                          # / 中文和空格原样过去 / 协议和网页端接上了（假程序，不要真的屏幕）
 node tests/ui_task_form.mjs                                # 队列网页：排任务的表单（主题/工作区/定时/provider/模型/参数）+ 生成物下载（需 google-chrome）
 python3 tests/smoke_fleet.py                                 # 机群：台账 + 并发采集 + 批量作业（灰度/回滚/校验）
 python3 tests/smoke_watchdog.py                             # 看门狗：卡住的任务（默认只告警）/ --auto 才判死 / 队列暂停与恢复 / agent 不通

@@ -521,6 +521,34 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
   （不补的话截图程序会直接崩）。
 - 截图程序不一定返回 0（有的会 abort），所以**以「文件写出来了没有」为准** ✓。
 
+**输入法和中文**（2026-12-27 加）：
+
+远端打键盘有两个老问题，桌面这边各管各的：
+
+| 麻烦 | 现象 | 现在怎么办 |
+| --- | --- | --- |
+| 对面开着**输入法** | 打的字母被翻译（"hello" 出来是中文），候选框还弹在对面的屏幕上 | 设备端**报**对面的输入法是什么、开没开（`info` 里的 `ime`），控制端**能开关**它 |
+| 键盘上**没有的键** | 中文、emoji 打不进去（键盘事件一次只有一个键） | 页面有个**输入框**：整串字送过去，对面走**剪贴板 + 粘贴** |
+
+- **输入法怎么问、怎么关** ✓：用桌面上现成的程序 —— `fcitx5-remote` /
+  `fcitx-remote`（回一个数字：0 = 没跑、1 = 关着、2 = 开着；`-o` 开、`-c` 关）
+  和 `ibus`（`ibus engine`：引擎是 `xkb:us::eng` 就不翻译）。回答**缓存两秒**
+  ——每按一个键都去跑一次程序太慢。
+- **整串字怎么进去** ✓：键盘上有的字符还是**直接敲**（快、什么都不依赖）；
+  敲不进去的（中文、emoji）才走剪贴板：Klipper 的 D-Bus 接口（KDE 自带，
+  不用装程序），退而求其次是 `wl-copy` / `xclip` / `xsel`。
+  粘完**把原来的剪贴板放回去**（等 1.2 秒，而且只在剪贴板里还是我们放的
+  那个字时才放回去 —— 免得把人家刚复制的东西冲掉）。
+- **gdbus 的参数是 GVariant** ✓（这条最容易错）：`gdbus call` 把参数当
+  GVariant 读，原样丢进去的 `C:\temp` 会变成 `C:temp`（反斜杠被当转义吃掉）。
+  所以文字先被引成 GVariant 的字符串字面量再送（`"C:\\temp"`）。
+- **Windows 那边不需要这些** ✓：Windows 的输入法是**按窗口**切的
+  （Win+Space），没有程序能说现在是哪个；而字符是用 `KEYEVENTF_UNICODE`
+  **原样**送进去的，对面的输入法不会翻译它 —— 中文就是中文。
+- **协议**：设备端多认两种事件（`{"t":"text","text":"..."}` 整串字、
+  `{"t":"ime","active":true}` 开关输入法），`info` 里多一个 `ime`
+  （`kind` / `active` / `supported`）。
+
 **代码**：
 
 | 文件 | 干什么 |
@@ -530,6 +558,7 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 | `src/tunnel_desktop.{h,cpp}` | 按平台分发的桌面后端接口 |
 | `src/tunnel_desktop_win.cpp` | Windows：抓屏（GDI）、键鼠注入（SendInput）、锁屏判断（WTS） |
 | `src/tunnel_desktop_linux.cpp` | Linux/Wayland：合成器工具抓屏 + uinput 注入 |
+| `src/tunnel_ime_linux.{h,cpp}` | Linux：问对面的输入法（fcitx5/fcitx4/ibus）、写剪贴板（Klipper/wl-copy/xclip/xsel） |
 | `src/tunnel_png.{h,cpp}` | 自带的 PNG 解码器（读截图工具写出来的 PNG，用 miniz） |
 | `src/tunnel_desktop_service.{h,cpp}` | 设备端的服务：抓屏线程、把画面推给通道、接键鼠 |
 | `src/tunnel_control_service.{h,cpp}` | 控制侧的服务：收画面、出画、转发事件、伺服页面 |
@@ -539,6 +568,9 @@ stun.l.google.com   local=0.0.0.0:0  reflexive=('39.65.223.83', 60567)  rtt=187m
 
 - `tests/smoke_tunnel_desktop.py`（32 项：broker → 桌面 → 隧道 → **两条通道分开** →
   9931 带 a2 的字节 → 9932 出画面 → 键鼠回去 → **锁屏状态**）。
+- `tests/smoke_desktop_ime.py`（20 项：输入法认得出/关得掉 + 剪贴板的
+  GVariant 转义 + 协议和网页端接上了）。假程序替掉 `fcitx5-remote` 和
+  `gdbus`，**不需要真的屏幕**。
 - `tests/ui_tunnel_desktop.mjs`（13 项：**真的浏览器**里打开看图页面 → WebCodecs
   解 H.264 → 画布上真的有东西 → 画面一直在来 → 尺寸对 → 点一下鼠标真的动）。
 

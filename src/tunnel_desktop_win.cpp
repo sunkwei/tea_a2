@@ -18,6 +18,8 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 namespace tea_tunnel {
 
@@ -202,6 +204,51 @@ class Dib {
   int width_ = 0;
   int height_ = 0;
 };
+
+/// The UTF-16 units of a UTF-8 text.
+///
+/// A character outside the basic plane takes two units (a pair of
+/// surrogates), and Windows wants them one by one.
+bool utf8_to_utf16(const std::string& text, std::vector<wchar_t>* out) {
+  out->clear();
+  size_t at = 0;
+  while (at < text.size()) {
+    const unsigned char first = static_cast<unsigned char>(text[at]);
+    unsigned long code = 0;
+    size_t length = 0;
+    if (first < 0x80) {
+      code = first;
+      length = 1;
+    } else if ((first & 0xE0) == 0xC0) {
+      code = first & 0x1Fu;
+      length = 2;
+    } else if ((first & 0xF0) == 0xE0) {
+      code = first & 0x0Fu;
+      length = 3;
+    } else if ((first & 0xF8) == 0xF0) {
+      code = first & 0x07u;
+      length = 4;
+    } else {
+      return false;  // not a UTF-8 start byte
+    }
+    if (at + length > text.size()) return false;
+    for (size_t i = 1; i < length; i++) {
+      const unsigned char next = static_cast<unsigned char>(text[at + i]);
+      if ((next & 0xC0) != 0x80) return false;
+      code = (code << 6) | (next & 0x3Fu);
+    }
+    at += length;
+    if (code >= 0x10000 && code <= 0x10FFFF) {
+      const unsigned long first_unit = 0xD800 + ((code - 0x10000) >> 10);
+      const unsigned long second_unit = 0xDC00 + ((code - 0x10000) & 0x3FF);
+      out->push_back(static_cast<wchar_t>(first_unit));
+      out->push_back(static_cast<wchar_t>(second_unit));
+    } else {
+      out->push_back(static_cast<wchar_t>(code));
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -391,6 +438,58 @@ bool Desktop::wheel(int delta, std::string* err) {
   if (::SendInput(1, &input, sizeof(input)) != 1) {
     if (err) *err = "the wheel did not turn";
     return false;
+  }
+  return true;
+}
+
+ImeInfo Desktop::ime() const {
+  // Windows has no input method we can ask about from here: the IME of
+  // the machine is switched per window with Win+Space, and there is no
+  // program that says which one is on.  What matters for the remote
+  // support is that the characters are injected as they are
+  // (KEYEVENTF_UNICODE), so the IME of the machine does not translate
+  // them - the Chinese text goes in as Chinese.
+  ImeInfo info;
+  info.kind = "windows";
+  info.supported = false;
+  return info;
+}
+
+bool Desktop::ime_set(bool active, std::string* err) {
+  if (err) *err = "the input method of Windows is switched per window";
+  return false;
+}
+
+bool Desktop::type_text(const std::string& text, std::string* err) {
+  if (!running_) {
+    if (err) *err = "the screen is not open";
+    return false;
+  }
+  if (text.empty()) return true;
+
+  // The characters go in as they are: Windows takes a character that is
+  // not on the keyboard of the machine as a Unicode one, and the IME of
+  // the machine does not translate it.
+  std::vector<wchar_t> units;
+  if (!utf8_to_utf16(text, &units)) {
+    if (err) *err = "the text is not valid UTF-8";
+    return false;
+  }
+  for (const wchar_t unit : units) {
+    INPUT input;
+    std::memset(&input, 0, sizeof(input));
+    input.type = INPUT_KEYBOARD;
+    input.ki.wScan = static_cast<WORD>(unit);
+    input.ki.dwFlags = KEYEVENTF_UNICODE;
+    if (::SendInput(1, &input, sizeof(input)) != 1) {
+      if (err) *err = "the text did not go through";
+      return false;
+    }
+    input.ki.dwFlags |= KEYEVENTF_KEYUP;
+    if (::SendInput(1, &input, sizeof(input)) != 1) {
+      if (err) *err = "the text did not go through";
+      return false;
+    }
   }
   return true;
 }

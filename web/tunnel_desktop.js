@@ -13,7 +13,14 @@
   var ctx = canvas.getContext('2d');
   var dot = document.getElementById('dot');
   var meta = document.getElementById('meta');
+  var textline = document.getElementById('textline');
+  var imebtn = document.getElementById('imebtn');
   var info = { frame_width: 0, frame_height: 0, screen_width: 0, screen_height: 0 };
+
+  /* The input method of the machine on the other side. */
+  var imeKind = '';
+  var imeActive = false;
+  var imeKnown = false;
 
   var pending = [];          // 攒着要发的事件
   var sending = false;
@@ -324,7 +331,24 @@
           ? null : Math.round(info.kb_per_s);
       say('画面 ' + size + ' · 屏幕 ' + screen + ' · 已收 ' + (info.frames || 0) + ' 帧' +
           (info.codec ? ' · ' + info.codec.toUpperCase() : '') +
-          (rate !== null ? ' · 平均码率 ' + rate + 'KB/s' : ''));
+          (rate !== null ? ' · 平均码率 ' + rate + 'KB/s' : '') +
+          (imeKnown ? ' · 输入法 ' + imeKind + (imeActive ? '（开着）' : '（关着）') : ''));
+      // The input method of the other machine: the button switches it,
+      // and the operator has to see that it is on (it would translate
+      // what they type).
+      imeKind = info.ime_kind || '';
+      imeActive = !!info.ime_active;
+      imeKnown = !!imeKind;
+      if (imebtn) {
+        imebtn.disabled = !imeKnown;
+        imebtn.textContent = imeKnown
+            ? ('输入法 ' + imeKind + (imeActive ? ' 开' : ' 关'))
+            : '输入法';
+        imebtn.className = imeActive ? 'on' : '';
+        imebtn.title = imeKnown
+            ? (imeActive ? '点一下关掉对面的输入法' : '点一下打开对面的输入法')
+            : '对面没有输入法';
+      }
       if (info.error) {
         setDot('bad');
         say(info.error);
@@ -443,6 +467,31 @@
     flush();
   });
 
+  /* ---- 中文：一整串字 ---- */
+  /* 键盘事件只能带一个键，中文打不进去（对面没有那个键）。所以有一个
+     输入框：在自己的输入法里打好字，回车，整串送到对面去（对面那边
+     是走剪贴板粘进去的，键盘上有的字符还是直接敲）。 */
+  if (textline) {
+    textline.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      var text = textline.value;
+      textline.value = '';
+      if (!text) return;
+      push({ t: 'text', text: text });
+      flush();
+    });
+  }
+
+  /* ---- 对面的输入法：开/关 ---- */
+  if (imebtn) {
+    imebtn.addEventListener('click', function () {
+      if (!imeKnown) return;
+      push({ t: 'ime', active: !imeActive });
+      flush();
+    });
+  }
+
   /* ---- 给外面看一眼的状态 ---- */
   /* 调试和自动化测试用：浏览器里跑 window.teaTunnelDesk.state() 就能看到
      现在解了多少帧、画面多大、最后一张是什么样子。 */
@@ -461,7 +510,10 @@
         codec: decoderCodec,
         canDecode: canDecodeH264(),
         meta: meta.textContent,
-        dot: dot ? dot.className : ''
+        dot: dot ? dot.className : '',
+        imeKind: imeKind,
+        imeActive: imeActive,
+        imeKnown: imeKnown
       };
     },
     /* 最后画上去的那一帧：整张画布上每隔一段取一个像素（看得出画没画

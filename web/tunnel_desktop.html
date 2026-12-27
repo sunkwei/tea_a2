@@ -28,6 +28,22 @@
     height: auto; object-fit: contain; }
   footer { flex: none; padding: 6px 12px; border-top: 1px solid #23272e; color: #8b949e;
     background: #14181e; }
+  /* The row with the text field and the input method switch. */
+  .bar { display: flex; gap: 8px; align-items: center; }
+  #textline { flex: 1 1 auto; min-width: 0; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid #2c313a; background: #0e1116; color: #d7dce3;
+    font: inherit; font-size: 13px; }
+  #textline:focus { outline: none; border-color: #3d76c9; }
+  #textline::placeholder { color: #6b7480; }
+  /* The input method of the machine on the other side: it is on when the
+     button is lit - then what is typed is translated. */
+  #imebtn { flex: none; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid #2c313a; background: #1b2027; color: #8b949e; font: inherit;
+    font-size: 13px; }
+  #imebtn:hover { color: #d7dce3; border-color: #3d444e; }
+  #imebtn.on { color: #f7ad31; border-color: #6b5320; background: #241d10; }
+  #imebtn:disabled { opacity: .5; cursor: default; }
+  .note { margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -37,7 +53,13 @@
   <span id="meta">等待画面…</span>
 </header>
 <div id="stage"><canvas id="screen" width="16" height="9"></canvas></div>
-<footer>鼠标和键盘会送到对面的机器上。画面每 0.5 秒取一次。</footer>
+<footer>
+  <div class="bar">
+    <input id="textline" type="text" placeholder="在这里打中文，回车送到对面" autocomplete="off">
+    <button id="imebtn" type="button" disabled>输入法</button>
+  </div>
+  <div class="note">鼠标和键盘会送到对面的机器上。画面每 0.5 秒取一次。</div>
+</footer>
 <script src="tunnel_desktop.js"></script>
 </body>
 </html>

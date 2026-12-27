@@ -244,6 +244,11 @@ bool ControlService::start(int viewer_port, std::string* err) {
     body["locked"] = impl_->locked;
     if (!impl_->note.empty()) body["note"] = impl_->note;
     if (!impl_->last_error.empty()) body["error"] = impl_->last_error;
+    // The input method of the machine on the other side: what it is and
+    // whether it is on.  The browser shows it and can switch it off -
+    // an input method that is on translates what is typed.
+    body["ime_kind"] = impl_->geometry.ime_kind;
+    body["ime_active"] = impl_->geometry.ime_active;
     send_json(res, body);
   });
 

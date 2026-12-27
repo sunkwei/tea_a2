@@ -47,10 +47,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "tunnel_ime_linux.h"
 #include "tunnel_png.h"
 
 namespace tea_tunnel {
@@ -923,6 +925,12 @@ struct Desktop::Impl {
   linux_backend::VirtualDevice keyboard;
   // Why the screen cannot be shown, in words for the operator.
   std::string unavailable;
+  // The input method of this machine.  Working it out means running a
+  // program, so the answer is kept for a moment (it is asked for with
+  // every key that goes in).
+  mutable std::mutex ime_mu;
+  mutable ImeInfo ime_cache;
+  mutable int64_t ime_at = 0;
 };
 
 Desktop::Desktop() : impl_(new Impl()) {}
@@ -1223,6 +1231,100 @@ bool Desktop::key(int vk, const std::string& text, bool down, std::string* err) 
   if (!down && shift) {
     impl_->keyboard.emit(EV_KEY, KEY_LEFTSHIFT, 0);
     impl_->keyboard.sync();
+  }
+  return true;
+}
+
+ImeInfo Desktop::ime() const {
+  std::lock_guard<std::mutex> lock(impl_->ime_mu);
+  const int64_t now = linux_backend::now_ms();
+  if (impl_->ime_at == 0 || now - impl_->ime_at > 2000) {
+    impl_->ime_cache = ImeInfo{};
+    linux_ime::probe(&impl_->ime_cache);
+    impl_->ime_at = now;
+  }
+  return impl_->ime_cache;
+}
+
+bool Desktop::ime_set(bool active, std::string* err) {
+  if (!linux_ime::set_active(active, err)) return false;
+  // The answer of the machine has changed: the next reader must not be
+  // given the old one.
+  std::lock_guard<std::mutex> lock(impl_->ime_mu);
+  impl_->ime_at = 0;
+  return true;
+}
+
+bool Desktop::type_text(const std::string& text, std::string* err) {
+  if (!running_) {
+    if (err) *err = "the screen is not open";
+    return false;
+  }
+  if (!impl_->keyboard.valid()) {
+    if (err) *err = "the virtual keyboard is gone";
+    return false;
+  }
+  if (text.empty()) return true;
+
+  // Can the whole text be typed with keys?  The characters that are on
+  // the keyboard can; the others (Chinese, an emoji) cannot be typed at
+  // all - they come through the clipboard.
+  bool typeable = true;
+  for (const char raw : text) {
+    int code = 0;
+    bool shift = false;
+    if (!linux_backend::key_for_char(raw, &code, &shift)) {
+      typeable = false;
+      break;
+    }
+  }
+
+  if (typeable) {
+    for (const char raw : text) {
+      int code = 0;
+      bool shift = false;
+      linux_backend::key_for_char(raw, &code, &shift);
+      if (shift) {
+        impl_->keyboard.emit(EV_KEY, KEY_LEFTSHIFT, 1);
+        impl_->keyboard.sync();
+      }
+      impl_->keyboard.emit(EV_KEY, code, 1);
+      impl_->keyboard.sync();
+      impl_->keyboard.emit(EV_KEY, code, 0);
+      impl_->keyboard.sync();
+      if (shift) {
+        impl_->keyboard.emit(EV_KEY, KEY_LEFTSHIFT, 0);
+        impl_->keyboard.sync();
+      }
+    }
+    return true;
+  }
+
+  // The clipboard carries what the keyboard cannot.  What was in there
+  // before is put back afterwards, so the machine is left as it was.
+  std::string previous;
+  const bool had_previous = linux_ime::read_clipboard(&previous);
+  if (!linux_ime::write_clipboard(text, err)) return false;
+
+  // The paste: Ctrl+Shift+V is what the terminals and the text fields
+  // of the desktops take (Ctrl+V alone is "the next character" in a
+  // shell).
+  impl_->keyboard.emit(EV_KEY, KEY_LEFTCTRL, 1);
+  impl_->keyboard.emit(EV_KEY, KEY_LEFTSHIFT, 1);
+  impl_->keyboard.sync();
+  impl_->keyboard.emit(EV_KEY, KEY_V, 1);
+  impl_->keyboard.sync();
+  impl_->keyboard.emit(EV_KEY, KEY_V, 0);
+  impl_->keyboard.emit(EV_KEY, KEY_LEFTSHIFT, 0);
+  impl_->keyboard.emit(EV_KEY, KEY_LEFTCTRL, 0);
+  impl_->keyboard.sync();
+
+  if (had_previous) {
+    // The paste is read by the program that has the focus, which
+    // happens a moment after the keys went in - so the old text is put
+    // back a little later, and only when it is still our text (the
+    // person may have copied something else in the meantime).
+    linux_ime::restore_clipboard_later(previous, text);
   }
   return true;
 }

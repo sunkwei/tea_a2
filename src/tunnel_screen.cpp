@@ -127,6 +127,10 @@ std::string ScreenGeometry::to_json() const {
   body["dirty_seq"] = dirty_seq;
   body["locked"] = locked;
   body["note"] = note;
+  // The input method of the machine. An old peer does not send it: it
+  // then has no input method, which is what it had before.
+  body["ime_kind"] = ime_kind;
+  body["ime_active"] = ime_active;
   return body.dump();
 }
 
@@ -156,6 +160,9 @@ bool ScreenGeometry::from_json(const std::string& text, ScreenGeometry* out) {
   // have to have a default: no lock, no note.
   out->locked = body.value("locked", false);
   out->note = body.value("note", std::string());
+  // The input method of the machine. An old peer does not send it.
+  out->ime_kind = body.value("ime_kind", std::string());
+  out->ime_active = body.value("ime_active", false);
   return true;
 }
 
