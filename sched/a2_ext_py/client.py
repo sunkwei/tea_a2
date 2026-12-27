@@ -285,7 +285,8 @@ class Client:
     def _chat_body(self, workspace_id, message, provider=None, session_id=None,
                    task_id=None, task_context=None, allow_paths=None, model=None,
                    params=None, limits=None, policy=None, tools=None,
-                   system_prompt=None, role=None, idempotency_key=None):
+                   system_prompt=None, role=None, idempotency_key=None,
+                   title=None):
         """The body of a turn. Shared by `chat()` and `submit()`.
 
         One place builds it, so the two ways of starting a turn cannot drift
@@ -306,6 +307,12 @@ class Client:
                     body[key] = value
         if system_prompt:
             body["system_prompt"] = system_prompt
+        if title:
+            # The name of the topic this session opens. The agent titles a
+            # new session with it instead of the first line of the message,
+            # so a caller that starts a conversation under a name can find
+            # it again later.
+            body["title"] = str(title)
         if role:
             # The stage profile of this turn (see /api/workspaces/{id}/roles).
             # The role may only tighten what the turn may do: its tool list
@@ -322,9 +329,18 @@ class Client:
             body["allow_paths"] = list(allow_paths)
         if limits:
             body["limits"] = dict(limits)
-        allowed = list(tools or []) or list((policy or {}).get("tools") or [])
-        if allowed:
-            body["tools"] = allowed
+        # The tools this turn may use. An **explicitly empty** list means
+        # "no tools at all" - that is what the service means by it too
+        # ("tools": [] is different from saying nothing about them). The old
+        # spelling swallowed the empty list, because an empty list is falsy:
+        # the caller asked for a plain conversation and got the whole tool
+        # set instead.
+        if tools is not None:
+            body["tools"] = list(tools)
+        else:
+            allowed = list((policy or {}).get("tools") or [])
+            if allowed:
+                body["tools"] = allowed
         # The exec fence of this turn: which commands it may run. It goes as
         # it is - the agent keeps the open semantics when there is none.
         turn_policy = {}
@@ -354,7 +370,7 @@ class Client:
     def chat(self, workspace_id, message, provider=None, session_id=None,
              task_id=None, task_context=None, allow_paths=None, model=None,
              params=None, limits=None, policy=None, tools=None, system_prompt=None,
-             role=None, idempotency_key=None):
+             role=None, idempotency_key=None, title=None):
         """Run one turn and yield the agent's events as they happen.
 
         This is the whole contract between a caller that keeps its own policy
@@ -374,7 +390,8 @@ class Client:
             workspace_id, message, provider=provider, session_id=session_id,
             task_id=task_id, task_context=task_context, allow_paths=allow_paths,
             model=model, params=params, limits=limits, policy=policy, tools=tools,
-            system_prompt=system_prompt, role=role, idempotency_key=idempotency_key)
+            system_prompt=system_prompt, role=role, idempotency_key=idempotency_key,
+            title=title)
         headers = {"Content-Type": "application/json"}
         if idempotency_key:
             headers["Idempotency-Key"] = str(idempotency_key)
@@ -414,7 +431,7 @@ class Client:
     def submit(self, workspace_id, message, provider=None, session_id=None,
                task_id=None, task_context=None, allow_paths=None, model=None,
                params=None, limits=None, policy=None, tools=None,
-               system_prompt=None, role=None, idempotency_key=None):
+               system_prompt=None, role=None, idempotency_key=None, title=None):
         """Submit a turn and walk away. Returns the handle.
 
         The answer is {"ok": true, "turn_id": "t_…", "session_id": "s_…",
@@ -430,7 +447,8 @@ class Client:
             workspace_id, message, provider=provider, session_id=session_id,
             task_id=task_id, task_context=task_context, allow_paths=allow_paths,
             model=model, params=params, limits=limits, policy=policy, tools=tools,
-            system_prompt=system_prompt, role=role, idempotency_key=idempotency_key)
+            system_prompt=system_prompt, role=role, idempotency_key=idempotency_key,
+            title=title)
         body["async"] = True
         headers = {}
         if idempotency_key:

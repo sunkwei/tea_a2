@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务编排 · tea_a2</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1b1e24; --panel2: #21252d; --line: #2c313a;
+    --fg: #e7eaee; --dim: #9aa3ae; --faint: #6b7480;
+    --ok: #3fb950; --warn: #d29922; --err: #f85149; --accent: #4a9eff;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f9; --panel: #fff; --panel2: #f0f2f5; --line: #dfe3e8;
+      --fg: #1c2024; --dim: #5b636e; --faint: #868e98;
+      --ok: #1a7f37; --warn: #9a6700; --err: #cf222e; --accent: #0969da;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.55 -apple-system, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    position: sticky; top: 0; z-index: 5; background: var(--bg);
+    border-bottom: 1px solid var(--line); padding: 12px 22px;
+    display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
+  }
+  h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .02em; }
+  nav { display: flex; gap: 4px; }
+  nav button {
+    font: inherit; font-size: 13px; background: transparent; color: var(--dim);
+    border: 1px solid transparent; border-radius: 7px; padding: 4px 12px; cursor: pointer;
+  }
+  nav button.on { background: var(--panel2); color: var(--fg); border-color: var(--line); }
+  .meta { color: var(--dim); font-size: 12px; margin-left: auto; display: flex; gap: 14px; }
+  .meta b { color: var(--fg); font-weight: 600; }
+  main { padding: 18px 22px 60px; max-width: 1240px; margin: 0 auto; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint);
+       margin: 24px 0 10px; display: flex; gap: 8px; align-items: center; }
+  h2 .n { background: var(--panel2); color: var(--dim); border-radius: 9px; padding: 1px 8px; font-size: 11px; letter-spacing: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 13px 15px; margin-bottom: 10px; }
+  .row1 { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .title { font-weight: 600; font-size: 15px; }
+  .tid { color: var(--faint); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .hint { margin: 6px 0 0; font-size: 12px; color: var(--faint); line-height: 1.6; }
+  .hint code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--dim); }
+  .pill.running { color: var(--accent); border-color: var(--accent); }
+  .pill.reviewing { color: var(--warn); border-color: var(--warn); }
+  .pill.done { color: var(--ok); border-color: var(--ok); }
+  .pill.failed, .pill.stopped { color: var(--err); border-color: var(--err); }
+  .pill.await_spec, .pill.confirmed, .pill.dialogue { color: var(--warn); border-color: var(--warn); }
+  .bar { height: 5px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin: 9px 0 5px; }
+  .bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+  .bar.warn i { background: var(--warn); }
+  .bar.err i { background: var(--err); }
+  .empty { color: var(--faint); font-size: 13px; padding: 6px 2px 12px; }
+  .empty b { color: var(--dim); }
+  button, select, input, textarea {
+    font: inherit; font-size: 13px; color: var(--fg); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px;
+  }
+  button { cursor: pointer; color: var(--dim); }
+  button:hover:not(:disabled) { color: var(--fg); border-color: var(--faint); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.08); }
+  button.danger:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  textarea { width: 100%; min-height: 76px; resize: vertical; line-height: 1.5; }
+  input[type=text] { width: 100%; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+  .field { margin-bottom: 10px; }
+  .acts { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  .chat { max-height: 420px; overflow: auto; }
+  .msg { padding: 8px 11px; border-radius: 9px; margin-bottom: 8px; white-space: pre-wrap;
+         word-break: break-word; border: 1px solid var(--line); }
+  .msg.user { background: var(--panel2); }
+  .msg.lead { background: var(--panel); }
+  .msg .who { font-size: 11px; color: var(--faint); margin-bottom: 3px; }
+  .spec { background: var(--panel2); border-left: 3px solid var(--accent); padding: 9px 12px;
+          border-radius: 0 8px 8px 0; white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
+  .spec .lbl { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+  .final { background: var(--panel2); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap;
+           word-break: break-word; margin-top: 8px; }
+  .final .lbl { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--faint); font-weight: 500; font-size: 12px; }
+  td.res { white-space: pre-wrap; word-break: break-word; color: var(--dim); }
+  .ev { font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); padding: 4px 0; }
+  .ev .t { color: var(--faint); font-family: ui-monospace, monospace; margin-right: 8px; }
+  .warnbox { color: var(--err); font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
+  .toast { position: fixed; right: 18px; bottom: 18px; background: var(--panel); color: var(--fg);
+           border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px;
+           padding: 9px 13px; font-size: 13px; max-width: 420px; display: none; z-index: 20; }
+  .toast.err { border-left-color: var(--err); }
+  .toast.ok { border-left-color: var(--ok); }
+  .sub { color: var(--faint); font-size: 12px; }
+  .inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>任务编排</h1>
+  <nav>
+    <button id="nav-groups" class="on">工作组</button>
+    <button id="nav-projects">任务</button>
+  </nav>
+  <div class="meta">
+    <span>agent：<b id="m-agent">?</b></span>
+    <span>工作组：<b id="m-groups">0</b></span>
+    <span>任务：<b id="m-projects">0</b></span>
+  </div>
+</header>
+
+<main>
+  <!-- ============ 工作组 ============ -->
+  <section id="view-groups">
+    <h2>工作组 <span class="n" id="n-groups">0</span>
+      <button id="btn-new-group" class="primary" style="margin-left:8px">新建工作组</button>
+    </h2>
+    <div id="group-list"></div>
+
+    <div id="group-editor" style="display:none">
+      <h2 id="ge-title">新建工作组</h2>
+      <div class="card">
+        <div class="grid">
+          <div class="field"><label>名字</label><input type="text" id="g-name" placeholder="比如「内容工厂」"></div>
+          <div class="field"><label>负责人（负责拆解、验收、汇总）</label>
+            <select id="g-lead-provider"></select>
+            <select id="g-lead-model" style="margin-top:6px"></select>
+          </div>
+          <div class="field"><label>工作区（可选，空 = 按组自建）</label><input type="text" id="g-workspace" placeholder="工作区名字或 id"></div>
+        </div>
+        <div class="field"><label>说明</label><input type="text" id="g-desc" placeholder="这组人擅长什么"></div>
+
+        <label>项目成员（负责干活）</label>
+        <table id="g-members"><tbody></tbody></table>
+        <div class="acts"><button id="btn-add-member">加一个成员</button></div>
+
+        <div class="acts">
+          <button id="btn-save-group" class="primary">保存</button>
+          <button id="btn-cancel-group">取消</button>
+          <button id="btn-del-group" class="danger">删除</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 任务 ============ -->
+  <section id="view-projects" style="display:none">
+    <h2>任务 <span class="n" id="n-projects">0</span>
+      <button id="btn-new-project" class="primary" style="margin-left:8px">提交任务</button>
+    </h2>
+    <div id="project-list"></div>
+
+    <div id="project-new" style="display:none">
+      <h2>提交任务</h2>
+      <div class="card">
+        <div class="grid">
+          <div class="field"><label>工作组</label><select id="p-group"></select></div>
+          <div class="field"><label>标题</label><input type="text" id="p-title" placeholder="这件事叫什么"></div>
+        </div>
+        <div class="field"><label>工作区（活儿在哪儿干：需求对话和成员执行都在这里）</label>
+          <select id="p-workspace"></select>
+          <div id="p-workspace-new" style="display:none;margin-top:8px">
+            <div class="grid">
+              <div class="field"><label>新工作区的路径（完整路径）</label>
+                <input type="text" id="p-ws-path" placeholder="/home/me/projects/这件事"></div>
+              <div class="field"><label>名字（可留空）</label>
+                <input type="text" id="p-ws-name" placeholder="这件事"></div>
+            </div>
+            <div class="sub">目录不存在会顺手建出来。`~` 和 `$HOME` 由 agent 展开。</div>
+          </div>
+        </div>
+        <div class="field"><label>任务描述（负责人会就此跟你多轮对话，把需求问清楚）</label>
+          <textarea id="p-brief" placeholder="说清楚要做什么、做成什么样。负责人会追问细节。"></textarea></div>
+        <div class="acts">
+          <button id="btn-create-project" class="primary">提交并开始对话</button>
+          <button id="btn-cancel-project">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="project-detail" style="display:none">
+      <h2 id="pd-title">任务</h2>
+      <div class="cols">
+        <div>
+          <div class="card">
+            <div class="row1">
+              <span class="pill" id="pd-status">-</span>
+              <span class="tid" id="pd-id"></span>
+              <span class="sub" id="pd-group"></span>
+            </div>
+            <div id="pd-budget"></div>
+            <div class="warnbox" id="pd-error"></div>
+          </div>
+
+          <div class="card">
+            <div class="row1"><span class="title">与负责人的对话</span></div>
+            <div class="hint">负责人会问清楚需求，最后给出一份「需求说明书」。双方都确认之后才能开工。</div>
+            <div class="chat" id="pd-chat" style="margin-top:8px"></div>
+            <div id="pd-spec-box" style="display:none">
+              <div class="spec" id="pd-spec"></div>
+              <div class="acts">
+                <button id="btn-confirm-spec" class="primary">我确认这份需求说明书</button>
+                <button id="btn-edit-spec">改一改再确认</button>
+              </div>
+            </div>
+            <div class="acts" id="pd-ask">
+              <textarea id="pd-message" style="min-height:52px" placeholder="回答负责人，或者补充要求"></textarea>
+              <button id="btn-send-message" class="primary">发给负责人</button>
+            </div>
+            <div class="acts" id="pd-budget-form" style="display:none">
+              <div style="flex:1; min-width:220px">
+                <label>token 上限（0 = 不限；聊需求花的不算在这里）</label>
+                <input type="text" id="pd-max-tokens" value="0">
+              </div>
+              <div style="flex:1; min-width:220px">
+                <label>死线（留空 = 不限）</label>
+                <input type="text" id="pd-deadline" placeholder="2026-12-26T18:00:00Z">
+              </div>
+              <button id="btn-set-budget">定预算</button>
+              <button id="btn-start" class="primary">启动工作组</button>
+            </div>
+          </div>
+
+          <div class="card" id="pd-final-card" style="display:none">
+            <div class="row1"><span class="title">最终结果</span></div>
+            <div class="final" id="pd-final"></div>
+            <div class="acts">
+              <button id="btn-accept-result" class="primary">确认结果</button>
+              <input type="text" id="pd-rework-note" placeholder="打回的话写这里" style="flex:1; min-width:220px">
+              <button id="btn-reject-result">打回重做</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="row1"><span class="title">进度</span><span class="sub" id="pd-round"></span></div>
+            <table id="pd-tasks"><tbody></tbody></table>
+          </div>
+          <div class="card">
+            <div class="row1"><span class="title">流水</span></div>
+            <div id="pd-events" style="max-height:280px; overflow:auto; margin-top:6px"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const S = {
+  providers: [], groups: [], projects: [],
+  group: null, project: null, editingGroup: null, timer: null,
+};
+
+function $(id) { return document.getElementById(id); }
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = text;
+  return n;
+}
+function toast(msg, kind) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast" + (kind ? " " + kind : "");
+  t.style.display = "block";
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = "none"; }, 4200);
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts || {});
+  let body = null;
+  try { body = await r.json(); } catch (e) { body = null; }
+  if (!body) throw new Error("服务没回话（HTTP " + r.status + "）");
+  if (body.code !== 0) {
+    const msg = (body.data && body.data.error && body.data.error.message) || body.message || "出错了";
+    throw new Error(msg);
+  }
+  return body.data;
+}
+async function get(path) { return api(path); }
+async function post(path, data) {
+  return api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                     body: JSON.stringify(data || {}) });
+}
+async function del(path) { return api(path, { method: "DELETE" }); }
+
+const STATUS_TEXT = {
+  draft: "待对话", dialogue: "澄清需求中", await_spec: "等确认说明书",
+  confirmed: "待开工", running: "进行中", reviewing: "待确认结果",
+  done: "已完成", failed: "失败", stopped: "已叫停",
+};
+
+/* ---------- 提供商与模型（从 tea_a2 读） ---------- */
+async function loadProviders() {
+  try {
+    const data = await get("/api/providers");
+    S.providers = data.providers || [];
+    $("m-agent").textContent = data.agent_ok ? "在线" : "连不上";
+    if (!data.agent_ok && data.error) $("m-agent").title = data.error;
+  } catch (e) {
+    S.providers = [];
+    $("m-agent").textContent = "连不上";
+  }
+}
+function modelsOf(provider) {
+  const p = S.providers.find(x => x.name === provider);
+  return p ? (p.models || []) : [];
+}
+function fillModelSelect(sel, provider) {
+  sel.innerHTML = "";
+  const models = modelsOf(provider);
+  if (!models.length) {
+    const o = el("option", null, "（这个供应商还没有模型）");
+    o.value = "";
+    sel.appendChild(o);
+    return;
+  }
+  models.forEach(m => {
+    const o = el("option", null, m.id);
+    o.value = m.id;
+    sel.appendChild(o);
+  });
+}
+function fillProviderSelect(sel, selected) {
+  sel.innerHTML = "";
+  S.providers.forEach(p => {
+    const o = el("option", null, p.name + (p.has_key ? "" : "（没配 key）"));
+    o.value = p.name;
+    if (p.name === selected) o.selected = true;
+    sel.appendChild(o);
+  });
+  if (!S.providers.length) {
+    const o = el("option", null, "（agent 上没有供应商）");
+    o.value = "";
+    sel.appendChild(o);
+  }
+}
+
+/* ---------- 工作区 ---------- */
+const WS_NEW = "__new__";
+async function loadWorkspaces() {
+  const data = await get("/api/workspaces");
+  S.workspaces = data.workspaces || [];
+  const sel = $("p-workspace");
+  sel.innerHTML = "";
+  const none = el("option", null, "— 选一个工作区 —");
+  none.value = "";
+  sel.appendChild(none);
+  S.workspaces.forEach(w => {
+    const label = w.name ? (w.name + "  " + w.path) : w.path;
+    const o = el("option", null, label);
+    o.value = w.id;
+    sel.appendChild(o);
+  });
+  const o = el("option", null, "＋ 新建一个工作区…");
+  o.value = WS_NEW;
+  sel.appendChild(o);
+  return S.workspaces;
+}
+function workspaceChoice() {
+  const v = $("p-workspace").value;
+  if (v === WS_NEW) {
+    $("p-workspace-new").style.display = "";
+    return { mode: "new" };
+  }
+  $("p-workspace-new").style.display = "none";
+  return { mode: v ? "reuse" : "none", id: v };
+}
+
+/* ---------- 工作组 ---------- */
+async function loadGroups() {
+  const data = await get("/api/groups");
+  S.groups = data.groups || [];
+  $("m-groups").textContent = S.groups.length;
+  $("n-groups").textContent = S.groups.length;
+  renderGroups();
+  const sel = $("p-group");
+  sel.innerHTML = "";
+  S.groups.forEach(g => {
+    const o = el("option", null, g.name);
+    o.value = g.id;
+    sel.appendChild(o);
+  });
+}
+function renderGroups() {
+  const box = $("group-list");
+  box.innerHTML = "";
+  if (!S.groups.length) {
+    const e = el("div", "empty");
+    e.innerHTML = "还没有工作组。<b>新建一个</b>：定一个负责人（拆解、验收、汇总），再定几个成员（干活）。";
+    box.appendChild(e);
+    return;
+  }
+  S.groups.forEach(g => {
+    const c = el("div", "card");
+    const r1 = el("div", "row1");
+    r1.appendChild(el("span", "title", g.name));
+    r1.appendChild(el("span", "tid", g.id));
+    if (g.description) r1.appendChild(el("span", "sub", g.description));
+    c.appendChild(r1);
+
+    const line = el("div", "sub");
+    line.style.marginTop = "6px";
+    line.textContent = "负责人：" + (g.lead.provider + "/" + g.lead.model);
+    c.appendChild(line);
+
+    const mem = el("div", "sub");
+    mem.textContent = "成员：" + (g.members || []).map(m =>
+      (m.name || m.id) + "（" + m.provider + "/" + m.model + "）").join("、");
+    c.appendChild(mem);
+
+    const acts = el("div", "acts");
+    const edit = el("button", null, "编辑");
+    edit.onclick = () => openGroupEditor(g);
+    const use = el("button", null, "用它提交任务");
+    use.onclick = () => { showView("projects"); openNewProject(g.id); };
+    acts.appendChild(edit); acts.appendChild(use);
+    c.appendChild(acts);
+    box.appendChild(c);
+  });
+}
+function memberRow(member) {
+  const tr = el("tr");
+  const tdName = el("td");
+  const inp = el("input"); inp.type = "text"; inp.value = member.name || "";
+  inp.placeholder = "成员名字"; inp.dataset.role = "name";
+  tdName.appendChild(inp); tr.appendChild(tdName);
+
+  const tdP = el("td");
+  const ps = el("select"); ps.dataset.role = "provider";
+  tdP.appendChild(ps); tr.appendChild(tdP);
+
+  const tdM = el("td");
+  const ms = el("select"); ms.dataset.role = "model";
+  tdM.appendChild(ms); tr.appendChild(tdM);
+
+  const tdX = el("td");
+  const del = el("button", "danger", "删");
+  del.onclick = () => tr.parentNode.removeChild(tr);
+  tdX.appendChild(del); tr.appendChild(tdX);
+
+  ps.onchange = () => { fillModelSelect(ms, ps.value); };
+  fillProviderSelect(ps, member.provider);
+  fillModelSelect(ms, member.provider);
+  if (member.model) {
+    const opt = Array.from(ms.options).find(o => o.value === member.model);
+    if (opt) opt.selected = true;
+  }
+  return tr;
+}
+function openGroupEditor(group) {
+  S.editingGroup = group || null;
+  $("group-editor").style.display = "";
+  $("ge-title").textContent = group ? "编辑工作组" : "新建工作组";
+  $("g-name").value = group ? group.name : "";
+  $("g-desc").value = group ? (group.description || "") : "";
+  $("g-workspace").value = group ? (group.workspace || "") : "";
+  fillProviderSelect($("g-lead-provider"), group ? group.lead.provider : "");
+  fillModelSelect($("g-lead-model"), $("g-lead-provider").value);
+  if (group) {
+    const opt = Array.from($("g-lead-model").options).find(o => o.value === group.lead.model);
+    if (opt) opt.selected = true;
+  }
+  const tb = $("g-members").querySelector("tbody");
+  tb.innerHTML = "";
+  const members = group ? (group.members || []) : [];
+  if (members.length) members.forEach(m => tb.appendChild(memberRow(m)));
+  else tb.appendChild(memberRow({ name: "", provider: "", model: "" }));
+  $("btn-del-group").style.display = group ? "" : "none";
+  $("g-name").focus();
+}
+function closeGroupEditor() {
+  $("group-editor").style.display = "none";
+  S.editingGroup = null;
+}
+function readMembers() {
+  const rows = $("g-members").querySelector("tbody").querySelectorAll("tr");
+  const out = [];
+  rows.forEach((tr, i) => {
+    const name = tr.querySelector('[data-role=name]').value.trim();
+    const provider = tr.querySelector('[data-role=provider]').value;
+    const model = tr.querySelector('[data-role=model]').value;
+    if (!provider || !model) return;
+    out.push({ id: "m" + (i + 1), name: name || ("成员" + (i + 1)), provider, model });
+  });
+  return out;
+}
+async function saveGroup() {
+  const body = {
+    name: $("g-name").value.trim(),
+    description: $("g-desc").value.trim(),
+    workspace: $("g-workspace").value.trim(),
+    lead: { provider: $("g-lead-provider").value, model: $("g-lead-model").value },
+    members: readMembers(),
+  };
+  try {
+    if (S.editingGroup) await post("/api/groups/" + S.editingGroup.id, body);
+    else await post("/api/groups", body);
+    closeGroupEditor();
+    await loadGroups();
+    toast("工作组存好了", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+async function deleteGroup() {
+  if (!S.editingGroup) return;
+  if (!confirm("删掉这个工作组？")) return;
+  try {
+    await del("/api/groups/" + S.editingGroup.id);
+    closeGroupEditor();
+    await loadGroups();
+    toast("删掉了", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------- 任务 ---------- */
+async function loadProjects() {
+  const data = await get("/api/projects");
+  S.projects = data.projects || [];
+  $("m-projects").textContent = S.projects.length;
+  $("n-projects").textContent = S.projects.length;
+  renderProjects();
+}
+function renderProjects() {
+  const box = $("project-list");
+  box.innerHTML = "";
+  if (!S.projects.length) {
+    const e = el("div", "empty");
+    e.innerHTML = "还没有任务。<b>提交一个</b>：选工作组，先跟负责人把需求聊清楚，再定预算和死线。";
+    box.appendChild(e);
+    return;
+  }
+  S.projects.forEach(p => {
+    const c = el("div", "card");
+    const r1 = el("div", "row1");
+    r1.appendChild(el("span", "title", p.title));
+    const st = el("span", "pill " + p.status, STATUS_TEXT[p.status] || p.status);
+    r1.appendChild(st);
+    r1.appendChild(el("span", "sub", p.group_name));
+    if (p.round) r1.appendChild(el("span", "sub", "第 " + p.round + " 轮"));
+    c.appendChild(r1);
+
+    if (p.budget && p.budget.max_tokens) {
+      const bar = el("div", "bar");
+      const i = el("i");
+      i.style.width = Math.min(100, p.tokens_pct || 0) + "%";
+      bar.appendChild(i);
+      c.appendChild(bar);
+      const s = el("div", "sub");
+      s.textContent = "token " + (p.run_usage || 0) + " / " + p.budget.max_tokens;
+      c.appendChild(s);
+    }
+    if (p.deadline_left_s !== null && p.deadline_left_s !== undefined) {
+      const s = el("div", "sub");
+      s.textContent = "死线还剩 " + Math.max(0, Math.round(p.deadline_left_s / 60)) + " 分钟";
+      c.appendChild(s);
+    }
+    const acts = el("div", "acts");
+    const open = el("button", null, "进入");
+    open.onclick = () => openProject(p.id);
+    acts.appendChild(open);
+    c.appendChild(acts);
+    box.appendChild(c);
+  });
+}
+async function openNewProject(groupId) {
+  $("project-new").style.display = "";
+  $("project-detail").style.display = "none";
+  if (groupId) $("p-group").value = groupId;
+  try { await loadWorkspaces(); } catch (e) { toast(e.message, "err"); }
+  $("p-workspace-new").style.display = "none";
+  $("p-title").focus();
+}
+async function createProject() {
+  const ws = workspaceChoice();
+  if (ws.mode === "none") {
+    toast("得先选一个工作区：复用已有的，或者新建一个", "err");
+    return;
+  }
+  const body = {
+    group_id: $("p-group").value,
+    title: $("p-title").value.trim(),
+    brief: $("p-brief").value.trim(),
+  };
+  if (ws.mode === "reuse") body.workspace_id = ws.id;
+  if (ws.mode === "new") {
+    body.workspace_path = $("p-ws-path").value.trim();
+    body.workspace_name = $("p-ws-name").value.trim();
+    if (!body.workspace_path) {
+      toast("新工作区得给一个完整路径", "err");
+      return;
+    }
+  }
+  try {
+    const p = await post("/api/projects", body);
+    $("project-new").style.display = "none";
+    $("p-title").value = ""; $("p-brief").value = "";
+    await loadProjects();
+    openProject(p.id);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function openProject(id) {
+  S.project = id;
+  $("project-new").style.display = "none";
+  $("project-detail").style.display = "";
+  await refreshProject();
+  startTimer();
+}
+function startTimer() {
+  clearInterval(S.timer);
+  S.timer = setInterval(refreshProject, 2000);
+}
+async function refreshProject() {
+  if (!S.project) return;
+  let p;
+  try { p = await get("/api/projects/" + S.project); }
+  catch (e) { return; }
+  S.lastProject = p;
+  $("pd-title").textContent = p.title;
+  $("pd-status").textContent = STATUS_TEXT[p.status] || p.status;
+  $("pd-status").className = "pill " + p.status;
+  $("pd-id").textContent = p.id;
+  $("pd-group").textContent = p.group_name;
+  $("pd-error").textContent = p.error || "";
+  $("pd-round").textContent = p.round ? ("第 " + p.round + " 轮") : "";
+
+  // 预算与死线
+  const box = $("pd-budget");
+  box.innerHTML = "";
+  const max = (p.budget && p.budget.max_tokens) || 0;
+  const used = p.run_usage || 0;
+  const specUsed = p.spec_usage || 0;
+  const bar = el("div", "bar");
+  const i = el("i");
+  i.style.width = Math.min(100, max ? p.tokens_pct || 0 : 0) + "%";
+  if (max && p.tokens_pct >= 100) bar.className = "bar err";
+  else if (max && p.tokens_pct >= 80) bar.className = "bar warn";
+  bar.appendChild(i);
+  box.appendChild(bar);
+  const s = el("div", "sub");
+  s.textContent = "干活用了 " + used + " token" + (max ? " / 上限 " + max : "（不限）")
+    + "；聊需求另外用了 " + specUsed + "（不算在上限里）";
+  box.appendChild(s);
+  if (p.deadline_left_s !== null && p.deadline_left_s !== undefined) {
+    const d = el("div", "sub");
+    d.textContent = "死线还剩 " + Math.max(0, Math.round(p.deadline_left_s / 60)) + " 分钟";
+    box.appendChild(d);
+  }
+
+  // 对话
+  const chat = $("pd-chat");
+  chat.innerHTML = "";
+  (p.conversation || []).forEach(m => {
+    const box2 = el("div", "msg " + (m.role === "user" ? "user" : "lead"));
+    box2.appendChild(el("div", "who", m.role === "user" ? "委托人" : "负责人"));
+    box2.appendChild(document.createTextNode(m.text || ""));
+    chat.appendChild(box2);
+  });
+  chat.scrollTop = chat.scrollHeight;
+
+  // 说明书
+  const hasSpec = !!p.spec;
+  $("pd-spec-box").style.display = hasSpec ? "" : "none";
+  if (hasSpec) $("pd-spec").textContent = p.spec;
+
+  // 各阶段的按钮
+  const talking = ["draft", "dialogue", "await_spec"].indexOf(p.status) >= 0;
+  $("pd-ask").style.display = talking ? "" : "none";
+  $("btn-send-message").disabled = p.status === "running";
+  $("pd-budget-form").style.display = p.status === "confirmed" ? "" : "none";
+  $("btn-start").disabled = p.status !== "confirmed";
+  $("btn-confirm-spec").disabled = !hasSpec || p.spec_confirmed;
+  $("pd-final-card").style.display = p.status === "reviewing" ? "" : "none";
+  if (p.status === "reviewing") $("pd-final").textContent = p.final || "（没有结果）";
+
+  // 子任务表
+  const tb = $("pd-tasks").querySelector("tbody");
+  tb.innerHTML = "";
+  const rows = (p.results || []);
+  if (!rows.length) {
+    const tr = el("tr");
+    const td = el("td", "sub", "还没派活");
+    td.colSpan = 4;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  } else {
+    rows.forEach(r => {
+      const tr = el("tr");
+      const c1 = el("td");
+      c1.appendChild(el("div", null, r.title || r.key));
+      c1.appendChild(el("div", "tid", r.key));
+      tr.appendChild(c1);
+      tr.appendChild(el("td", null, r.member_name || r.member_id || ""));
+      tr.appendChild(el("td", null, r.ok ? "完成" : ("失败：" + (r.error || ""))));
+      tr.appendChild(el("td", "res", r.result || ""));
+      tb.appendChild(tr);
+    });
+  }
+
+  // 流水
+  const ev = $("pd-events");
+  ev.innerHTML = "";
+  (p.events || []).slice().reverse().forEach(e => {
+    const line = el("div", "ev");
+    line.appendChild(el("span", "t", (e.at || "").slice(11, 19)));
+    line.appendChild(document.createTextNode(
+      e.type + " " + JSON.stringify(e.payload || {})));
+    ev.appendChild(line);
+  });
+}
+async function sendMessage() {
+  const text = $("pd-message").value.trim();
+  if (!text || !S.project) return;
+  $("btn-send-message").disabled = true;
+  try {
+    await post("/api/projects/" + S.project + "/message", { text });
+    $("pd-message").value = "";
+    await refreshProject();
+  } catch (e) { toast(e.message, "err"); }
+  finally { $("btn-send-message").disabled = false; }
+}
+async function confirmSpec() {
+  try {
+    await post("/api/projects/" + S.project + "/confirm-spec", {});
+    toast("需求已确认", "ok");
+    await refreshProject();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function editSpec() {
+  const p = S.lastProject;
+  if (!p) return;
+  const text = prompt("改一改这份需求说明书：", p.spec || "");
+  if (text === null) return;
+  try {
+    await post("/api/projects/" + S.project + "/confirm-spec", { spec: text });
+    toast("需求已确认", "ok");
+    await refreshProject();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function setBudget() {
+  try {
+    await post("/api/projects/" + S.project + "/budget", {
+      max_tokens: $("pd-max-tokens").value.trim(),
+      deadline: $("pd-deadline").value.trim(),
+    });
+    toast("预算定好了", "ok");
+    await refreshProject();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function startProject() {
+  try {
+    await post("/api/projects/" + S.project + "/start", {});
+    toast("工作组启动了", "ok");
+    await refreshProject();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function acceptResult() {
+  try {
+    await post("/api/projects/" + S.project + "/confirm-result", { accept: true });
+    toast("结果已确认，项目完成", "ok");
+    await refreshProject();
+    await loadProjects();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function rejectResult() {
+  try {
+    await post("/api/projects/" + S.project + "/confirm-result", {
+      accept: false, note: $("pd-rework-note").value.trim(),
+    });
+    toast("打回了，可以重新开工", "ok");
+    await refreshProject();
+    await loadProjects();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------- 视图切换 ---------- */
+function showView(name) {
+  $("view-groups").style.display = name === "groups" ? "" : "none";
+  $("view-projects").style.display = name === "projects" ? "" : "none";
+  $("nav-groups").className = name === "groups" ? "on" : "";
+  $("nav-projects").className = name === "projects" ? "on" : "";
+}
+
+/* ---------- 接线 ---------- */
+$("nav-groups").onclick = () => showView("groups");
+$("nav-projects").onclick = () => showView("projects");
+$("btn-new-group").onclick = () => openGroupEditor(null);
+$("btn-cancel-group").onclick = closeGroupEditor;
+$("btn-save-group").onclick = saveGroup;
+$("btn-del-group").onclick = deleteGroup;
+$("btn-add-member").onclick = () => {
+  const tb = $("g-members").querySelector("tbody");
+  tb.appendChild(memberRow({ name: "", provider: "", model: "" }));
+};
+$("g-lead-provider").onchange = () => fillModelSelect($("g-lead-model"), $("g-lead-provider").value);
+$("btn-new-project").onclick = () => openNewProject("");
+$("p-workspace").onchange = workspaceChoice;
+$("btn-cancel-project").onclick = () => { $("project-new").style.display = "none"; };
+$("btn-create-project").onclick = createProject;
+$("btn-send-message").onclick = sendMessage;
+$("btn-confirm-spec").onclick = confirmSpec;
+$("btn-edit-spec").onclick = editSpec;
+$("btn-set-budget").onclick = setBudget;
+$("btn-start").onclick = startProject;
+$("btn-accept-result").onclick = acceptResult;
+$("btn-reject-result").onclick = rejectResult;
+
+(async function boot() {
+  await loadProviders();
+  await loadGroups();
+  await loadWorkspaces();
+  await loadProjects();
+})();
+</script>
+</body>
+</html>
