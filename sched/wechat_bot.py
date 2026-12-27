@@ -270,11 +270,25 @@ class IPv4FirstConnection(http.client.HTTPSConnection):
 
 
 class IPv4FirstHandler(urllib.request.HTTPSHandler):
-    """The handler that uses that connection."""
+    """The handler that uses that connection.
+
+    **The hostname check is the context's job.**  Python 3.14 removed
+    `HTTPSHandler._check_hostname` and the `check_hostname` parameter of
+    `http.client.HTTPSConnection` (older Pythons had both), so the flag
+    is put into the SSL context here and the connection is opened
+    without it - which is exactly what the standard library does.
+    """
+
+    def __init__(self, *args, **kwargs):
+        # Older Pythons take `check_hostname` here and apply it to the
+        # context; newer ones have no such attribute at all.
+        check_hostname = kwargs.pop("check_hostname", None)
+        super().__init__(*args, **kwargs)
+        if check_hostname is not None:
+            self._context.check_hostname = check_hostname
 
     def https_open(self, req):
-        return self.do_open(IPv4FirstConnection, req,
-                            context=self._context, check_hostname=self._check_hostname)
+        return self.do_open(IPv4FirstConnection, req, context=self._context)
 
 
 _OPENER = None
