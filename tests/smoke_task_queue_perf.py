@@ -79,7 +79,9 @@ def main():
             allow_without_quota=True, max_concurrent=0, quota_interval=60.0,
             stale_after=300.0, interval=2.0, max_per_round=4, workspace="ws_shared",
             workspace_path=root, workspace_name="perf", agent="http://127.0.0.1:1",
-            data_dir=root, chat_timeout=3600.0, sse_idle_timeout=3600.0)
+            data_dir=root, chat_timeout=3600.0, sse_idle_timeout=3600.0,
+            # 与 task_server 的 argparse 默认值一致（--log-throttle 300 秒）
+            log_throttle=300.0)
         engine = ts.Engine(store, FakeAgent(), ts.Events(store), args)
         app = ts.App(args)
         app.store = store
