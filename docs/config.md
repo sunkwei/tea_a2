@@ -601,7 +601,7 @@ MiniMax 之外还有别的形状，所以这几个键是通用的（`usage_type`
 | `usage_auth` | `bearer`（默认）/ `api-key` / `none` | key 怎么送出去：`Authorization: Bearer <key>`、`api-key: <key>`（MiMo Token Plan 的写法）、或者不带（端点靠会话 cookie） |
 | `usage_headers` | 键值对 | 额度请求**额外**的头，例如 `Cookie: …`。provider 的 `headers:` 只用于对话，不会带到这里 |
 | `usage_fields` | 键值对 | 只有 `usage_type: json_fields` 时用：每个键对应答案 JSON 里的一条路径 |
-| `usage_console_url` | 完整 URL | **人**去看额度的页面（控制台）。与 `supports_usage` 相互独立：查不了的 provider 至少能给出这个入口，UI 的徽标会变成「额度 ↗」，点开就是控制台（新标签页），需要自己登录 |
+| `usage_console_url` | 完整 URL | **人**去看额度的页面（控制台）。与 `supports_usage` 相互独立：查不了的 provider 至少能给出这个入口，设置页里有个「打开控制台」按钮（新标签页），需要自己登录 |
 
 `json_fields` 的路径是点号路径，数字段是数组下标（`data.quota.remaining`、`list.0.used`）。可用的键：
 
@@ -691,10 +691,11 @@ providers:
 - 声明写在 model 下面也会被提升到 provider（并给一条 WARN）——额度是账号级的，不是模型级的。
 - 写了 `usage_type:` / `usage_url:` 却忘了 `supports_usage: true` 时会自动打开并提示；
   `usage_type` 写错（不认识）则保持关闭并给一条 WARN，不会拿 key 去乱试。
-- 未声明的 provider 完全没有这个接口：UI 不显示徽标，`GET /api/providers/{name}/usage`
-  返回 400。
+- 未声明的 provider 完全没有这个接口：设置页里不出现「额度查询」这一行，
+  `GET /api/providers/{name}/usage` 返回 400。
 
-查询接口与 UI：
+查询接口与 UI（额度只在**设置页**里按 provider 手动查，顶栏不再有额度徽标、
+也不再定时去问）：
 
 ```bash
 curl -s http://127.0.0.1:8383/api/providers/minimax/usage

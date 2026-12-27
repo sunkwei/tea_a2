@@ -38,7 +38,8 @@ python3 tests/smoke_repeat_guard.py                        # 打转止损：同�
 node tests/ui_provider_models.mjs                          # 设置页「更新模型」：列表、改数字、写入、热加载（需 google-chrome）
 node tests/ui_file_preview.mjs                            # 文件页右边：选中就预览（文本上色 / 图片 / 二进制）、预览↔编辑（需 google-chrome）
 node tests/ui_model_config.mjs                            # 设置页「模型配置」：改字段、加/删模型、换默认、热加载（需 google-chrome）
-node tests/ui_usage.mjs                                   # 顶栏额度徽标 + 设置页按 provider 查询（需 google-chrome）
+node tests/ui_usage.mjs                                   # 设置页按 provider 查额度（需 google-chrome）
+node tests/ui_effort.mjs                                  # 顶栏思考强度选择框：默认 high，随请求发给服务端（需 google-chrome）
 python3 tests/smoke_vision.py                             # 粘贴图片：校验/落盘/多模态请求体
 python3 tests/smoke_asr.py                                # 语音输入：asr: 段 + 转写端点的契约（本地 mock）
 python3 tests/smoke_asr_funasr.py                         # 流式语音输入：FunASR 2pass websocket（本地假 ws server）

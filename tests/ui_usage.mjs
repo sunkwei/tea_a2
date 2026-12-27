@@ -1,15 +1,14 @@
-// The subscription-quota badge in the top bar.
+// The subscription quota, as the settings page offers it.
 //
-// A provider that declares `supports_usage: true` gets a badge showing how
-// much of its quota is left (MiniMax M Plan: a 5-hour window and a weekly
-// window). This test pins the parts that are easy to break:
+// A provider that declares `supports_usage: true` can be asked how much of
+// its quota is left (MiniMax M Plan: a 5-hour window and a weekly window).
+// The settings page can query any provider, not just the active one.
 //
-//   * the badge appears for a provider that declares the capability, and shows
-//     the remaining percentage;
-//   * the tooltip explains the number (window, reset time, weekly window);
-//   * clicking the badge asks again;
-//   * a provider without the capability gets no badge at all;
-//   * the settings page can query any provider, not just the active one.
+// The top bar used to carry a badge for the current provider. It is gone: the
+// badge asked for the quota every 30 seconds, and a number that recovers on
+// its own does not need to be polled. The badge's own test moved with it;
+// what is pinned here is that the settings page still works and that the top
+// bar does not ask for the quota any more.
 //
 //   node tests/ui_usage.mjs [path-to-tea_agent-binary]
 //
@@ -147,28 +146,6 @@ providers:
   await send('Page.navigate', { url: `http://127.0.0.1:${agentPort}/` });
   await sleep(1200);
 
-  // ---- 1. the badge -------------------------------------------------------
-  const badge = await waitFor(`(function(){
-    var c = document.getElementById('usage-chip');
-    if (!c || c.classList.contains('hidden')) return null;
-    return { text: document.getElementById('usage-chip-text').textContent,
-             title: c.title, low: c.classList.contains('low') };
-  })()`);
-  check('the badge shows the remaining quota', !!badge && /额度\s*71%/.test(badge.text || ''),
-    badge ? badge.text : 'no badge');
-  check('the tooltip explains the number', !!badge && /5 小时窗口剩余 71%/.test(badge.title || ''),
-    badge ? badge.title : 'no badge');
-  check('the tooltip mentions the weekly window', !!badge && /周窗口剩余 97%/.test(badge.title || ''),
-    badge ? badge.title : 'no badge');
-  check('the badge is not marked low at 71%', !!badge && badge.low === false,
-    badge ? String(badge.low) : 'no badge');
-
-  // ---- 2. clicking asks again --------------------------------------------
-  const before = quotaHits;
-  await evalJs(`document.getElementById('usage-chip').click()`);
-  await sleep(800);
-  check('clicking the badge queries again', quotaHits > before, `${before} -> ${quotaHits}`);
-
   // ---- 3. the settings page can query any provider ------------------------
   await evalJs(`document.querySelector('[data-view="settings"]').click()`);
   await sleep(400);
@@ -210,56 +187,13 @@ providers:
   check('the settings page shows the quota of the provider',
     !!result && result.indexOf('5 小时窗口剩余 71%') >= 0, result);
 
-  // ---- 4. a provider without the capability gets no badge -----------------
-  await evalJs(`(function(){
-    localStorage.setItem('tea_agent_ui_v1', JSON.stringify({ model: { provider: 'plain', model: 'm' } }));
-    return true;
-  })()`);
-  await send('Page.navigate', { url: `http://127.0.0.1:${agentPort}/` });
-  await sleep(1500);
-  const hidden = await evalJs(`(function(){
-    var c = document.getElementById('usage-chip');
-    return { hidden: !c || c.classList.contains('hidden'),
-             text: document.getElementById('usage-chip-text').textContent };
-  })()`);
-  check('no badge for a provider without the capability', hidden && hidden.hidden === true,
-    JSON.stringify(hidden));
-
-  // ---- 5. a provider that cannot be queried offers its console ----------
-  await evalJs(`(function(){
-    localStorage.setItem('tea_agent_ui_v1', JSON.stringify({ model: { provider: 'linky', model: 'm' } }));
-    return true;
-  })()`);
-  await send('Page.navigate', { url: `http://127.0.0.1:${agentPort}/` });
-  await sleep(1500);
-  // The stub has to be installed AFTER the navigation: a reload throws the
-  // old JS context (and the stub) away.
-  await evalJs(`(function(){
-    window.__opened = [];
-    window.open = function (url) { window.__opened.push(url); return {}; };
-    return true;
-  })()`);
-  const linkChip = await evalJs(`(function(){
-    var c = document.getElementById('usage-chip');
-    return { hidden: !c || c.classList.contains('hidden'),
-             text: document.getElementById('usage-chip-text').textContent,
-             link: c ? c.classList.contains('link') : false,
-             title: c ? c.title : '' };
-  })()`);
-  check('a provider that cannot be queried still gets a badge', linkChip && linkChip.hidden === false,
-    JSON.stringify(linkChip));
-  check('the badge says where to look', linkChip && /额度/.test(linkChip.text || ''),
-    JSON.stringify(linkChip));
-  check('the badge explains that the key is not enough',
-    linkChip && /查不到|控制台/.test(linkChip.title || ''), JSON.stringify(linkChip));
+  // ---- 3. the top bar does not ask for the quota any more ----------------
+  // The badge is gone. What matters is that nothing in the top bar polls the
+  // provider for its quota: a mock that counts the queries must see none.
   const hitsBefore = quotaHits;
-  await evalJs(`document.getElementById('usage-chip').click()`);
-  await sleep(500);
-  const opened = await evalJs(`window.__opened`);
-  check('clicking the badge opens the console', Array.isArray(opened) &&
-    opened[0] === 'https://example.com/console/usage', JSON.stringify(opened));
-  check('a provider without an API is never queried', quotaHits === hitsBefore,
-    `${hitsBefore} -> ${quotaHits}`);
+  await sleep(1500);
+  check('the top bar never asks the provider for its quota',
+    quotaHits === hitsBefore, `${hitsBefore} -> ${quotaHits}`);
 } catch (e) {
   console.error('harness error:', e.message);
   results.push({ name: 'harness', ok: false });

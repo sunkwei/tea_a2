@@ -238,6 +238,17 @@ return;
       return;
     }
     const std::string requested_session = request_session_id(req, body);
+    // The thinking level for this turn, if the caller named one. "auto" and
+    // "not given" are different answers, so the flag is kept separately:
+    // "auto" means "do not send the field at all", not given means "the
+    // model's own configuration decides".
+    bool effort_given = false;
+    std::string effort_value;
+    if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
+      effort_given = true;
+      effort_value = trim(body["reasoning_effort"].get<std::string>());
+      if (effort_value.empty()) effort_value = "auto";
+    }
     bool interrupt = false;
     if (body.contains("interrupt")) {
       if (!body["interrupt"].is_boolean()) {
@@ -258,7 +269,8 @@ return;
 
     if (chat_same_session_policy(res, message, images_json, requested_session, interrupt,
                            insert_mode, async_submit,
-                           json_string(body, "provider"), json_string(body, "model"))) return;
+                           json_string(body, "provider"), json_string(body, "model"),
+                           effort_given, effort_value)) return;
     TurnSpec spec;
     if (!chat_build_turn_spec(req, res, body, message, workspace_id, requested_session, &spec)) return;
     // ---- image attachments ------------------------------------------------
@@ -705,6 +717,13 @@ void ApiServer::Impl::handle_chat_queue(const httplib::Request& req, httplib::Re
     // while a turn was running was meant for the turn that follows it.
     prompt.provider = json_string(body, "provider");
     prompt.model = json_string(body, "model");
+    // The thinking level this message asked for. It waits for a turn of its
+    // own, and that turn thinks with the level that was chosen for the message.
+    if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
+      prompt.reasoning_effort_given = true;
+      prompt.reasoning_effort = trim(body["reasoning_effort"].get<std::string>());
+      if (prompt.reasoning_effort.empty()) prompt.reasoning_effort = "auto";
+    }
 
     // No pruning here: this endpoint must stay fast, and destroying a retired
     // turn joins its worker (which can be stuck in a long tool call). A finished
@@ -948,7 +967,9 @@ bool ApiServer::Impl::chat_same_session_policy(httplib::Response& res,
                                             bool interrupt, InsertMode insert_mode,
                                             bool async_submit,
                                             const std::string& provider,
-                                            const std::string& model) {
+                                            const std::string& model,
+                                            bool effort_given,
+                                            const std::string& effort) {
   // ---- same-session policy: queue by default, replace only on request -----
   //
   // Two windows on one topic are a feature, so a second message must not
@@ -984,6 +1005,10 @@ queued.mode = insert_mode;
 // that starts for it later runs on it.
 queued.provider = provider;
 queued.model = model;
+// The thinking level of the message (see QueuedPrompt): the turn that starts
+// for it later thinks with the level that was chosen for the message.
+queued.reasoning_effort_given = effort_given;
+queued.reasoning_effort = effort;
 if (!queue_message(requested_session, queued)) {
 // The turn closed between the check and the push: fall through and
 // start a fresh turn instead of dropping the message.

@@ -151,11 +151,12 @@
           </button>
           <div id="session-export-menu" class="dropdown hidden"></div>
         </div>
-        <!-- 订阅额度：当前 provider 声明了 supports_usage 才出现（点一下重新查） -->
-        <button id="usage-chip" class="chip usage hidden" type="button"
-                title="订阅额度（点击刷新）" aria-label="订阅额度">
-          <span class="chip-text" id="usage-chip-text">额度</span>
-        </button>
+        <!-- 思考强度：这一轮用多少力气想。默认 high。
+             值随每条消息发给服务端，作为那一轮的旋钮：它比 provider.yaml 里
+             模型自己的档位、比角色的档位都优先。「auto」是例外——它**不发**
+             这个字段，于是模型/角色自己的配置说了算。 -->
+        <select id="effort-select" class="effort-select"
+                title="思考强度：从下一轮起生效" aria-label="思考强度"></select>
         <div class="dd-wrap">
           <button id="model-chip" class="chip" type="button" aria-haspopup="true" aria-expanded="false">
             <span class="chip-text" id="model-chip-text">模型</span><span class="chev-sm">›</span>

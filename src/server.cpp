@@ -862,6 +862,12 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::start_next_queued_turn(
   // model nobody asked for. A message that named none keeps the session's.
   if (!next.provider.empty()) spec.provider = next.provider;
   if (!next.model.empty()) spec.model = next.model;
+  // The thinking level, likewise: the message named one, so that turn thinks
+  // with it. A message that named none leaves the model's own configuration
+  // in charge - the previous turn's override was that turn's business, not
+  // this message's.
+  spec.knob_overrides.erase("reasoning_effort");
+  if (next.reasoning_effort_given) spec.knob_overrides["reasoning_effort"] = next.reasoning_effort;
   spec.image_payloads.clear();
   spec.request_id.clear();
   // The hand-over is a different turn: the round's accounting belongs to

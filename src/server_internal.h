@@ -2146,7 +2146,9 @@ struct ApiServer::Impl {
                                     const std::string& requested_session, bool interrupt,
                                     InsertMode insert_mode, bool async_submit,
                                     const std::string& provider,
-                                    const std::string& model);
+                                    const std::string& model,
+                                    bool effort_given,
+                                    const std::string& effort);
   bool chat_build_turn_spec(const httplib::Request& req, httplib::Response& res,
                               const nlohmann::json& body, const std::string& message,
                               const std::string& workspace_id,

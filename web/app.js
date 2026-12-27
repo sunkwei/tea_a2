@@ -30,8 +30,6 @@
     // 没有 provider.yaml：服务端起来了，但还没有模型。对话/文件/记忆/日志因此
     // 不可用，**终端**和**设置**照常（终端不经过模型；设置里正好能配置它）。
     setupMode: false,
-    // 订阅额度（provider 声明 supports_usage 时才有）
-    usage: null, usageError: '', usageAt: 0,
     workspaces: [], workspace: null, sessions: [], session: null, messages: [],
     /// 当前工作区的累计 token 用量（GET /api/workspaces/{id}/tokens）：
     /// { workspace_id, prompt_tokens, cached_tokens, completion_tokens, ... }。
@@ -4492,7 +4490,8 @@
       // its own, and that turn runs on the model that is selected now.
       body: { session_id: state.session.id, message: text, insert: mode,
               provider: state.model ? state.model.provider : undefined,
-              model: state.model ? state.model.model : undefined }
+              model: state.model ? state.model.model : undefined,
+              reasoning_effort: effortOverride() }
     }).then(function (res) {
       if (fromBox) { ta.value = ''; autoGrow(); clearChoice(); }
       var q = (res && res.queued) || {};
@@ -4810,6 +4809,9 @@
           images: images.length ? images.map(function (a) { return a.dataUrl; }) : undefined,
           provider: state.model ? state.model.provider : undefined,
           model: state.model ? state.model.model : undefined,
+          // 思考强度：这一轮用多少力气想。auto 不发这个字段（模型/角色自己
+          // 的配置说了算），模型不支持思考时也不发。
+          reasoning_effort: effortOverride(),
           // 这一轮已经在跑（别的窗口）时，这条消息什么时候生效。
           insert: state.insertMode
         }),
@@ -5231,112 +5233,107 @@
   function renderModelChip() {
     $('model-chip-text').textContent = state.model ? state.model.model : '模型';
     $('model-chip').title = state.model ? (state.model.provider + ' · ' + state.model.model) : '选择模型';
+    renderEffortSelect();
   }
 
-  // ---- 订阅额度 ------------------------------------------------------------
-  // provider.yaml 里写了 `supports_usage: true` 的 provider 才有额度接口
-  // （MiniMax M Plan：一个 5 小时窗口 + 一个周窗口）。服务端拿着 provider 自己的
-  // key 去查，浏览器永远看不到 key。
-  var USAGE_REFRESH_MS = 60000;
-  function usageProvider() {
+  // ---- 思考强度（顶栏的下拉框）--------------------------------------------
+  // 每一轮用多少力气想。值随每条消息发给服务端，作为那一轮的旋钮：它比
+  // provider.yaml 里模型自己的档位、比角色的档位都优先（请求体 > 配置）。
+  //
+  // 「auto」是例外：它**不发**这个字段，于是模型/角色自己的配置说了算
+  // （模型自己写的 "auto" 则是「跟随全局设置」，两回事）。
+  //
+  // 候选值来自服务端（/api/providers 的 reasoning_efforts）——那是唯一的真相；
+  // 这里的标签只是给人看的。
+  var DEFAULT_EFFORT = 'high';
+  var EFFORT_LABELS = {
+    auto: 'auto（按模型/角色配置）',
+    none: 'none（不思考）',
+    off: 'off（部分网关会 400）',
+    minimal: 'minimal 最低',
+    low: 'low 低',
+    medium: 'medium 中',
+    high: 'high 高',
+    xhigh: 'xhigh 很高',
+    ultra: 'ultra 超高',
+    max: 'max 最高'
+  };
+  function effortLevels() {
+    var list = (state.providers && state.providers.reasoning_efforts) || [];
+    if (!list.length) list = Object.keys(EFFORT_LABELS);
+    if (list.indexOf(DEFAULT_EFFORT) < 0) list = list.concat([DEFAULT_EFFORT]);
+    return list;
+  }
+  /// 记在浏览器里的选择：刷新后还在，别的窗口也用同一个。
+  function savedEffort() {
+    try { return localStorage.getItem('tea_effort') || DEFAULT_EFFORT; } catch (e) { return DEFAULT_EFFORT; }
+  }
+  function saveEffort(v) {
+    try { localStorage.setItem('tea_effort', v); } catch (e) {}
+  }
+  /// 当前模型自己配的档位（provider.yaml 的 models: 块里的 reasoning_effort:）。
+  function modelEffort() {
     var ps = (state.providers && state.providers.providers) || [];
     var name = state.model && state.model.provider;
-    for (var i = 0; i < ps.length; i++) if (ps[i].name === name) return ps[i];
-    return null;
+    var mname = state.model && state.model.model;
+    for (var i = 0; i < ps.length; i++) {
+      if (ps[i].name !== name) continue;
+      var info = (ps[i].model_info || {})[mname] || {};
+      return info.reasoning_effort || '';
+    }
+    return '';
   }
-  function fmtRemain(ms) {
-    if (ms == null || ms < 0) return '';
-    var s = Math.floor(ms / 1000);
-    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    if (h >= 24) return Math.floor(h / 24) + ' 天 ' + (h % 24) + ' 小时';
-    if (h > 0) return h + ' 小时 ' + m + ' 分';
-    return m + ' 分';
+  /// 这个模型会不会思考：provider.yaml 里没写 supports_reasoning: true 的模型，
+  /// 不该被问「想多久」——网关会把这个字段当垃圾退回来（400）。
+  function modelThinks() {
+    var ps = (state.providers && state.providers.providers) || [];
+    var name = state.model && state.model.provider;
+    var mname = state.model && state.model.model;
+    for (var i = 0; i < ps.length; i++) {
+      if (ps[i].name !== name) continue;
+      var info = (ps[i].model_info || {})[mname];
+      return !!(info && info.supports_reasoning);
+    }
+    return false;
   }
-  function fmtClock(ms) {
-    if (!ms) return '';
-    var d = new Date(ms);
-    if (isNaN(d.getTime())) return '';
-    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  /// 这一轮要发什么：auto 不发（让模型/角色自己的配置说了算），
+  /// 模型不支持思考时也不发（网关会拒这个字段）。
+  function effortOverride() {
+    var v = savedEffort();
+    if (!v || v === 'auto') return undefined;
+    if (!modelThinks()) return undefined;
+    return v;
   }
-  /// 窗口还剩多久：provider 给的是「查询那一刻」的剩余量，这里按时间差扣掉。
-  function windowRemain(w) {
-    if (!w || !w.remains_ms) return 0;
-    var left = w.remains_ms - (Date.now() - (state.usageAt || Date.now()));
-    return left > 0 ? left : 0;
+  function renderEffortSelect() {
+    var sel = $('effort-select');
+    if (!sel) return;
+    var levels = effortLevels();
+    var cur = savedEffort();
+    if (levels.indexOf(cur) < 0) cur = DEFAULT_EFFORT;
+    clear(sel);
+    levels.forEach(function (v) {
+      var o = document.createElement('option');
+      o.value = v;
+      o.textContent = EFFORT_LABELS[v] || v;
+      sel.appendChild(o);
+    });
+    sel.value = cur;
+    var thinks = modelThinks();
+    sel.disabled = !thinks;
+    var lines = ['思考强度：从下一轮起生效（发给服务端的旋钮，比 provider.yaml 里模型自己的档位优先）。',
+                 '当前选择：' + cur];
+    var own = modelEffort();
+    if (own) lines.push('模型 provider.yaml 里配的是：' + own);
+    if (!thinks) lines.push('这个模型没有声明 supports_reasoning，这个值不会发出去。');
+    lines.push('auto = 不发这个字段，按模型/角色的配置来。');
+    sel.title = lines.join('\n');
   }
+
   /// 打开提供方的额度控制台（需要人登录），新标签页。
   function openConsole(url) {
     if (!url) return;
     var w = window.open(url, '_blank', 'noopener');
     if (!w) window.location.href = url;   // 弹窗被拦了就直接跳
-  }
-  function loadUsage() {
-    var p = usageProvider();
-    var chip = $('usage-chip');
-    if (!p || (!p.supports_usage && !p.usage_console_url)) {
-      state.usage = null; state.usageError = ''; state.usageAt = 0;
-      if (chip) chip.classList.add('hidden');
-      renderUsage();
-      return Promise.resolve();
-    }
-    if (!p.supports_usage) {
-      // 这个提供方的额度用 key 查不到（要登录控制台）：只给链接，不发请求。
-      state.usage = null; state.usageError = ''; state.usageAt = 0;
-      renderUsage();
-      return Promise.resolve();
-    }
-    if (chip) { chip.classList.remove('hidden'); chip.classList.add('loading'); }
-    return api('api/providers/' + encodeURIComponent(p.name) + '/usage').then(function (d) {
-      state.usage = d; state.usageError = ''; state.usageAt = Date.now();
-    }, function (e) {
-      state.usage = null;
-      state.usageError = (e && e.message) || '查询失败';
-    }).then(function () {
-      if (chip) chip.classList.remove('loading');
-      renderUsage();
-    });
-  }
-  function renderUsage() {
-    var chip = $('usage-chip'), text = $('usage-chip-text');
-    if (!chip || !text) return;
-    var p = usageProvider();
-    chip.classList.remove('low', 'err');
-    chip.classList.toggle('link', !!(p && !p.supports_usage && p.usage_console_url));
-    if (!p || (!p.supports_usage && !p.usage_console_url)) {
-      chip.classList.add('hidden');
-      return;
-    }
-    if (!p.supports_usage) {
-      // 只有控制台链接：徽标变成「去控制台看」，不假装能报数字。
-      chip.classList.remove('hidden');
-      text.textContent = '额度 ↗';
-      chip.title = '这个提供方的额度用 key 查不到（要登录控制台），点开自己看';
-      return;
-    }
-    if (state.usageError) {
-      text.textContent = '额度 ?';
-      chip.classList.add('err');
-      chip.title = '额度查询失败：' + state.usageError;
-      return;
-    }
-    var u = state.usage, w = u && u.window;
-    if (!w || !w.present) {
-      text.textContent = '额度 —';
-      chip.title = '该提供方没有返回额度信息';
-      return;
-    }
-    var pct = (w.remaining_percent == null || w.remaining_percent < 0) ? -1 : Math.round(w.remaining_percent);
-    text.textContent = '额度 ' + (pct >= 0 ? pct + '%' : '—');
-    if (pct >= 0 && pct <= 20) chip.classList.add('low');
-    var lines = ['5 小时窗口剩余 ' + (pct >= 0 ? pct + '%' : '未知')];
-    if (w.remains_ms) {
-      lines.push('窗口 ' + fmtRemain(windowRemain(w)) + '后重置（' + fmtClock(w.end_ms) + '）');
-    }
-    if (u.weekly && u.weekly.present && u.weekly.remaining_percent >= 0) {
-      lines.push('周窗口剩余 ' + Math.round(u.weekly.remaining_percent) + '%');
-    }
-    if (state.usageAt) lines.push('查询于 ' + new Date(state.usageAt).toLocaleTimeString());
-    chip.title = lines.join('\n');
   }
   /// 设置页里按 provider 单独查一次（不只当前 provider）。
   function queryUsageFor(p, out) {
@@ -5365,7 +5362,6 @@
         var it = btn('dd-item' + (active ? ' active' : ''), m, function () {
           state.model = { provider: p.name, model: m };
           saveLS(); renderModelChip(); renderModelMenu(); closeDropdowns(); toast('已切换模型：' + m);
-          loadUsage();
         });
         if (active) it.appendChild(el('span', 'check', '✓'));
         dd.appendChild(it);
@@ -6247,7 +6243,6 @@
       renderModelChip(); renderModelMenu(); renderSettings(); renderMetrics();
       renderMic();
       renderTtsBtn();
-      loadUsage();
       // Providers carry max_context_tokens, so the metrics strip can resolve the
       // context window here; without this it stays "模型未配置" until a stream or a
       // session switch happens to re-render it.
@@ -10373,18 +10368,12 @@
         if (e.key === 'Enter') { e.preventDefault(); $('task-server-save').click(); }
       };
     }
-    $('usage-chip').onclick = function () {
-      var p = usageProvider();
-      if (p && !p.supports_usage && p.usage_console_url) { openConsole(p.usage_console_url); return; }
-      loadUsage();
+    var effortSel = $('effort-select');
+    if (effortSel) effortSel.onchange = function () {
+      saveEffort(effortSel.value);
+      renderEffortSelect();
+      toast('思考强度：' + (EFFORT_LABELS[effortSel.value] || effortSel.value) + '（下一轮起生效）');
     };
-    // 额度会随时间自己恢复，所以徽标上的倒计时要自己走，过期了再重新查一次。
-    setInterval(function () {
-      var p = usageProvider();
-      if (!p || !p.supports_usage) return;
-      if (!state.usageAt || Date.now() - state.usageAt > USAGE_REFRESH_MS) loadUsage();
-      else renderUsage();
-    }, 30000);
 
     $('destroy-run').onclick = openDestroyDialog;
     $('settings-refresh').onclick = function () {

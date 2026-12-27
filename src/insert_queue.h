@@ -65,6 +65,14 @@ struct QueuedPrompt {
   // contract the message itself has on /api/chat.
   std::string provider;
   std::string model;
+  // The thinking level this message asked for. Two fields, because "the client
+  // did not say" and "the client said auto" are different answers:
+  //   - not given: the model's own configuration decides (provider.yaml's
+  //     `reasoning_effort:` for that model);
+  //   - "auto": do not send the field at all - the gateway decides;
+  //   - anything else: that level, and it wins over the configuration.
+  bool reasoning_effort_given = false;
+  std::string reasoning_effort;
 };
 
 /// Thread-safe FIFO. The HTTP thread pushes/removes, the agent worker pops;
