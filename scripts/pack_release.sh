@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the release zip for a version.
 #
-#   scripts/pack_release.sh 2.0.0
+#   scripts/pack_release.sh 2.0.1
 #
 # **这个脚本在仓库里**（2026-12-24 起）：以前每台发版机器各有一份
 # （.tea_agent_run/scripts/pack_release.sh），改一处别的机器就不知道 ⇒
@@ -10,7 +10,7 @@
 # **One zip for everything** (2026-11-10): the a2 binary and the tunnel
 # sidecar travel together, sorted into one directory per platform:
 #
-#   tea_a2-2.0.0.zip
+#   tea_a2-2.0.1.zip
 #     linux_aarch64/tea_a2        linux_aarch64/a2_broker
 #     linux_x86_64/tea_a2         linux_x86_64/a2_broker
 #     win_x86_64/tea_a2.exe       win_x86_64/a2_broker.exe
