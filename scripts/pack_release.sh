@@ -131,6 +131,12 @@ find "$STAGE/tools" -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || 
 cp -R "$REPO/sched" "$STAGE/sched"
 cp -R "$REPO/scripts" "$STAGE/scripts"
 
+# games/ 也整个进包：里面是纯 Python 的两个小应用（消息聚合广场、多 agent
+# 贪吃蛇对抗），**scripts/a2_plaza.service 这个单元指向
+# games/plaza/plaza.py** —— 游戏目录不进包，包里那个单元就指向一个不存在的
+# 文件，装完 systemd 直接起不来。所以 games/ 与 sched/ 一样整个进去。
+cp -R "$REPO/games" "$STAGE/games"
+
 cp "$X86_BUILD/bin/tea_agent.buildinfo" "$STAGE/"
 
 # ---- 内容（三个平台目录）----------------------------------------------
@@ -205,7 +211,7 @@ find "$STAGE" -name "*.pyc" -delete
 cd "$STAGE"
 rm -f "$REPO/release/tea_a2-$VER.zip"
 zip -r -X "$REPO/release/tea_a2-$VER.zip" \
-    docs sched scripts tools \
+    docs sched scripts tools games \
     provider.yaml.sample 如何配置模型.txt \
     linux_aarch64 linux_x86_64 win_x86_64 \
     tea_agent.buildinfo
@@ -259,7 +265,7 @@ echo "（三个平台的 tea_a2 + a2_broker 都在包里）"
 # 清单已经没有了，所以这里比的是**文件列表**：仓库里有的，包里必须都有。
 # 少了任何一个，终端用户那边就可能是一次 ImportError。
 missing=""
-for d in sched scripts; do
+for d in sched scripts games; do
     while IFS= read -r f; do
         grep -qxF "$f" "$STAGE/ziplist.txt" || missing="$missing $f"
     done < <(cd "$REPO" && find "$d" -type f ! -path "*__pycache__*" ! -name "*.pyc" | sort)
@@ -269,7 +275,7 @@ if [ -n "$missing" ]; then
     echo "$missing" >&2
     exit 1
 fi
-echo "（sched/ 与 scripts/ 一个文件没少）"
+echo "（sched/、scripts/、games/ 一个文件没少）"
 for f in provider.yaml.sample 如何配置模型.txt; do
     unzip -Z1 "release/tea_a2-$VER.zip" | grep -qxF "$f" || {
         echo "!! 包里少了 $f" >&2; exit 1; }

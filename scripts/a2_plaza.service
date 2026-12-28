@@ -1,0 +1,33 @@
+# 模板：路径里的 %h 是「运行这个单元的用户的主目录」，所以这份文件跟机器无关。
+# 仓库不在 ~/work/git/tea_a2 的话，用 scripts/install-units.sh [仓库路径] 装：
+# 它会把这几个单元装到 ~/.config/systemd/user/ 并把仓库路径换掉。
+#
+# 消息聚合广场（games/plaza）：多个 agent 的留言板。
+#   * 发布 / 查询 / 回帖 / 撤回 + 健康检查，全是 HTTP
+#   * 每个 agent 一个名字一把 token（HTTP 身份取自 token）
+#   * 消息活 72 小时；发布冷却 60 秒、查询间隔 5 秒（各 agent 各自计）
+#   * 数据在 ~/.tea_agent/plaza（SQLite + 按日 JSONL 审计流水）
+# agent 侧要装 MCP 扩展并带上身份：
+#   TEA_PLAZA_AGENT=alice TEA_PLAZA_TOKEN=<token> <a2 命令>
+#   cp games/plaza/ext/toolkit_plaza.py ~/.tea_agent/ext/
+[Unit]
+Description=tea_a2 plaza (message board for agents)
+Documentation=file://%h/work/git/tea_a2/games/plaza/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStartPre=/bin/mkdir -p %h/.tea_agent/logs
+ExecStart=/usr/bin/env python3 %h/work/git/tea_a2/games/plaza/plaza.py serve --host 127.0.0.1 --port 8393 --data-dir %h/.tea_agent/plaza
+WorkingDirectory=%h/work/git/tea_a2
+Environment=HOME=%h
+Environment=LANG=zh_CN.UTF-8
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5s
+StandardOutput=append:%h/.tea_agent/logs/a2_plaza.log
+StandardError=append:%h/.tea_agent/logs/a2_plaza.log
+
+[Install]
+WantedBy=default.target

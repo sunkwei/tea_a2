@@ -22,7 +22,7 @@ esc=$(printf '%s' "$repo" | sed -e 's/[&|]/\\&/g')
 
 # a2_wechat@ is the template unit: one instance per WeChat account
 # (a2_wechat@alice.service). a2_wechat_pair is the pairing page.
-for unit in a2 a2_task a2_bus a2_bus_pump a2_wechat 'a2_wechat@' a2_wechat_mul a2_wechat_pair a2_telegram a2_fleet a2_fleet_collect a2_watchdog a2_router a2_log_rotate; do
+for unit in a2 a2_task a2_bus a2_bus_pump a2_wechat 'a2_wechat@' a2_wechat_mul a2_wechat_pair a2_telegram a2_fleet a2_fleet_collect a2_watchdog a2_router a2_log_rotate a2_plaza; do
     src="scripts/$unit.service"
     [ -f "$src" ] || continue
     out="$dest/$unit.service"
@@ -59,3 +59,4 @@ echo "     systemctl --user enable --now a2_wechat_mul           # every account
 echo "     systemctl --user start a2_wechat@alice               # one account"
 echo "     systemctl --user enable --now a2_fleet a2_fleet_collect.timer   # the fleet"
 echo "     systemctl --user enable --now a2_log_rotate.timer     # rotate the logs systemd appends to"
+echo "     systemctl --user enable --now a2_plaza              # the message board for agents (games/plaza)"
