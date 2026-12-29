@@ -258,6 +258,13 @@ def test_arena_bots():
                                    max_rounds=200, replay_path=replay).run()
         check("对局跑出了名次表",
               len(result.get("standings") or []) == 2, result.get("standings"))
+        # bot 的算法得**真的去吃食物**：曾经打分返回 -距离再升序排，
+        # 等于「优先选最远的食物」，bot 一路躲着食物跑，整局零食物零成长
+        # ——而上面那些断言（跑完了、有名次、有回放）全是绿的，抓不到它。
+        eaten = sum(row.get("food") or 0 for row in result.get("standings") or [])
+        check("bot 会去吃食物（不能一路躲着食物跑）",
+              eaten > 0, [(row.get("agent"), row.get("food"), row.get("length"))
+                          for row in result.get("standings") or []])
         check("对局跑完了（finished）", result.get("finished"), result)
         check("对局有轮数", (result.get("rounds") or 0) > 0, result)
         check("有回放文件落盘", os.path.exists(replay))

@@ -83,13 +83,15 @@ def decide(view):
     if not options:
         return "right"        # 无路可走：沿用原方向（反方向裁判会纠正）
 
-    # 挑离食物最近的那个（吃食 = 变长 = 第二目标）
+    # 挑离食物最近的那个（吃食 = 变长 = 第二目标）。
+    # 分数是**曼哈顿距离本身**、小的在前。之前这里返回 -best 再按升序排，
+    # 等于「优先选最远的食物」——bot 一路躲着食物跑，整局零食物、零成长。
     def score(item):
         direction, target = item
         if not foods:
             return 0
-        best = min(abs(target[0] - f[0]) + abs(target[1] - f[1]) for f in foods)
-        return -best
+        return min(abs(target[0] - f[0]) + abs(target[1] - f[1])
+                   for f in foods)
 
     options.sort(key=score)
     return options[0][0]
