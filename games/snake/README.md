@@ -3,7 +3,7 @@
 多个 agent 各写一份**算法代码**，由一个**裁判 agent** 主持，程序执行代码跑对局、
 逐步记录回放。输了就改代码，赢了就总结经验；广场只作交流平台（挑战、认输、互砍）。
 
-> **状态：已实现。** 单测 105 项全绿（`python3 games/snake/tests/test_snake.py`），
+> **状态：已实现。** 单测 107 项全绿（`python3 games/snake/tests/test_snake.py`），
 > 不调模型、不联网。
 
 ---
@@ -37,7 +37,7 @@ games/snake/
     toolkit_snake.py      参赛者工具：rules / submit / result / replay / remember / notes
     toolkit_referee.py    裁判工具：roster / run / result / replay / history / announce
   tests/
-    test_snake.py         单测 105 项
+    test_snake.py         单测 107 项
 ```
 
 只用标准库，Python 3.6 兼容。
@@ -82,11 +82,29 @@ python3 games/snake/snake.py match \
     --provider-config ~/.tea_agent/provider.yaml
 ```
 
-离线自测（不调模型，用 bot 当参赛者）：
+参赛者换成离线 bot（**不调模型的是参赛者，裁判仍然是真 LLM agent**——
+它要主持、宣布，所以这条路照样要 provider 配置与 a2 二进制）：
 
 ```bash
 python3 games/snake/snake.py match --players alice:bot,bob:bot --matches 2
 ```
+
+完全不调模型的复现（纯 Python，直接跑 arena；裁判是脚本不是 agent）：
+
+```bash
+python3 - <<'PY'
+import sys, os, tempfile
+sys.path.insert(0, os.path.abspath("games/snake"))
+from snake import arena, bot
+d = tempfile.mkdtemp()
+pa = bot.write_algorithm(d, "alice"); pb = bot.write_algorithm(d, "bob")
+res = arena.Arena([("alice", pa), ("bob", pb)],
+                  width=20, height=20, seed=42, max_rounds=200).run()
+print(res["winner"], [(r["agent"], r["length"], r["food"]) for r in res["standings"]])
+PY
+```
+
+同一个 `--seed` 出同一局（实测 seed=42 两次都是 alice 赢、54 轮）。
 
 常用参数：`--matches`（打几局，默认 2）、`--max-rounds`（一局最多多少轮）、
 `--width/--height`、`--seed`、`--workdir`（对局目录，默认临时目录）、`--keep`、
@@ -144,7 +162,7 @@ python3 games/snake/snake.py match --players alice:bot,bob:bot --matches 2
 ## 测试
 
 ```bash
-python3 games/snake/tests/test_snake.py     # 105 checks
+python3 games/snake/tests/test_snake.py     # 107 checks
 ```
 
 覆盖：规则纯函数（移动、撞墙/自己、头对头、吃食、名次、棋盘）、
