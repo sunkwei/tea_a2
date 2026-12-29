@@ -393,18 +393,20 @@
     var line = all[row];
     var cell = line ? line[t.cx] : null;
     cursor.textContent = (cell && cell.c) ? cell.c : ' ';
-    var sRect = screen.getBoundingClientRect();
-    var rRect = rows.getBoundingClientRect();
-    cursor.style.left = Math.round(rRect.left - sRect.left + t.cx * state.charW) + 'px';
-    cursor.style.top = Math.round(rRect.top - sRect.top + (row - win.start) * state.lineH) + 'px';
-    cursor.style.width = Math.round(state.charW) + 'px';
-    cursor.style.height = Math.round(state.lineH) + 'px';
+    // Where the cell really is: measured from the DOM, not counted
+    // (see web/app.js for why the counting drifted).
+    TeaTerm.termCursorPlace(cursor, screen, rows, row - win.start,
+                             rows.children[row - win.start], line, t.cx,
+                             { charW: state.charW, lineH: state.lineH });
     cursor.classList.remove('hidden');
     // 那个看不见的输入框跟着光标走：输入法的候选词窗口要出现在光标旁边。
+    // 输入框在屏幕外面（它在页面里），光标的坐标是屏幕内容的：两个坐标系
+    // 不一样，要换一下，不然候选词窗口老是在角落里。
     var input = $('input');
     if (input) {
-      input.style.left = cursor.style.left;
-      input.style.top = cursor.style.top;
+      var box = cursor.getBoundingClientRect();
+      input.style.left = (box.left + window.scrollX) + 'px';
+      input.style.top = (box.top + window.scrollY) + 'px';
     }
   }
 

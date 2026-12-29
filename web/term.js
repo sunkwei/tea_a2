@@ -699,6 +699,138 @@
       return out;
     }
 
+    /* ---- 光标：它到底该画在哪儿 ----------------------------------------
+     *
+     * 光标是一个盖在画面上的方块，画在屏幕**上面**（不是画在行里：行是每次
+     * 输出重建的，动画跟着重建就会一直停在同一相位，看起来不闪）。
+     *
+     * 它在哪儿，两件事都要算对：
+     *
+     *   · **格子在哪儿**：画面上的字是浏览器排的，只有浏览器知道每个字落在
+     *     哪儿。拿「列号 x 字符宽」自己算，页面一缩放、字体一回退、宽字符一
+     *     出现，算出来的位置就跟画出来的字对不上了（偏一点看不出来，偏多了
+     *     光标就跑到别的字上面去了）。所以去量 DOM。
+     *   · **坐标在哪个空间**：光标是滚动容器里的绝对定位元素，它的 left/top
+     *     是**内容坐标**（跟着文字一起滚）；而 DOM 量出来的是**视口坐标**。
+     *     早先这里把视口坐标直接当内容坐标用：屏幕一滚，光标就离字远一点，
+     *     偏的量正好是滚动的量。终端滚一下、光标就飘了。
+     */
+
+    // 一行里画出来的第 n 个字，在 DOM 的哪个文本节点的哪个位置。
+    function termCharPos(rowEl, n) {
+      var walker = document.createTreeWalker(rowEl, NodeFilter.SHOW_TEXT, null);
+      var node, base = 0;
+      while ((node = walker.nextNode())) {
+        var len = node.nodeValue.length;
+        if (n < base + len) return { node: node, off: n - base };
+        base += len;
+      }
+      return null;
+    }
+
+    // 一个字前面的「笔尖位置」= 它那一格的左边界。量字本身不准（字有左右
+    // 边距，格子的边界是排版算出来的）。
+    function termCharOrigin(rowEl, n) {
+      var pos = termCharPos(rowEl, n);
+      if (!pos) return null;
+      var range = document.createRange();
+      range.setStart(pos.node, pos.off);
+      range.collapse(true);
+      return range.getBoundingClientRect().left;
+    }
+
+    // 宽字符（中文、日文）自己是一个两格宽的盒子（display:inline-block;
+    // width:2ch）：格子的边界要用盒子量，不能用字量。
+    function termWideBox(rowEl, n) {
+      var pos = termCharPos(rowEl, n);
+      if (!pos) return null;
+      var el = pos.node.parentElement;
+      if (!el || !el.className || el.className.indexOf('term-wide') < 0) return null;
+      return el.getBoundingClientRect();
+    }
+
+    // 第 col 格是这一行里画出来的第几个字（宽字符占两格，只画一个字）。
+    function termCellCharIndex(cells, col) {
+      var n = 0;
+      for (var i = 0; i < col && i < cells.length; i++) {
+        var c = cells[i];
+        if (!c || c.cont) continue;      // 宽字符的右半格是不画的
+        n++;
+      }
+      return n;
+    }
+
+    // 第 col 格在屏幕上的位置（视口坐标）：{left, width}。量不出来返回 null。
+    // cells 是这一行的格子（引擎里的），用来知道宽字符占了哪几格。
+    function termCellRect(rowEl, cells, col) {
+      if (!rowEl || !cells || col < 0 || col >= cells.length) return null;
+      var cell = cells[col];
+      if (!cell) return null;
+      // 宽字符的右半格：它没有自己的字，位置是那个宽字符盒子的右半边。
+      if (cell.cont) {
+        var prev = cells[col - 1];
+        if (!prev || prev.w !== 2) return null;
+        var box = termWideBox(rowEl, termCellCharIndex(cells, col - 1));
+        if (!box) return null;
+        return { left: box.left + box.width / 2, width: box.width / 2 };
+      }
+      var n = termCellCharIndex(cells, col);
+      // 宽字符：那个盒子就是这两格。
+      var wide = termWideBox(rowEl, n);
+      if (wide) return { left: wide.left, width: wide.width };
+      var left = termCharOrigin(rowEl, n);
+      if (left == null) return null;
+      // 一格有多宽：到下一格的距离（最后一格没有下一格，就量不出来）。
+      var width = 0;
+      var nextWide = termWideBox(rowEl, n + 1);
+      if (nextWide) {
+        width = nextWide.left - left;
+      } else {
+        var next = termCharOrigin(rowEl, n + 1);
+        if (next != null && next > left) width = next - left;
+      }
+      return { left: left, width: width };
+    }
+
+    /// 把光标方块放到某一行某一列上。
+    ///
+    /// screen: 滚动的屏幕元素
+    /// rows:   装着各行的元素
+    /// rowIndex: 光标那一行在 rows 里的下标
+    /// rowEl:  光标那一行的元素
+    /// cells:  那一行的格子（引擎里的）
+    /// col:    光标在第几列
+    /// grid:   {charW, lineH}——量不出来时的兜底（按格子算）
+    ///
+    /// 坐标从视口换到内容：屏幕的内边距 + 目标相对各行起点的距离。滚动的量
+    /// 两边同时出现，相减就没了——所以换完之后，光标跟着文字一起滚，位置不
+    /// 会飘。
+    function termCursorPlace(cursor, screen, rows, rowIndex, rowEl, cells, col, grid) {
+      var rect = termCellRect(rowEl, cells, col);
+      var rowsRect = rows.getBoundingClientRect();
+      var targetX = rowsRect.left + col * grid.charW;
+      var targetY = rowsRect.top + rowIndex * grid.lineH;
+      var width = grid.charW;
+      var height = grid.lineH;
+      if (rect && rowEl) {
+        var rowRect = rowEl.getBoundingClientRect();
+        targetX = rect.left;
+        targetY = rowRect.top;
+        if (rect.width) width = rect.width;
+        if (rowRect.height) height = rowRect.height;
+      }
+      var style = window.getComputedStyle(screen);
+      var padL = parseFloat(style.paddingLeft) || 0;
+      var padT = parseFloat(style.paddingTop) || 0;
+      cursor.style.left = (padL + targetX - rowsRect.left) + 'px';
+      cursor.style.top = (padT + targetY - rowsRect.top) + 'px';
+      cursor.style.width = width + 'px';
+      cursor.style.height = height + 'px';
+      // 宽字符占两格：光标跟着占两格，字居中（跟行里的宽字符一个样）。
+      var cell = cells && cells[col];
+      cursor.style.textAlign = (cell && cell.w === 2) ? 'center' : '';
+    }
+
     var SHELL_KEYS = {
       Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b',
       ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D',
@@ -740,6 +872,8 @@
     termSpan: termSpan,
     termLineHtml: termLineHtml,
     termCharWidth: termCharWidth,
+    termCellRect: termCellRect,
+    termCursorPlace: termCursorPlace,
     SHELL_KEYS: SHELL_KEYS,
     keyBytes: shellKeyBytes,
     esc: esc,

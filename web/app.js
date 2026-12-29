@@ -9523,12 +9523,11 @@
     var line = all[row];
     var cell = line ? line[shell.term.cx] : null;
     cursor.textContent = (cell && cell.c) ? cell.c : ' ';
-    var sRect = screen.getBoundingClientRect();
-    var rRect = rows.getBoundingClientRect();
-    cursor.style.left = Math.round(rRect.left - sRect.left + shell.term.cx * shell.charW) + 'px';
-    cursor.style.top = Math.round(rRect.top - sRect.top + (row - start) * shell.lineH) + 'px';
-    cursor.style.width = Math.round(shell.charW) + 'px';
-    cursor.style.height = Math.round(shell.lineH) + 'px';
+    // Where the cell really is: measured from the DOM, not counted
+    // (see web/term.js for why the counting drifted).
+    TeaTerm.termCursorPlace(cursor, screen, rows, row - start,
+                             rows.children[row - start], line, shell.term.cx,
+                             { charW: shell.charW, lineH: shell.lineH });
     cursor.classList.remove('hidden');
     // 那个看不见的输入框跟着光标走：输入法的候选词窗口要出现在光标旁边，
     // 不然它老是在屏幕的角落里。
