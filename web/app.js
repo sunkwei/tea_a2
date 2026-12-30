@@ -296,6 +296,14 @@
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
       pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
+  /// 用户输入的时间：yyyy/mm/dd HH:MM:SS（本地时间，24 小时制）。
+  function fmtUserTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + ' ' +
+      pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
   // 会话索引里的相对时间；超过一周就退回日期，避免「37 天前」这种噪音。
   function fmtRelTime(iso) {
     if (!iso) return '';
@@ -1936,6 +1944,9 @@
       });
       if (strip.childNodes.length) node.appendChild(strip);
     }
+    // 用户输入的时间（yyyy/mm/dd HH:MM:SS）：老会话里没有 created_at 就不显示。
+    var when = fmtUserTime(m.created_at);
+    if (when) node.appendChild(el('div', 'msg-time', when));
     return node;
   }
 
