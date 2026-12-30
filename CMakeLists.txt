@@ -162,8 +162,15 @@ target_include_directories(tea_3rd_headers INTERFACE
 )
 target_compile_definitions(tea_3rd_headers INTERFACE
   CPPHTTPLIB_THREAD_POOL_COUNT=32
-  CPPHTTPLIB_NO_EXCEPTIONS=0
 )
+# CPPHTTPLIB_NO_EXCEPTIONS is deliberately NOT defined. cpp-httplib tests
+# that macro with #ifdef, so defining it at all - even as =0 - turns the
+# library's exception handling OFF: its routing() then runs the handler
+# without a try/catch, and an exception escaping a handler leaves the worker
+# thread and takes the whole process down (std::terminate). With the macro
+# undefined (the upstream default) the exception handler the server installs
+# (src/server.cpp) actually runs, and a request that throws is a 500 instead
+# of a dead agent.
 
 # miniz: deflate + the ZIP writer behind GET /api/workspaces/{id}/archive.
 # Vendored as the upstream amalgamation (miniz.c + miniz.h, unmodified) and built

@@ -131,6 +131,12 @@
 #define CPPHTTPLIB_MULTIPART_FORM_DATA_FILE_MAX_COUNT 1024
 #endif
 
+// How much of an unread request body the server will drain before giving up
+// and closing the connection instead of risking a request-smuggling desync.
+#ifndef CPPHTTPLIB_UNREAD_PAYLOAD_MAX_LENGTH
+#define CPPHTTPLIB_UNREAD_PAYLOAD_MAX_LENGTH (256 * 1024) // 256KB
+#endif
+
 #ifndef CPPHTTPLIB_PAYLOAD_MAX_LENGTH
 #define CPPHTTPLIB_PAYLOAD_MAX_LENGTH (100 * 1024 * 1024) // 100MB
 #endif
@@ -1808,6 +1814,7 @@ struct Request {
   bool is_multipart_form_data() const;
 
   // private members...
+  bool body_read_started_ = false;
   bool body_consumed_ = false;
   bool expect_100_continue_pending_ = false;
   size_t redirect_count_ = CPPHTTPLIB_REDIRECT_MAX_COUNT;
@@ -13617,7 +13624,10 @@ inline bool Server::write_response_core(Stream &strm, bool close_connection,
       400 <= res.status || // Don't leave connections open after errors
       // The client withholds the body until `100 Continue`, which was never
       // sent, so whether and when the body follows is unknown.
-      (req.expect_100_continue_pending_ && detail::has_framed_body(req))) {
+      (req.expect_100_continue_pending_ && detail::has_framed_body(req)) ||
+      // The body was left partway, e.g. by a content receiver that returned
+      // false, so the rest of it cannot be told from the next request.
+      (req.body_read_started_ && !req.body_consumed_)) {
     res.set_header("Connection", "close");
   } else {
     std::string s = "timeout=";
@@ -13845,7 +13855,13 @@ inline bool Server::read_content_core(
   detail::FormDataParser multipart_form_data_parser;
   ContentReceiverWithProgress out;
 
-  if (req.is_multipart_form_data()) {
+  // The Content-Type is up to the client, so the callbacks the handler passed
+  // decide how the body is read: a single-callback ContentReader gets the raw
+  // bytes even when the request claims to be multipart/form-data, and only a
+  // handler that supplied both a FormDataHeader and a receiver has the
+  // multipart parser run the callbacks it actually passed.
+  auto parse_multipart = multipart_header && req.is_multipart_form_data();
+  if (parse_multipart) {
     const auto &content_type = req.get_header_value("Content-Type");
     std::string boundary;
     if (!detail::parse_multipart_boundary(content_type, boundary)) {
@@ -13881,6 +13897,11 @@ inline bool Server::read_content_core(
         }
       }
       if (has_data) {
+        if (!parse_multipart && !receiver) {
+          res.status = StatusCode::UnsupportedMediaType_415;
+          output_error_log(Error::MultipartParsing, &req);
+          return false;
+        }
         // Route through the same decompressing reader used by the
         // length-framed and chunked paths below, so payload_max_length_ is
         // enforced on the decompressed size here too instead of only on the
@@ -13898,12 +13919,29 @@ inline bool Server::read_content_core(
   }
 #endif
 
+  // A handler that only supplied the multipart callbacks (both were passed to
+  // the ContentReader) has no way to consume a body that is not
+  // multipart/form-data - answering 415 beats handing a null std::function to
+  // the receiver and aborting the worker thread (std::bad_function_call).
+  if (!parse_multipart && !receiver) {
+    res.status = StatusCode::UnsupportedMediaType_415;
+    output_error_log(Error::MultipartParsing, &req);
+    return false;
+  }
+
+  // A second read would start where the first one stopped, or in the next
+  // request.
+  if (req.body_read_started_) { return false; }
+
   // The client is waiting for this before it sends the body.
   if (req.expect_100_continue_pending_) {
     req.expect_100_continue_pending_ = false;
     detail::write_response_line(strm, StatusCode::Continue_100);
     strm.write("\r\n");
   }
+
+  // Set before reading, since a receiver may also stop by throwing.
+  req.body_read_started_ = true;
 
   if (!detail::read_content(strm, req, payload_limit, res.status, nullptr, out,
                             true)) {
@@ -13912,12 +13950,10 @@ inline bool Server::read_content_core(
 
   req.body_consumed_ = true;
 
-  if (req.is_multipart_form_data()) {
-    if (!multipart_form_data_parser.is_valid()) {
-      res.status = StatusCode::BadRequest_400;
-      output_error_log(Error::MultipartParsing, &req);
-      return false;
-    }
+  if (parse_multipart && !multipart_form_data_parser.is_valid()) {
+    res.status = StatusCode::BadRequest_400;
+    output_error_log(Error::MultipartParsing, &req);
+    return false;
   }
 
   return true;
@@ -14982,11 +15018,16 @@ Server::process_request(Stream &strm, const std::string &remote_addr,
   // keep-alive. Without framing there is no body to drain — reading would
   // consume the next request (issue #2450). If the response has committed the
   // connection to close, there is no next request to protect.
+  // A body read in part cannot be drained from where it stopped, so the
+  // connection closes, as it does when the body is longer than the drain limit
+  // or does not arrive within the read timeout.
   if (!req.body_consumed_ && detail::has_framed_body(req) &&
       !detail::has_header_token(res.headers, "Connection", "close")) {
     int dummy_status;
-    if (!detail::read_content(
-            strm, req, payload_max_length_, dummy_status, nullptr,
+    if (req.body_read_started_ ||
+        !detail::read_content(
+            strm, req, CPPHTTPLIB_UNREAD_PAYLOAD_MAX_LENGTH, dummy_status,
+            nullptr,
             [](const char *, size_t, size_t, size_t) { return true; }, false)) {
       connection_closed = true;
     }
