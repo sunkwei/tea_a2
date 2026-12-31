@@ -52,6 +52,9 @@ std::vector<ErrorInfo> build_catalog() {
   entries.push_back({"invalid_config", 400, false, 0,
                       "the configuration was not accepted (the old one is still in use)",
                       "the message says what is wrong with the file"});
+  entries.push_back({"invalid_key", 400, false, 0,
+                      "the provider rejected the API key",
+                      "check the key: the provider answered 401/403 to its model list"});
   entries.push_back({"invalid_mcp_config", 400, false, 0,
                       "the MCP configuration was not accepted (the running servers are untouched)",
                       "the message says what is wrong with mcp.yaml"});

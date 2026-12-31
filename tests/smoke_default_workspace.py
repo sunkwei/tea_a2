@@ -30,8 +30,21 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from harness import free_port, wait_health
+
+try:
+    from http.server import ThreadingHTTPServer
+except ImportError:  # Python 3.6
+    from http.server import HTTPServer
+    from socketserver import ThreadingMixIn
+
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        """The 3.6 spelling of http.server.ThreadingHTTPServer."""
+
+        daemon_threads = True
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -56,6 +69,25 @@ def call(port, method, path, body=None, timeout=30):
         return resp.status, json.loads(raw or b"null"), raw.decode("utf-8", "replace")
     except ValueError:
         return resp.status, {"raw": raw.decode("utf-8", "replace")}, raw.decode("utf-8", "replace")
+
+
+class QuickMock(BaseHTTPRequestHandler):
+    """Answers GET .../models: the quick setup checks the key there, so the
+    test needs a provider that says yes without touching the internet."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        body = json.dumps({"object": "list", "data": [
+            {"id": "mock-model", "object": "model", "context_length": 32000}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class Agent:
@@ -95,6 +127,10 @@ def main():
         return 1
 
     tmp = tempfile.mkdtemp(prefix="tea_ws_default_")
+    mock = ThreadingHTTPServer(("127.0.0.1", 0), QuickMock)
+    mock.daemon_threads = True
+    threading.Thread(target=mock.serve_forever, daemon=True).start()
+    quick_url = "http://127.0.0.1:%d/v1" % mock.server_address[1]
     failures = []
     checks = []
 
@@ -174,7 +210,8 @@ def main():
         try:
             check("the agent comes up", agent.wait(), agent.port)
             status, done, _ = call(agent.port, "POST", "/api/config/quickstart",
-                                   {"api_key": "sk-quickstart-0123456789"})
+                                   {"provider": "deepseek", "api_key": "sk-quickstart-0123456789",
+                                    "api_url": quick_url})
             check("the quick setup succeeds", status == 200 and done.get("ok") is True,
                   (status, done))
             created = done.get("workspace") or {}
@@ -227,7 +264,8 @@ def main():
 
             # The same for the quick setup.
             status, done, _ = call(agent.port, "POST", "/api/config/quickstart",
-                                   {"api_key": "sk-another-0123456789"})
+                                   {"provider": "deepseek", "api_key": "sk-another-0123456789",
+                                    "api_url": quick_url})
             check("the quick setup succeeds", status == 200, (status, done))
             check("the quick setup created nothing", not (done.get("workspace") or {}).get("id"),
                   done.get("workspace"))
@@ -237,6 +275,10 @@ def main():
         finally:
             agent.stop()
     finally:
+        try:
+            mock.shutdown()
+        except Exception:
+            pass
         shutil.rmtree(tmp, ignore_errors=True)
 
     print()

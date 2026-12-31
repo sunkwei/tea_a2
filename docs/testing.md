@@ -529,23 +529,26 @@ JSON。任何同步异常或未处理的 Promise rejection 都算失败，状态
 `index.html` 里写死的「连接中…」，那种静默故障只有真执行一遍才能发现。它支持
 `--base <url>`（跑服务端实际发出来的页面）、`--state noworkspace|setup|…`、`--all` 等变体。
 
-`tests/smoke_config_quickstart.py` 覆盖首次运行的快捷通道：没有配置时 `/api/health` 报
-`config_loaded=false`；只传 `api_key` 就写出 `provider.yaml`（DeepSeek 单个 provider，
-`models:` 里 `deepseek-flash` 排第一，于是它就是默认 —— 文件里不写 `default_model:` 也不用
-`roles:`），进程无需重启即可用；key 不出现在
+`tests/smoke_config_quickstart.py` 覆盖首次运行的快捷通道（带内置的本地 mock 提供商，不碰外网）：
+没有配置时 `/api/health` 报 `config_loaded=false`；`GET /api/config/quickstart` 给出周知提供商清单
+（`deepseek` / `minimax` / `mimo` / `aliyun` / `tencent` / `opencode` / `ollama` …，带 `api_url`、
+`key_hint`、`hint`；`mimo` 的 `api_url` 为空，由 key 形状决定）；`POST` 时服务端**先拿 key 去问
+`{api_url}/models`**（断言 `Authorization: Bearer <key>` 与 `/v1/models` 路径）：key 被拒（401）→ 400
+`invalid_key`，端点 500 / 空模型列表 / 连不上 → 502 `models_failed`，**都不写任何文件**；被接受的 key
+写出 `provider.yaml`（模型照提供方列的写：上下文、输出上限、工具/推理/视觉能力，首选模型排第一
+于是它就是默认 —— 文件里不写 `default_model:` 也不用 `roles:`），进程无需重启即可用；key 不出现在
 任何响应里；POSIX 下文件权限是 `0600`；带引号/反斜杠的 key 以单引号标量落盘且仍能解析；缺 key、
-空白 key、控制字符、未知 provider 一律 400 且不写文件；再调一次是替换而不是一次性。
-`provider: minimax` 走同一条路：写出 minimax 单 provider 的配置，默认模型 `MiniMax-M3.1-Flash`、
-1M 上下文；显式传的 `api_url` 仍然优先于默认端点。**生成的配置不查额度**（`supports_usage`
-关着，只有注释里写着一旦要开怎么开，控制台链接仍在）：批量部署时每台设备都去问一次额度，
-就是一个账号上成千上万个请求，最容易把账号弄进风控；上传的 `provider.yaml` 不受此限
-（测试里也钉住了这一条：上传一份带 `supports_usage: true` 的，额度查询照旧开着）。
-`provider: mimo`（小米 MiMo）也走同一条路，钉住了三件事：**网关由 key 的形状决定**
-（`tp-…`/`ttp-…` → `token-plan-cn.xiaomimimo.com`，`sk-…` → `api.xiaomimimo.com`，两者不能混用）、
-默认模型是 `mimo-v2.6-flash`（另有 `mimo-v2.6-pro`）、生成的配置里带
-`reasoning_content: keep`（v2.6 默认思考，小米的文档要求思考模式下把上一轮的
-`reasoning_content` 带回去）。
-
+空白 key、控制字符、未知 provider 一律 400 且不写文件（这几种在发请求之前就拒掉）；再调一次是替换
+而不是一次性。`provider: minimax` 走同一条路：默认模型 `MiniMax-M3.1-Flash`、1M 上下文；显式传的
+`api_url` 优先于默认端点。**生成的配置不查额度**（`supports_usage` 关着，只有注释里写着一旦要开
+怎么开，控制台链接仍在）：批量部署时每台设备都去问一次额度，就是一个账号上成千上万个请求，
+最容易把账号弄进风控；上传的 `provider.yaml` 不受此限（测试里也钉住了这一条：上传一份带
+`supports_usage: true` 的，额度查询照旧开着）。`provider: mimo`（小米 MiMo）钉住：默认模型
+`mimo-v2.6-flash`、`reasoning_content: keep`（v2.6 默认思考，小米的文档要求思考模式下把上一轮的
+`reasoning_content` 带回去）、控制台链接按 key 形状走（`tp-…` → `plan-manage`，`sk-…` → `usage`）；
+默认网关由 key 形状选（`tp-…`/`ttp-…` → `token-plan-cn.xiaomimimo.com`，`sk-…` →
+`api.xiaomimimo.com`）—— 这一条要真连外网才测得到，冒烟里只断言清单里 `mimo` 的 `api_url` 为空
+和 key_hint 提到 `tp-`。
 `tests/smoke_default_workspace.py` 覆盖「配好 provider 之后有个地方可待」：全新安装一个工作区
 都没有；上传 `provider.yaml`（`POST /api/config`）之后多了一个工作区，路径就是 `$HOME`，
 `.tea_agent_run/` 也真的建出来了，响应里带着新工作区的 JSON；快捷通道（`POST
@@ -564,12 +567,17 @@ JSON。任何同步异常或未处理的 Promise rejection 都算失败，状态
 在表单里被挡下来（相对路径）。
 
 `tests/ui_setup_quickstart.mjs` 在浏览器里走这条快捷通道：首次运行对话框里有 provider 下拉
-（DeepSeek / MiniMax / 小米 MiMo）、`password` 类型的 key 输入框和「用 key 创建配置」按钮，
-光标已在输入框里，完整上传路径也还在；切到 MiniMax 时提示文字和 key 占位符一起变（`sk-cp-…`），
-切到 MiMo 时变成 `sk-… / tp-…`；
-空 key 就地报错且不写文件；粘贴 key 按回车后 `provider.yaml` 出现、页面自动刷新、配置对话框
-消失、状态栏变「已连接」、模型按钮显示 `deepseek-flash`；再打开一次对话框选 MiMo 粘一个
-`tp-…` key，文件里就换成 Token Plan 网关 + `mimo-v2.6-flash`，服务端也跟着切过去。
+（选项来自 `GET /api/config/quickstart`，断言列着 deepseek / minimax / mimo / aliyun / tencent /
+opencode / ollama 等名称）、`password` 类型的 key 输入框和「确定」按钮，光标已在输入框里，
+完整上传路径也还在；切到 MiniMax 时提示文字和 key 占位符一起变（`sk-cp-…`），切到 MiMo 时变成
+`sk-… / tp-…`；空 key 就地报错且不写文件；**key 被拒**（测试用 CDP 的 `Fetch.requestPaused` 把
+页面自己发的 POST 体里加上 `api_url` 指向本地 mock 提供商——UI 本身不发 `api_url`）时对话框里
+弹出「配置失败 … rejected」、不写文件、光标回到 key 框；重贴一个好 key 按回车后 `provider.yaml`
+出现（模型列表来自 mock 的回答）、页面自动刷新、配置对话框消失、状态栏变「已连接」、模型按钮显示
+`deepseek-flash`；再打开一次对话框选 MiMo 粘一个 `tp-…` key，文件里就换成 `mimo-v2.6-flash` +
+`plan-manage` 控制台链接 + `reasoning_content: keep`，服务端也跟着切过去。
+注意：跑这个测试要设 `CHROME_BIN`（这台机是 `~/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome`，
+`/usr/bin/google-chrome` 不存在）。
 
 `tests/ui_setup_flow.mjs` 起一个**没有** `provider.yaml` 的实例，再用 headless Chrome 通过
 CDP 操作真实页面：断言弹出配置对话框、Esc/点遮罩关不掉、坏 YAML 报错且不落盘、文件选择器

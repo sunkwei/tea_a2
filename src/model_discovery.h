@@ -46,6 +46,10 @@ struct DiscoveredModel {
 struct ModelDiscovery {
   bool ok = false;
   std::string error;
+  /// The HTTP status of the model list request; 0 when there was no answer
+  /// at all (connection refused, timeout). 401/403 means the provider
+  /// rejected the key.
+  int http_status = 0;
   /// The endpoint that was queried.
   std::string url;
   /// What the provider offers, in the order it listed them.

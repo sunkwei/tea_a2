@@ -194,19 +194,38 @@ TEA_PLAZA_AGENT=alice TEA_PLAZA_TOKEN=<token> a2 --port 8383
 **终端**和**设置**照常可用（终端不经过模型）。到「设置」页里配置好 provider.yaml，
 那几项就都使能了。对话框里有两条路：
 
-1. **快捷开始**：下拉选 provider，粘贴 API key，回车。服务端据此生成一份只含该 provider
-   的 `provider.yaml`，按与上传完全相同的流程校验、落盘（POSIX 上权限 `0600`）、热加载。
+1. **快捷开始**：下拉选一个周知的提供商，粘贴 API key，点「确定」（或回车）。
+   下拉里的清单来自 `GET /api/config/quickstart`：`deepseek`、`minimax`、`mimo`
+   （小米 MiMo）、`aliyun`（阿里云百炼）、`tencent`（腾讯云混元）、`opencode`、
+   `ollama`（Ollama Cloud）、`openai`、`openrouter`、`moonshot`、`zhipu`、`siliconflow`。
+   点确定时服务端**先拿这个 key 去问提供商的 `{api_url}/models`**（一次请求里既校验
+   key 又取回模型列表）：
+
+   - **校验通过**：用提供方列出的模型生成一份只含该 provider 的 `provider.yaml`
+     （上下文窗口、输出上限、工具 / 推理 / 视觉能力照它答的写；首选模型排第一，所以
+     它就是默认模型），按与上传完全相同的流程校验、落盘（POSIX 上权限 `0600`）、热加载，
+     页面刷新之后对话框消失、模型列表就是新的。
+   - **校验失败**：弹出错误（key 被拒是 400 `invalid_key`，端点不通 / 不是模型列表是
+     502 `models_failed`），**什么都不写**；下拉和 key 框都还在，换个提供商或重贴 key
+     再点确定即可。
+
    key 不会出现在任何响应里。
 
-   | provider | 粘贴的 key | 默认模型 | 生成的配置里还有什么 |
+   | 提供商（id） | 粘贴的 key | 首选模型 | 生成的配置里还有什么 |
    | --- | --- | --- | --- |
-   | **DeepSeek** | `sk-…` | `deepseek-flash` | 另附 `deepseek-chat` / `deepseek-reasoner` |
-   | **MiniMax** | M Plan 的 `sk-cp-…` | `MiniMax-M3.1-Flash` | 控制台链接（`usage_console_url`，**不发请求**） |
-   | **小米 MiMo** | `sk-…`（按量付费）/ `tp-…`、`ttp-…`（Token Plan） | `mimo-v2.6-flash` | 另附 `mimo-v2.6-pro`；控制台链接；`reasoning_content: keep` |
+   | **DeepSeek**（`deepseek`） | `sk-…` | `deepseek-flash` | 模型列表取自 `api.deepseek.com/models` |
+   | **MiniMax**（`minimax`） | M Plan 的 `sk-cp-…` | `MiniMax-M3.1-Flash` | 控制台链接（`usage_console_url`，**不发请求**） |
+   | **小米 MiMo**（`mimo`） | `sk-…`（按量付费）/ `tp-…`、`ttp-…`（Token Plan） | `mimo-v2.6-flash` | 控制台链接；`reasoning_content: keep` |
+   | **阿里云百炼**（`aliyun`） | `sk-…` | 按提供方列出的顺序 | `dashscope.aliyuncs.com/compatible-mode/v1` |
+   | **腾讯云混元**（`tencent`） | `sk-…` | 按提供方列出的顺序 | `api.hunyuan.cloud.tencent.com/v1` |
+   | **opencode**（`opencode`） | `sk-…` | 按提供方列出的顺序 | `opencode.ai/zen/go/v1` |
+   | **Ollama Cloud**（`ollama`） | 账号设置里的 key | 按提供方列出的顺序 | `ollama.com/v1` |
+   | 其余（`openai` / `openrouter` / `moonshot` / `zhipu` / `siliconflow`） | 各自的 key | 按提供方列出的顺序 | 各自的 OpenAI 兼容端点 |
 
    MiMo 的网关由 **key 的形状**决定：`sk-…` → `https://api.xiaomimimo.com/v1`，
    `tp-…` / `ttp-…` → `https://token-plan-cn.xiaomimimo.com/v1`，两者不能混用（用错是 401）。
-   生成的配置还带 `reasoning_content: keep`：v2.6 模型默认思考，小米的文档要求思考模式下
+   请求里显式给 `api_url` 可以覆盖默认端点。MiMo 生成的配置还带
+   `reasoning_content: keep`：v2.6 模型默认思考，小米的文档要求思考模式下
    把上一轮的 `reasoning_content` 原样带回去，程序本来就带，写进文件是为了不依赖端点猜测。
 
    生成的配置**不查额度**（`supports_usage` 关着）：这份文件一般是一份配置发给一大片设备，
@@ -225,19 +244,23 @@ TEA_PLAZA_AGENT=alice TEA_PLAZA_TOKEN=<token> a2 --port 8383
 命令行等价物（不用浏览器）：
 
 ```bash
-# 快捷开始：只填 key
+# 快捷开始：选提供商 + key（服务端先拿 key 问 {api_url}/models，通过才写文件）
 curl -X POST http://127.0.0.1:8383/api/config/quickstart \
      -H 'Content-Type: application/json' \
      -d '{"provider":"deepseek","api_key":"sk-..."}'
-# → {"ok":true,"provider":"DeepSeek","model":"deepseek-flash",
-#    "models":["deepseek-flash","deepseek-chat","deepseek-reasoner"],"path":"..."}
+# → {"ok":true,"path":"...","provider":"deepseek","model":"deepseek-flash",
+#    "models":["deepseek-flash",...],"workspace":{...}}
+# key 被拒：400 {"error":{"code":"invalid_key","message":"the provider rejected the API key: ..."}}
+# 端点不通 / 不是模型列表：502 {"error":{"code":"models_failed",...}}
+
+# 周知的提供商清单（前端下拉的来源）
+curl http://127.0.0.1:8383/api/config/quickstart
 
 # 小米 MiMo：key 的形状决定网关（sk-… 按量付费，tp-…/ttp-… Token Plan）
 curl -X POST http://127.0.0.1:8383/api/config/quickstart \
      -H 'Content-Type: application/json' \
      -d '{"provider":"mimo","api_key":"tp-..."}'
-# → {"ok":true,"provider":"mimo","model":"mimo-v2.6-flash",
-#    "models":["mimo-v2.6-flash","mimo-v2.6-pro"],"path":"..."}
+# → {"ok":true,...,"provider":"mimo","model":"mimo-v2.6-flash",...}
 
 # 上传完整配置
 curl -X POST http://127.0.0.1:8383/api/config \

@@ -64,21 +64,24 @@
 
    ![设置页：还没有 provider.yaml，「模型提供方」一栏只有一张「配置 provider.yaml…」按钮](images/a2_device/02-settings-no-provider.png)
 
-3. 弹出的对话框上半部分就是「**快捷开始：只填 API key**」——
-   这是给现场同事准备的：**只需要一个 key**，服务端自己生成整份 yaml。
+3. 弹出的对话框上半部分就是「**快捷开始：选提供商，粘贴 API key**」——
+   这是给现场同事准备的：**选好提供商、贴一个 key、点「确定」**，服务端自己生成整份 yaml。
+   下拉里是周知的提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode、
+   Ollama Cloud 等），点确定后服务端**先拿这个 key 去问提供商的 `/models` 接口**。
 
    ![快捷通道：选 provider](images/a2_device/03-quickstart-open.png)
 
-4. 下拉选「**小米 MiMo（mimo-v2.6-flash）**」，把 key 粘进输入框
-   （输入框是密码框，截图里是掩码，**不会泄露**）。
+4. 下拉选「**小米 MiMo**」，把 key 粘进输入框
+   （输入框是密码框，截图里是掩码，**不会泄露**）。下方提示会写出这个提供商的 key 形状。
 
    ![粘贴 key](images/a2_device/04-quickstart-key-filled.png)
 
    > 这是一份包年得 key: tp-c2uwp0b2xr1crb4jw6obhzsaklcdufgd3ypd8ux444n7mmw3
 
-5. 点「**用 key 创建配置**」。提示变成
-   「已用 mimo 创建配置（mimo-v2.6-flash），正在刷新…」，然后页面自己刷新一下——
-   **不用重启服务**，配置是热加载的。
+5. 点「**确定**」（或回车）。服务端先校验 key 并取回模型列表：通过了提示变成
+   「已用 mimo 创建配置（默认模型 mimo-v2.6-flash，共 N 个模型），正在刷新…」，
+   然后页面自己刷新一下——**不用重启服务**，配置是热加载的。
+   key 不对会就地弹一条错误、**什么都不写**，对话框不会关，换个提供商或重贴 key 再点即可。
 
    ![配置已生效](images/a2_device/06-quickstart-applied.png)
 

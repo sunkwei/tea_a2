@@ -1704,27 +1704,47 @@ inline std::string yaml_single_quote(const std::string& value) {
 }
 
 
-/// The first-run "I only have an API key" config. One provider, one role: the
-/// point is that a fresh install can start a conversation with nothing but a
-/// key, and everything here stays visible and editable afterwards.
-/// deepseek-flash is the default (the fast/cheap one); the two documented
-/// alternatives are listed so the model picker has something to switch to
-/// without editing the file by hand.
+/// The first-run "quick setup": pick a well-known provider, paste its API
+/// key, and the server asks that provider for its model list. That single
+/// request both checks the key (401/403 means the key is wrong and nothing is
+/// written) and says what to put into the generated provider.yaml.
+
 /// One model of a generated provider.yaml: its name and the literal lines
 /// under it (the window sizes and the capability flags).
 struct QuickstartModel {
   std::string name;
   std::vector<std::string> lines;
+};
+
+/// A model name as a YAML key: plain when it can be, single-quoted when the
+/// name carries a character YAML gives a meaning to (Ollama's `llama3:latest`
+/// has a colon; a name that is only digits would be read as a number).
+inline std::string quickstart_yaml_key(const std::string& key) {
+  if (key.empty()) return "''";
+  static const std::string kSpecial = ":#{}[]&*!|>'\"%@`,";
+  bool need_quotes = false;
+  bool all_digits = true;
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(key[i]);
+    if (c < 0x20 || c == 0x7f) return yaml_single_quote(key);
+    if (kSpecial.find(key[i]) != std::string::npos) need_quotes = true;
+    if (c < '0' || c > '9') all_digits = false;
+  }
+  if (all_digits) need_quotes = true;
+  if (key.front() == ' ' || key.back() == ' ') need_quotes = true;
+  if (key.front() == '-' || key.front() == '?' || key.front() == '.') need_quotes = true;
+  const std::string lower = to_lower(key);
+  if (lower == "true" || lower == "false" || lower == "yes" || lower == "no" ||
+      lower == "on" || lower == "off" || lower == "null" || lower == "~") {
+    need_quotes = true;
+  }
+  if (!need_quotes) return key;
+  return yaml_single_quote(key);
 }
-;
 
-
-/// The first-run "I only have an API key" config.
-///
-/// Every flavour of it has the same shape - a header, one provider, its
-/// models and a footer - so the flavours differ only in what is passed in
-/// here. The text is written out as it is, because the point of the file is
-/// that the user can read it and edit it afterwards.
+/// The first-run "I only have an API key" config: a header, one provider, its
+/// models and a footer. The text is written out as it is, because the point
+/// of the file is that the user can read it and edit it afterwards.
 inline std::string quickstart_config_yaml(const std::string& header,
                                    const std::string& provider,
                                    const std::string& api_url,
@@ -1745,7 +1765,7 @@ inline std::string quickstart_config_yaml(const std::string& header,
   }
   out << "    models:\n";
   for (std::size_t i = 0; i < models.size(); ++i) {
-    out << "      " << models[i].name << ":\n";
+    out << "      " << quickstart_yaml_key(models[i].name) << ":\n";
     for (std::size_t k = 0; k < models[i].lines.size(); ++k) {
       out << "        " << models[i].lines[k] << "\n";
     }
@@ -1760,112 +1780,178 @@ inline std::string quickstart_config_yaml(const std::string& header,
 }
 
 
-/// The DeepSeek flavour. deepseek-flash is the default (the fast/cheap one);
-/// the two documented alternatives are listed so the model picker has
-/// something to switch to without editing the file by hand.
-inline std::string deepseek_config_yaml(const std::string& api_key, const std::string& api_url) {
-  static const std::vector<std::string> kFlash = {
-      "max_context_tokens: 128000", "max_output_tokens: 8192", "supports_tools: true"};
-  static const std::vector<std::string> kReasoner = {
-      "max_context_tokens: 128000", "max_output_tokens: 65536", "supports_tools: true",
-      "supports_reasoning: true"};
-  std::vector<QuickstartModel> models;
-  models.push_back({"deepseek-flash", kFlash});
-  models.push_back({"deepseek-chat", kFlash});
-  models.push_back({"deepseek-reasoner", kReasoner});
-  return quickstart_config_yaml(
-      "# Everything here can be edited: add providers, reorder the models list\n"
-      "# enable the DeepSeek web tools, and so on.\n",
-      "DeepSeek", api_url, api_key, std::vector<std::string>(), models);
+/// One well-known provider the first-run quick setup offers.
+///
+/// `id` is what POST /api/config/quickstart takes and the provider key in the
+/// generated provider.yaml; `name` is what the picker shows. `api_url` is the
+/// default endpoint; an empty one means the key decides (Xiaomi MiMo runs two
+/// gateways, see quickstart_api_url). `preferred_model` - when the provider
+/// offers it - is moved to the front of the discovered list, because the
+/// first model is the default one.
+struct QuickstartProvider {
+  std::string id;
+  std::string name;
+  std::string api_url;
+  std::string key_hint;
+  std::string hint;
+  std::string preferred_model;
+};
+
+inline const std::vector<QuickstartProvider>& quickstart_providers() {
+  static const std::vector<QuickstartProvider> list = {
+      {"deepseek", "DeepSeek", "https://api.deepseek.com", "sk-…",
+       "DeepSeek 开放平台（platform.deepseek.com）。", "deepseek-flash"},
+      {"minimax", "MiniMax", "https://api.minimax.cn/v1", "sk-cp-…",
+       "MiniMax 开放平台（platform.minimax.cn）；M Plan 订阅 key 形如 sk-cp-…。",
+       "MiniMax-M3.1-Flash"},
+      {"mimo", "小米 MiMo", "", "sk-… / tp-…",
+       "小米 MiMo 开放平台（platform.xiaomimimo.com）；sk-… 是按量付费，tp-…/ttp-… 是 Token Plan。",
+       "mimo-v2.6-flash"},
+      {"aliyun", "阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+       "sk-…", "阿里云百炼（bailian.console.aliyun.com）；OpenAI 兼容端点。", ""},
+      {"tencent", "腾讯云混元", "https://api.hunyuan.cloud.tencent.com/v1", "sk-…",
+       "腾讯云混元（console.cloud.tencent.com/hunyuan）；OpenAI 兼容端点。", ""},
+      {"opencode", "opencode", "https://opencode.ai/zen/go/v1", "sk-…",
+       "opencode（opencode.ai）。", ""},
+      {"ollama", "Ollama Cloud", "https://ollama.com/v1", "…",
+       "Ollama Cloud（ollama.com）；API key 在账号设置里创建。", ""},
+      {"openai", "OpenAI", "https://api.openai.com/v1", "sk-…",
+       "OpenAI（platform.openai.com）。", ""},
+      {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "sk-or-…",
+       "OpenRouter（openrouter.ai/keys）。", ""},
+      {"moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1", "sk-…",
+       "月之暗面 Kimi 开放平台（platform.moonshot.cn）。", ""},
+      {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "…",
+       "智谱开放平台（open.bigmodel.cn）。", ""},
+      {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "sk-…",
+       "硅基流动（cloud.siliconflow.cn）。", ""},
+  };
+  return list;
 }
 
-
-/// The MiniMax flavour of the same one-key setup. The endpoint, the model and
-/// the window sizes are the ones the project documents in provider.example.yaml:
-/// api.minimax.cn/v1 (the global api.minimax.io/v1 works too - change api_url),
-/// the M Plan subscription key (sk-cp-...) and MiniMax-M3.1-Flash with its 1M
-/// window.
-///
-/// The quota query is **off** here on purpose. This file is what a fleet gets:
-/// one key, copied to every device, and every device would then ask the
-/// provider how much of the subscription is left - thousands of requests from
-/// one account, which is exactly the pattern that gets the account flagged.
-/// An uploaded provider.yaml is left alone (the operator wrote it); only the
-/// generated one keeps the quota query closed.
-inline std::string minimax_config_yaml(const std::string& api_key, const std::string& api_url) {
-  static const std::vector<std::string> kModel = {
-      "max_context_tokens: 1000000", "max_output_tokens: 128000", "supports_tools: true",
-      "supports_reasoning: true", "supports_vision: true", "reasoning_effort: auto"};
-  std::vector<QuickstartModel> models;
-  models.push_back({"MiniMax-M3.1-Flash", kModel});
-  std::vector<std::string> provider_lines = {
-      "    # The quota query (the badge in the top bar) is **off** here on",
-      "    # purpose: this file is what a fleet gets, and every device asking",
-      "    # the provider for the remaining quota is thousands of requests from",
-      "    # one account - the pattern that gets the account flagged.",
-      "    #",
-      "    # To use it on a single machine, uncomment the two lines below. The",
-      "    # key must be an M Plan subscription key (sk-cp-); a pay-as-you-go",
-      "    # key answers 401.",
-      "    # supports_usage: true",
-      "    # usage_type: minimax_token_plan",
-      "    #",
-      "    # The console link works either way and sends no request at all.",
-      "    usage_console_url: https://platform.minimax.cn/console/usage"};
-  return quickstart_config_yaml(
-      "# Everything here can be edited: add providers, reorder the models list,\n"
-      "# point api_url at another endpoint, and so on.\n",
-      "minimax", api_url, api_key, provider_lines, models);
+inline const QuickstartProvider* find_quickstart_provider(const std::string& id) {
+  const std::vector<QuickstartProvider>& all = quickstart_providers();
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if (all[i].id == id) return &all[i];
+  }
+  return nullptr;
 }
 
-
-/// The Xiaomi MiMo flavour of the same one-key setup.
-///
-/// MiMo runs two gateways and they cannot be mixed: the pay-as-you-go API
-/// (api.xiaomimimo.com, an `sk-` key) and the Token Plan subscription gateway
-/// (token-plan-cn.xiaomimimo.com, a `tp-`/`ttp-` key). The key says which one
-/// it is, so the endpoint follows the key - see the caller.
-///
-/// The quota query is **off** here, and it cannot be on: MiMo has no endpoint
-/// that answers "how much is left" for an API key. The console's own endpoint
-/// wants a logged-in Xiaomi session (401 for a key), and the Token Plan
-/// gateway only speaks the OpenAI-compatible API. So the file carries the
-/// console link instead, which sends no request at all.
-///
-/// `reasoning_content: keep` says out loud what the endpoint heuristic
-/// already does: the v2.6 models think by default, and MiMo's docs ask for
-/// the assistant's reasoning to be passed back on the next request in
-/// thinking mode. Writing it down keeps the behaviour independent of the
-/// "which endpoint wants it" guess (measured 2026-10-26 with a real Token
-/// Plan key: the gateway accepts the request with *and* without it, as long
-/// as the history is consistent - a history that has it on some assistant
-/// messages and not on others is the one MiMo complains about).
-inline std::string mimo_config_yaml(const std::string& api_key, const std::string& api_url,
-                             const std::string& console_url) {
-  static const std::vector<std::string> kModel = {
-      "max_context_tokens: 1000000", "max_output_tokens: 128000", "supports_tools: true",
-      "supports_reasoning: true", "supports_vision: true", "reasoning_effort: auto"};
-  std::vector<QuickstartModel> models;
-  models.push_back({"mimo-v2.6-flash", kModel});
-  models.push_back({"mimo-v2.6-pro", kModel});
-  std::vector<std::string> provider_lines = {
-      "    # MiMo has no quota endpoint an API key can use: the console's own",
-      "    # usage API wants a logged-in Xiaomi session, and the gateway only",
-      "    # speaks the OpenAI-compatible API. So the badge in the top bar is",
-      "    # a link to the console (it sends no request at all), and there is",
-      "    # no quota query to turn on.",
-      "    usage_console_url: " + yaml_single_quote(console_url),
-      "    # The v2.6 models think by default, and MiMo asks for the assistant's",
-      "    # reasoning_content to be passed back on the next request in thinking",
-      "    # mode. The agent does that anyway; saying it here keeps the",
-      "    # behaviour independent of the endpoint guess.",
-      "    reasoning_content: keep"};
-  return quickstart_config_yaml(
-      "# Everything here can be edited: add providers, reorder the models list,\n"
-      "# point api_url at another endpoint, and so on.\n",
-      "mimo", api_url, api_key, provider_lines, models);
+inline std::string quickstart_provider_ids() {
+  const std::vector<QuickstartProvider>& all = quickstart_providers();
+  std::string out;
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if (i) out += ", ";
+    out += all[i].id;
+  }
+  return out;
 }
 
+inline std::vector<std::string> quickstart_provider_lines(const QuickstartProvider& p,
+                                                          const std::string& api_key) {
+  std::vector<std::string> lines;
+  if (p.id == "minimax") {
+    // The quota query is **off** here on purpose. This file is what a fleet
+    // gets: one key, copied to every device, and every device would then ask
+    // the provider how much of the subscription is left - thousands of
+    // requests from one account, which is exactly the pattern that gets the
+    // account flagged. An uploaded provider.yaml is left alone (the operator
+    // wrote it); only the generated one keeps the quota query closed.
+    lines.push_back("    # The quota query (the badge in the top bar) is **off** here on");
+    lines.push_back("    # purpose: this file is what a fleet gets, and every device asking");
+    lines.push_back("    # the provider for the remaining quota is thousands of requests from");
+    lines.push_back("    # one account - the pattern that gets the account flagged.");
+    lines.push_back("    #");
+    lines.push_back("    # To use it on a single machine, uncomment the two lines below. The");
+    lines.push_back("    # key must be an M Plan subscription key (sk-cp-); a pay-as-you-go");
+    lines.push_back("    # key answers 401.");
+    lines.push_back("    # supports_usage: true");
+    lines.push_back("    # usage_type: minimax_token_plan");
+    lines.push_back("    #");
+    lines.push_back("    # The console link works either way and sends no request at all.");
+    lines.push_back("    usage_console_url: https://platform.minimax.cn/console/usage");
+  } else if (p.id == "mimo") {
+    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
+    const std::string console_url =
+        token_plan ? "https://platform.xiaomimimo.com/#/console/plan-manage"
+                   : "https://platform.xiaomimimo.com/#/console/usage";
+    // MiMo has no quota endpoint an API key can use: the console's own usage
+    // API wants a logged-in Xiaomi session, and the gateway only speaks the
+    // OpenAI-compatible API. So the file carries the console link instead,
+    // which sends no request at all.
+    lines.push_back("    # MiMo has no quota endpoint an API key can use: the console's own");
+    lines.push_back("    # usage API wants a logged-in Xiaomi session, and the gateway only");
+    lines.push_back("    # speaks the OpenAI-compatible API. So the badge in the top bar is");
+    lines.push_back("    # a link to the console (it sends no request at all), and there is");
+    lines.push_back("    # no quota query to turn on.");
+    lines.push_back("    usage_console_url: " + yaml_single_quote(console_url));
+    // The v2.6 models think by default, and MiMo asks for the assistant's
+    // reasoning_content to be passed back on the next request in thinking
+    // mode. Writing it down keeps the behaviour independent of the endpoint
+    // guess (measured 2026-10-26 with a real Token Plan key: the gateway
+    // accepts the request with *and* without it, as long as the history is
+    // consistent - a history that has it on some assistant messages and not
+    // on others is the one MiMo complains about).
+    lines.push_back("    # The v2.6 models think by default, and MiMo asks for the assistant's");
+    lines.push_back("    # reasoning_content to be passed back on the next request in thinking");
+    lines.push_back("    # mode. The agent does that anyway; saying it here keeps the");
+    lines.push_back("    # behaviour independent of the endpoint guess.");
+    lines.push_back("    reasoning_content: keep");
+  }
+  return lines;
+}
+
+/// The endpoint for this provider. Xiaomi MiMo runs two gateways and the key
+/// says which one it is: the pay-as-you-go API (api.xiaomimimo.com, an
+/// `sk-…` key) and the Token Plan subscription gateway
+/// (token-plan-cn.xiaomimimo.com, a `tp-…`/`ttp-…` key). They cannot be
+/// mixed - a Token Plan key on the pay-as-you-go gateway answers 401, and the
+/// other way round too.
+inline std::string quickstart_api_url(const QuickstartProvider& p, const std::string& api_key) {
+  if (!p.api_url.empty()) return p.api_url;
+  if (p.id == "mimo") {
+    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
+    return token_plan ? "https://token-plan-cn.xiaomimimo.com/v1"
+                      : "https://api.xiaomimimo.com/v1";
+  }
+  return std::string();
+}
+
+/// The discovered models as the `models:` block of provider.yaml. The lines
+/// are what the provider said (or what tea_a2 knows about the name), and the
+/// provider's preferred model - if it offers it - is moved to the front: the
+/// first model in the file is the default one.
+inline std::vector<QuickstartModel> quickstart_models_from_discovery(
+    const QuickstartProvider& p, const std::vector<DiscoveredModel>& found) {
+  std::vector<QuickstartModel> out;
+  for (std::size_t i = 0; i < found.size(); ++i) {
+    const DiscoveredModel& d = found[i];
+    if (d.id.empty()) continue;
+    QuickstartModel m;
+    m.name = d.id;
+    if (d.max_context_tokens > 0) {
+      m.lines.push_back("max_context_tokens: " + std::to_string(d.max_context_tokens));
+    }
+    if (d.max_output_tokens > 0) {
+      m.lines.push_back("max_output_tokens: " + std::to_string(d.max_output_tokens));
+    }
+    m.lines.push_back(std::string("supports_tools: ") + (d.supports_tools ? "true" : "false"));
+    if (d.supports_reasoning) m.lines.push_back("supports_reasoning: true");
+    if (d.supports_vision) m.lines.push_back("supports_vision: true");
+    out.push_back(m);
+  }
+  if (!p.preferred_model.empty()) {
+    for (std::size_t i = 1; i < out.size(); ++i) {
+      if (out[i].name == p.preferred_model) {
+        QuickstartModel first = out[i];
+        out.erase(out.begin() + static_cast<long>(i));
+        out.insert(out.begin(), first);
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 /// provider.yaml holds an API key. New files are created with the process umask
 
@@ -2107,6 +2193,7 @@ struct ApiServer::Impl {
   void install_dirs_routes(httplib::Server& svr);
   void handle_config_status(const httplib::Request& req, httplib::Response& res);
   void handle_config_reload(const httplib::Request& req, httplib::Response& res);
+  void handle_config_quickstart_list(const httplib::Request& req, httplib::Response& res);
   void handle_config_quickstart(const httplib::Request& req, httplib::Response& res);
   void handle_config_providers(const httplib::Request& req, httplib::Response& res);
   void handle_config_tools(const httplib::Request& req, httplib::Response& res);

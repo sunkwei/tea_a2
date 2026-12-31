@@ -335,6 +335,7 @@ bool discover_provider_models(const ProviderInfo& provider, ModelDiscovery* out)
   req.body_limit = 4 * 1024 * 1024;
 
   const HttpResponse res = http_perform(req);
+  out->http_status = res.status;
   if (!res.ok) {
     out->error = "the model list request failed: " +
                  (res.error.empty() ? std::string("no response") : res.error);

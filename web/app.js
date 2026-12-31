@@ -5986,79 +5986,67 @@
     pathRow.appendChild(el('span', 'mono', (status && status.path) || '~/.tea_agent/provider.yaml'));
     body.appendChild(pathRow);
 
-    // ---- 快捷通道：只填一个 API key ----
+    // ---- 快捷通道：选一个周知的提供商，贴 key，点确定 ----
     // 完整 provider.yaml 有几行到几十行，在手机或没有编辑器的板子上手敲很痛苦。
-    // 这里只问 key：服务端 /api/config/quickstart 生成一份配置（DeepSeek 默认模型
-    // deepseek-flash，MiniMax 默认模型 MiniMax-M3.1-Flash，小米 MiMo 默认模型
-    // mimo-v2.6-flash）并按上传同样的流程校验、落盘、热加载。
-    var QUICK = {
-      deepseek: {
-        label: 'DeepSeek（deepseek-flash）',
-        hint: '选择 DeepSeek，粘贴 key，回车即可。会生成一份只含该 provider 的 provider.yaml' +
-              '（默认模型 deepseek-flash），之后随时可以手工修改。',
-        placeholder: 'sk-…'
-      },
-      minimax: {
-        label: 'MiniMax（MiniMax-M3.1-Flash）',
-        hint: '选择 MiniMax，粘贴 M Plan 的 key（sk-cp-…），回车即可。会生成一份只含该 provider 的' +
-              'provider.yaml（默认模型 MiniMax-M3.1-Flash，1M 上下文）。生成的配置**不查额度**：' +
-              '批量部署时每台设备都去问额度，账号容易被风控；需要的话在生成的 yaml 里把' +
-              'supports_usage 打开。',
-        placeholder: 'sk-cp-…'
-      },
-      mimo: {
-        label: '小米 MiMo（mimo-v2.6-flash）',
-        hint: '选择小米 MiMo，粘贴 API key，回车即可。会生成一份只含该 provider 的 provider.yaml' +
-              '（默认模型 mimo-v2.6-flash，1M 上下文）。key 的开头决定走哪个网关：sk-… 是按量付费' +
-              '（api.xiaomimimo.com），tp-…/ttp-… 是 Token Plan 订阅（token-plan-cn.xiaomimimo.com），' +
-              '两者不能混用。MiMo 没有能用 key 查的额度接口，生成的配置只给一个控制台链接。',
-        placeholder: 'sk-… / tp-…'
-      }
-    };
+    // 列表由服务端给（GET api/config/quickstart）：每个 provider 的默认 api_url、
+    // key 的形状都在那边。点确定时先 POST 同一个地址：服务端拿这个 key 去问
+    // provider 的 /models（顺带把模型列表取回来），key 不对就报错、什么都不写；
+    // key 对了才生成并应用 provider.yaml。
+    var quickProviders = [];
     var quick = el('div', 'setup-quick');
-    quick.appendChild(el('div', 'setup-quick-title', '快捷开始：只填 API key'));
-    var quickHint = el('div', 'setup-quick-hint', QUICK.deepseek.hint);
+    quick.appendChild(el('div', 'setup-quick-title', '快捷开始：选提供商，粘贴 API key'));
+    var quickHint = el('div', 'setup-quick-hint', '正在读取提供商列表…');
     quickHint.id = 'setup-quick-hint';
     quick.appendChild(quickHint);
     var quickRow = el('div', 'setup-quick-row');
     var providerSel = document.createElement('select');
     providerSel.className = 'ta setup-provider';
     providerSel.id = 'setup-provider';
-    var opt = document.createElement('option');
-    opt.value = 'deepseek';
-    opt.textContent = QUICK.deepseek.label;
-    providerSel.appendChild(opt);
-    var optMm = document.createElement('option');
-    optMm.value = 'minimax';
-    optMm.textContent = QUICK.minimax.label;
-    providerSel.appendChild(optMm);
-    var optMi = document.createElement('option');
-    optMi.value = 'mimo';
-    optMi.textContent = QUICK.mimo.label;
-    providerSel.appendChild(optMi);
     quickRow.appendChild(providerSel);
     var keyInput = document.createElement('input');
     keyInput.type = 'password';
     keyInput.className = 'ta setup-key';
     keyInput.id = 'setup-key';
-    keyInput.placeholder = QUICK.deepseek.placeholder;
+    keyInput.placeholder = 'API key';
     keyInput.autocomplete = 'off';
     keyInput.spellcheck = false;
     quickRow.appendChild(keyInput);
-    var quickBtn = btn('btn primary setup-quick-btn', '用 key 创建配置', function () {
+    var quickBtn = btn('btn primary setup-quick-btn', '确定', function () {
       quickApply();
     });
     quickBtn.id = 'setup-quick-apply';
     quickRow.appendChild(quickBtn);
     quick.appendChild(quickRow);
     body.appendChild(quick);
-    // 换 provider 时提示文字和 key 的形状一起变：MiniMax 的 M Plan key 是 sk-cp-…，
-    // 小米 MiMo 的按量付费 key 是 sk-…、Token Plan key 是 tp-…
-    providerSel.onchange = function () {
-      var q = QUICK[providerSel.value] || QUICK.deepseek;
-      quickHint.textContent = q.hint;
-      keyInput.placeholder = q.placeholder;
-    };
+
+    function currentQuickProvider() {
+      for (var i = 0; i < quickProviders.length; i++) {
+        if (quickProviders[i].id === providerSel.value) return quickProviders[i];
+      }
+      return quickProviders.length ? quickProviders[0] : null;
+    }
+    function applyQuickProvider() {
+      var p = currentQuickProvider();
+      if (!p) return;
+      quickHint.textContent = (p.hint || '') +
+        ' 粘贴 API key 后点「确定」：先校验 key 并拉取模型列表，再生成 provider.yaml。';
+      keyInput.placeholder = p.key_hint || 'API key';
+    }
+    providerSel.onchange = applyQuickProvider;
+    api('api/config/quickstart').then(function (d) {
+      quickProviders = (d && d.providers) || [];
+      providerSel.innerHTML = '';
+      for (var i = 0; i < quickProviders.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = quickProviders[i].id;
+        opt.textContent = quickProviders[i].name || quickProviders[i].id;
+        providerSel.appendChild(opt);
+      }
+      applyQuickProvider();
+    }, function (e) {
+      quickHint.textContent = '读取提供商列表失败：' +
+        (e && e.message ? e.message : '未知错误');
+    });
     body.appendChild(el('div', 'setup-or', '—— 或者上传 / 粘贴完整配置 ——'));
 
     // 文件选择 + 拖放
@@ -6092,7 +6080,7 @@
       quickBtn.disabled = b;
       keyInput.disabled = b;
       providerSel.disabled = b;
-      quickBtn.textContent = b ? '正在应用…' : '用 key 创建配置';
+      quickBtn.textContent = b ? '正在校验…' : '确定';
     }
     function apply(text) {
       if (setupGate.busy) return;
@@ -6136,27 +6124,31 @@
       if (setupGate.busy) return;
       var key = String(keyInput.value || '').trim();
       if (!key) {
-        showError('请先粘贴 API key（DeepSeek 形如 sk-…，MiniMax M Plan 形如 sk-cp-…，' +
-                  '小米 MiMo 形如 sk-… 或 tp-…）');
+        showError('请先粘贴 API key。');
         keyInput.focus();
         return;
       }
+      var chosen = providerSel.value ||
+        (quickProviders[0] && quickProviders[0].id) || 'deepseek';
       setBusy(true);
       err.classList.add('hidden');
       api('api/config/quickstart', {
         method: 'POST',
-        body: { provider: providerSel.value || 'deepseek', api_key: key }
+        body: { provider: chosen, api_key: key }
       }).then(function (d) {
         $('setup-ok').classList.remove('hidden');
         // 用服务端回报的 provider/model，而不是这里写死的名字：换了快捷通道
         // 也不会显示成别的 provider。
         $('setup-ok').textContent = '已用 ' +
-          ((d && d.provider) || (providerSel.value || 'deepseek')) + ' 创建配置（' +
-          ((d && d.model) || '') + '），正在刷新…';
+          ((d && d.provider) || chosen) + ' 创建配置（默认模型 ' +
+          ((d && d.model) || '') + '，共 ' + (((d && d.models) || []).length) +
+          ' 个模型），正在刷新…';
         setTimeout(function () { location.reload(); }, 400);
       }, function (e) {
         setBusy(false);
-        showError('创建配置失败：' + (e && e.message ? e.message : '未知错误'));
+        showError('配置失败：' + (e && e.message ? e.message : '未知错误'));
+        keyInput.focus();
+        try { keyInput.select(); } catch (err) {}
       });
     }
 

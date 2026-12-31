@@ -22,9 +22,10 @@ import java.net.URL
  * The first run: the agent needs a provider to talk to.
  *
  * The agent has a shortcut for exactly this (`/api/config/quickstart`): a
- * provider and a key are enough - it writes the configuration itself. A
- * full provider.yaml can be pasted instead, for everything the shortcut
- * cannot express.
+ * provider and a key are enough - it asks the provider's /models with that
+ * key first (a rejected key is an error and nothing is written), then writes
+ * the configuration from the model list it got. A full provider.yaml can be
+ * pasted instead, for everything the shortcut cannot express.
  */
 class SetupActivity : Activity() {
 
@@ -56,7 +57,8 @@ class SetupActivity : Activity() {
         provider.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
-            listOf("deepseek", "minimax", "mimo")
+            listOf("deepseek", "minimax", "mimo", "aliyun", "tencent", "opencode", "ollama",
+                "openai", "openrouter", "moonshot", "zhipu", "siliconflow")
         )
         root.addView(provider)
 

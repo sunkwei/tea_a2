@@ -58,6 +58,10 @@ void ApiServer::Impl::install_config_routes(httplib::Server& svr) {
   // and applies it with the same validation as an upload. The key is written to
   // provider.yaml and never echoed back: the response describes the result, not
   // the config.
+  svr.Get("/api/config/quickstart", [this](const httplib::Request& req,
+                                           httplib::Response& res) {
+                                             handle_config_quickstart_list(req, res);
+  });
   svr.Post("/api/config/quickstart", [this](const httplib::Request& req,
                                             httplib::Response& res) {
                                               handle_config_quickstart(req, res);
@@ -816,13 +820,34 @@ void ApiServer::Impl::handle_config_reload(const httplib::Request& req, httplib:
   send_json(res, j);
 }
 
+void ApiServer::Impl::handle_config_quickstart_list(const httplib::Request& req,
+                                                   httplib::Response& res) {
+  (void)req;
+  const std::vector<QuickstartProvider>& all = quickstart_providers();
+  nlohmann::json list = nlohmann::json::array();
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    nlohmann::json j = nlohmann::json::object();
+    j["id"] = all[i].id;
+    j["name"] = all[i].name;
+    j["api_url"] = all[i].api_url;
+    j["key_hint"] = all[i].key_hint;
+    j["hint"] = all[i].hint;
+    list.push_back(j);
+  }
+  nlohmann::json out = nlohmann::json::object();
+  out["ok"] = true;
+  out["providers"] = list;
+  send_json(res, out);
+}
+
 void ApiServer::Impl::handle_config_quickstart(const httplib::Request& req, httplib::Response& res) {
   nlohmann::json body;
   if (!parse_json_body(req, &body, res)) return;
   const std::string provider = to_lower(trim(json_string(body, "provider", "deepseek")));
-  if (provider != "deepseek" && provider != "minimax" && provider != "mimo") {
+  const QuickstartProvider* spec = find_quickstart_provider(provider);
+  if (!spec) {
     send_error(res, 400, "unsupported_provider",
-               "quick setup supports: deepseek, minimax, mimo (got '" + provider + "')");
+               "quick setup supports: " + quickstart_provider_ids() + " (got '" + provider + "')");
     return;
   }
   std::string api_key = trim(json_string(body, "api_key"));
@@ -844,32 +869,36 @@ void ApiServer::Impl::handle_config_quickstart(const httplib::Request& req, http
     }
   }
   std::string api_url = trim(json_string(body, "api_url"));
-  std::string yaml_text;
-  if (provider == "minimax") {
-    // api.minimax.cn is the endpoint the project documents; the global
-    // api.minimax.io works the same way and can be passed as api_url.
-    if (api_url.empty()) api_url = "https://api.minimax.cn/v1";
-    yaml_text = minimax_config_yaml(api_key, api_url);
-  } else if (provider == "mimo") {
-    // MiMo runs two gateways and the key says which one it is: the
-    // pay-as-you-go API (sk-...) and the Token Plan subscription
-    // (tp-... / ttp-...). They cannot be mixed - a Token Plan key on the
-    // pay-as-you-go gateway answers 401, and the other way round too. The
-    // key shape is the only hint we get, so it picks the endpoint; an
-    // explicit api_url always wins.
-    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
-    if (api_url.empty()) {
-      api_url = token_plan ? "https://token-plan-cn.xiaomimimo.com/v1"
-                           : "https://api.xiaomimimo.com/v1";
+  if (api_url.empty()) api_url = quickstart_api_url(*spec, api_key);
+
+  // Check the key and read the model list in one request: the provider's
+  // GET {api_url}/models. The key is never echoed back; a rejected key
+  // (HTTP 401/403) writes nothing at all.
+  ProviderInfo probe;
+  probe.name = spec->id;
+  probe.api_url = api_url;
+  probe.api_key = api_key;
+  ModelDiscovery discovery;
+  if (!discover_provider_models(probe, &discovery)) {
+    if (discovery.http_status == 401 || discovery.http_status == 403) {
+      send_error(res, 400, "invalid_key",
+                 "the provider rejected the API key: " + discovery.error);
+    } else {
+      send_error(res, 502, "models_failed", discovery.error);
     }
-    const std::string console_url =
-        token_plan ? "https://platform.xiaomimimo.com/#/console/plan-manage"
-                   : "https://platform.xiaomimimo.com/#/console/usage";
-    yaml_text = mimo_config_yaml(api_key, api_url, console_url);
-  } else {
-    if (api_url.empty()) api_url = "https://api.deepseek.com";
-    yaml_text = deepseek_config_yaml(api_key, api_url);
+    return;
   }
+  const std::vector<QuickstartModel> models =
+      quickstart_models_from_discovery(*spec, discovery.models);
+  if (models.empty()) {
+    send_error(res, 502, "models_failed",
+               "the model list endpoint answered, but no model was in it");
+    return;
+  }
+  const std::string yaml_text = quickstart_config_yaml(
+      "# Everything here can be edited: add providers, reorder the models list,\n"
+      "# point api_url at another endpoint, and so on.\n",
+      spec->id, api_url, api_key, quickstart_provider_lines(*spec, api_key), models);
   if (!apply_config_yaml(yaml_text, "generated by the first-run quick setup", res)) return;
 
   nlohmann::json j = nlohmann::json::object();

@@ -626,16 +626,20 @@ Web UI 照常打开，终端和设置可用，对话/文件/记忆暂时置灰�
 #### 3.3.1 用界面配（推荐给现场）
 
 1. 浏览器打开 `http://127.0.0.1:8383/`；
-2. 设置页选 provider（DeepSeek / MiniMax / 小米 MiMo），粘贴 API key；
-3. 服务端生成 `~/.tea_agent/provider.yaml`（POSIX 上 `0600`）并热加载。
+2. 设置页在下拉里选提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode、
+   Ollama Cloud 等，清单来自 `GET /api/config/quickstart`），粘贴 API key，点「确定」；
+3. 服务端先拿这个 key 问 `{api_url}/models`：通过才生成 `~/.tea_agent/provider.yaml`
+   （POSIX 上 `0600`）并热加载，key 不对就报错、什么都不写。
 
 #### 3.3.2 用 curl 配
 
 ```bash
-# 只填 key 的快捷通道
+# 只填 key 的快捷通道（provider 取自 GET /api/config/quickstart）
+curl -s http://127.0.0.1:8383/api/config/quickstart        # 周知提供商清单
 curl -s -X POST http://127.0.0.1:8383/api/config/quickstart \
   -H 'Content-Type: application/json' \
   -d '{"provider":"deepseek","api_key":"sk-..."}'
+# 服务端先校验 key（GET {api_url}/models）：被拒 400 invalid_key，端点不通 502 models_failed
 
 # 上传完整 provider.yaml
 curl -s -X POST http://127.0.0.1:8383/api/config \
