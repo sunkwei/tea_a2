@@ -196,7 +196,8 @@ TEA_PLAZA_AGENT=alice TEA_PLAZA_TOKEN=<token> a2 --port 8383
 
 1. **快捷开始**：下拉选一个周知的提供商，粘贴 API key，点「确定」（或回车）。
    下拉里的清单来自 `GET /api/config/quickstart`：`deepseek`、`minimax`、`mimo`
-   （小米 MiMo）、`aliyun`（阿里云百炼）、`tencent`（腾讯云混元）、`opencode`、
+   （小米 MiMo）、`aliyun`（阿里云百炼）、`tencent`（腾讯云混元）、`opencode`（Go 订阅）、
+   `opencode-zen`（Zen 按量付费）、`baidu`（百度千帆）、
    `ollama`（Ollama Cloud）、`openai`、`openrouter`、`moonshot`、`zhipu`、`siliconflow`。
    点确定时服务端**先拿这个 key 去问提供商的 `{api_url}/models`**（一次请求里既校验
    key 又取回模型列表）：
@@ -218,7 +219,9 @@ TEA_PLAZA_AGENT=alice TEA_PLAZA_TOKEN=<token> a2 --port 8383
    | **小米 MiMo**（`mimo`） | `sk-…`（按量付费）/ `tp-…`、`ttp-…`（Token Plan） | `mimo-v2.6-flash` | 控制台链接；`reasoning_content: keep` |
    | **阿里云百炼**（`aliyun`） | `sk-…` | 按提供方列出的顺序 | `dashscope.aliyuncs.com/compatible-mode/v1` |
    | **腾讯云混元**（`tencent`） | `sk-…` | 按提供方列出的顺序 | `api.hunyuan.cloud.tencent.com/v1` |
-   | **opencode**（`opencode`） | `sk-…` | 按提供方列出的顺序 | `opencode.ai/zen/go/v1` |
+   | **opencode Go**（`opencode`） | `sk-…` | 按提供方列出的顺序 | `opencode.ai/inference/go/openai/v1`（固定月费订阅，只含开放权重模型） |
+   | **opencode Zen**（`opencode-zen`） | `sk-…` | 按提供方列出的顺序 | `opencode.ai/inference/v1`（Console 按量付费，含免费模型） |
+   | **百度千帆**（`baidu`） | `bce-v3/ALTAK-…/…` | 按提供方列出的顺序 | `qianfan.baidubce.com/v2`（OpenAI 兼容端点） |
    | **Ollama Cloud**（`ollama`） | 账号设置里的 key | 按提供方列出的顺序 | `ollama.com/v1` |
    | 其余（`openai` / `openrouter` / `moonshot` / `zhipu` / `siliconflow`） | 各自的 key | 按提供方列出的顺序 | 各自的 OpenAI 兼容端点 |
 

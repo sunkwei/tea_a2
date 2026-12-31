@@ -626,7 +626,7 @@ Web UI 照常打开，终端和设置可用，对话/文件/记忆暂时置灰�
 #### 3.3.1 用界面配（推荐给现场）
 
 1. 浏览器打开 `http://127.0.0.1:8383/`；
-2. 设置页在下拉里选提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode、
+2. 设置页在下拉里选提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode Go / Zen、
    Ollama Cloud 等，清单来自 `GET /api/config/quickstart`），粘贴 API key，点「确定」；
 3. 服务端先拿这个 key 问 `{api_url}/models`：通过才生成 `~/.tea_agent/provider.yaml`
    （POSIX 上 `0600`）并热加载，key 不对就报错、什么都不写。

@@ -61,7 +61,7 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ## 第一次打开
 
 1. **给模型**：app 第一屏是设置页。选 provider（下拉里有 deepseek / minimax / mimo /
-   aliyun / tencent / opencode / ollama 等周知提供商）粘 key，点「Save and start」——
+   aliyun / tencent / opencode / opencode-zen / baidu / ollama 等周知提供商）粘 key，点「Save and start」——
    agent 自己的 `/api/config/quickstart` 会先校验 key 再写好配置（key 不对会弹错）。
    也可以整份贴 `provider.yaml`。
 2. **给权限**（都在 app 的设置页里点，或者系统弹窗）：

@@ -212,8 +212,11 @@ providers:
 
   # Gateways that need extra routing headers declare them here. ${session_id}
   # is replaced with the current conversation id on every request.
+  # opencode Go (subscription, open-weight models only). The pay-as-you-go
+  # Console ("Zen", free models included) is https://opencode.ai/inference/v1
+  # with the same account key.
   opencode:
-    api_url: https://opencode.ai/zen/go/v1
+    api_url: https://opencode.ai/inference/go/openai/v1
     api_key: sk-REPLACE-ME
     default_model: deepseek-v4.1-flash
     headers:

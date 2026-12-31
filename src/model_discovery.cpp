@@ -106,7 +106,8 @@ Caps find_caps(const nlohmann::json& j) {
       if (!v.is_string()) continue;
       const std::string s = to_lower(trim(v.get<std::string>()));
       if (s.empty()) continue;
-      if (s == "tools" || s == "tool_choice" || s == "tool_use" || s == "function_calling") {
+      if (s == "tools" || s == "tool_choice" || s == "tool_use" || s == "function_calling" ||
+          s == "function_call") {
         caps.tools = true;
       } else if (s == "reasoning" || s == "include_reasoning" || s == "thinking" ||
                  s == "reasoning_content") {

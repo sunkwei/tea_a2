@@ -4,7 +4,7 @@
 //   * a fresh install (no provider.yaml) opens the upload gate, and that gate
 //     offers the quick channel: a provider select filled from
 //     GET /api/config/quickstart (DeepSeek, MiniMax, Xiaomi MiMo, Aliyun
-//     Bailian, Tencent Hunyuan, opencode, Ollama Cloud, ...), a password field
+//     Bailian, Tencent Hunyuan, opencode Go, opencode Zen, Ollama Cloud, ...), a password field
 //     for the key, and a "确定" button, with the cursor already in the key field;
 //   * picking another provider changes the hint and the key placeholder, so the
 //     dialog says which key shape it wants and where the key comes from;
@@ -193,12 +193,14 @@ try {
   const names = (gate && gate.options || []).join('|');
   const ids = (gate && gate.optionIds || []).join('|');
   check('the well-known providers are all listed',
-    ['deepseek', 'minimax', 'mimo', 'aliyun', 'tencent', 'opencode', 'ollama']
+    ['deepseek', 'minimax', 'mimo', 'aliyun', 'tencent', 'opencode', 'opencode-zen', 'baidu',
+     'ollama']
       .every((x) => ids.split('|').indexOf(x) >= 0), ids);
   check('the list names DeepSeek, MiniMax, MiMo, Bailian, Hunyuan, opencode and Ollama Cloud',
     names.indexOf('DeepSeek') >= 0 && names.indexOf('MiniMax') >= 0
       && names.indexOf('MiMo') >= 0 && names.indexOf('百炼') >= 0
-      && names.indexOf('混元') >= 0 && names.indexOf('opencode') >= 0
+      && names.indexOf('混元') >= 0 && names.indexOf('opencode Go') >= 0
+      && names.indexOf('opencode Zen') >= 0 && names.indexOf('千帆') >= 0
       && names.indexOf('Ollama Cloud') >= 0, names);
   check('the default choice is DeepSeek and its hint says so',
     gate && gate.hint.indexOf('DeepSeek') >= 0 && gate.keyPlaceholder.indexOf('sk-') === 0,

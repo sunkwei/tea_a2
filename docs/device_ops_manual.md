@@ -66,7 +66,7 @@
 
 3. 弹出的对话框上半部分就是「**快捷开始：选提供商，粘贴 API key**」——
    这是给现场同事准备的：**选好提供商、贴一个 key、点「确定」**，服务端自己生成整份 yaml。
-   下拉里是周知的提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode、
+   下拉里是周知的提供商（DeepSeek、MiniMax、小米 MiMo、阿里云百炼、腾讯云混元、opencode Go / Zen、
    Ollama Cloud 等），点确定后服务端**先拿这个 key 去问提供商的 `/models` 接口**。
 
    ![快捷通道：选 provider](images/a2_device/03-quickstart-open.png)

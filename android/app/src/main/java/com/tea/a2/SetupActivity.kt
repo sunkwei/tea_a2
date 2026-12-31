@@ -57,8 +57,9 @@ class SetupActivity : Activity() {
         provider.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
-            listOf("deepseek", "minimax", "mimo", "aliyun", "tencent", "opencode", "ollama",
-                "openai", "openrouter", "moonshot", "zhipu", "siliconflow")
+            listOf("deepseek", "minimax", "mimo", "aliyun", "tencent", "opencode",
+                "opencode-zen", "baidu", "ollama", "openai", "openrouter", "moonshot",
+                "zhipu", "siliconflow")
         )
         root.addView(provider)
 

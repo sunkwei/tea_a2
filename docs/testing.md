@@ -531,7 +531,7 @@ JSON。任何同步异常或未处理的 Promise rejection 都算失败，状态
 
 `tests/smoke_config_quickstart.py` 覆盖首次运行的快捷通道（带内置的本地 mock 提供商，不碰外网）：
 没有配置时 `/api/health` 报 `config_loaded=false`；`GET /api/config/quickstart` 给出周知提供商清单
-（`deepseek` / `minimax` / `mimo` / `aliyun` / `tencent` / `opencode` / `ollama` …，带 `api_url`、
+（`deepseek` / `minimax` / `mimo` / `aliyun` / `tencent` / `opencode` / `opencode-zen` / `baidu` / `ollama` …，带 `api_url`、
 `key_hint`、`hint`；`mimo` 的 `api_url` 为空，由 key 形状决定）；`POST` 时服务端**先拿 key 去问
 `{api_url}/models`**（断言 `Authorization: Bearer <key>` 与 `/v1/models` 路径）：key 被拒（401）→ 400
 `invalid_key`，端点 500 / 空模型列表 / 连不上 → 502 `models_failed`，**都不写任何文件**；被接受的 key
@@ -568,7 +568,7 @@ JSON。任何同步异常或未处理的 Promise rejection 都算失败，状态
 
 `tests/ui_setup_quickstart.mjs` 在浏览器里走这条快捷通道：首次运行对话框里有 provider 下拉
 （选项来自 `GET /api/config/quickstart`，断言列着 deepseek / minimax / mimo / aliyun / tencent /
-opencode / ollama 等名称）、`password` 类型的 key 输入框和「确定」按钮，光标已在输入框里，
+opencode Go / opencode Zen / ollama 等名称）、`password` 类型的 key 输入框和「确定」按钮，光标已在输入框里，
 完整上传路径也还在；切到 MiniMax 时提示文字和 key 占位符一起变（`sk-cp-…`），切到 MiMo 时变成
 `sk-… / tp-…`；空 key 就地报错且不写文件；**key 被拒**（测试用 CDP 的 `Fetch.requestPaused` 把
 页面自己发的 POST 体里加上 `api_url` 指向本地 mock 提供商——UI 本身不发 `api_url`）时对话框里

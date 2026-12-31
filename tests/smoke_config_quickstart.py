@@ -15,9 +15,11 @@ What this pins:
 
   * without a config, /api/health says config_loaded=false and setup is needed;
   * the provider list names the well-known ones (DeepSeek, MiniMax, Xiaomi
-    MiMo, Aliyun Bailian, Tencent Hunyuan, opencode, Ollama Cloud, ...) with a
-    default endpoint and a key hint; Xiaomi MiMo leaves the endpoint to the key
-    shape;
+    MiMo, Aliyun Bailian, Tencent Hunyuan, opencode Go, opencode Zen, Ollama
+    Cloud, ...) with a default endpoint and a key hint; Xiaomi MiMo leaves the
+    endpoint to the key shape; opencode is two entries because Go (subscription,
+    open-weight models only) and Zen (pay-as-you-go, free models too) are two
+    different endpoints with different model lists;
   * the key really is checked against the provider: a key the provider rejects
     (HTTP 401) is a 400 `invalid_key`, a provider that fails or lists no model
     is a 502 `models_failed`, and in both cases NOTHING is written (no
@@ -179,7 +181,8 @@ def main():
         by_id = {e.get("id"): e for e in entries}
         check("the provider list is served", status == 200 and len(entries) >= 7,
               (status, len(entries)))
-        for want in ("deepseek", "minimax", "mimo", "aliyun", "tencent", "opencode", "ollama"):
+        for want in ("deepseek", "minimax", "mimo", "aliyun", "tencent", "opencode",
+                     "opencode-zen", "baidu", "ollama"):
             check("the list offers %s" % want, want in by_id, list(by_id))
         check("every entry has a name, a key hint and a hint",
               all(e.get("name") and e.get("key_hint") and e.get("hint") for e in entries),
@@ -200,9 +203,19 @@ def main():
         check("tencent points at hunyuan",
               (by_id.get("tencent") or {}).get("api_url")
               == "https://api.hunyuan.cloud.tencent.com/v1", by_id.get("tencent"))
-        check("opencode points at opencode.ai",
-              (by_id.get("opencode") or {}).get("api_url") == "https://opencode.ai/zen/go/v1",
-              by_id.get("opencode"))
+        check("opencode (Go) points at the Go endpoint",
+              (by_id.get("opencode") or {}).get("api_url")
+              == "https://opencode.ai/inference/go/openai/v1", by_id.get("opencode"))
+        check("opencode-zen points at the Console/Zen endpoint",
+              (by_id.get("opencode-zen") or {}).get("api_url")
+              == "https://opencode.ai/inference/v1", by_id.get("opencode-zen"))
+        check("the two opencode entries are named apart",
+              "Go" in ((by_id.get("opencode") or {}).get("name") or "")
+              and "Zen" in ((by_id.get("opencode-zen") or {}).get("name") or ""),
+              [by_id.get("opencode"), by_id.get("opencode-zen")])
+        check("baidu points at qianfan",
+              (by_id.get("baidu") or {}).get("api_url") == "https://qianfan.baidubce.com/v2",
+              by_id.get("baidu"))
         check("ollama cloud points at ollama.com",
               (by_id.get("ollama") or {}).get("api_url") == "https://ollama.com/v1",
               by_id.get("ollama"))
