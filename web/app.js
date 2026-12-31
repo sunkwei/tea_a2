@@ -6241,8 +6241,16 @@
     return api('api/providers').then(function (p) {
       state.providers = p;
       var saved = state.model;
+      // 更新 / 重置过 provider 之后，手里这个「当前模型」可能已经不在新的模型列表里
+      // （模型被删了，或者换了别家的 provider 配置）。顶栏「思考强度」和「角色」之间
+      // 那个模型按钮不能还留着一个不存在的名字：丢掉它，让 buildModels 用服务端报的
+      // 当前模型（active），没有就退回列表里的第一个。还在列表里的选择照旧保留。
+      var known = saved && ((p && p.providers) || []).some(function (pr) {
+        return pr.name === saved.provider && (pr.models || []).indexOf(saved.model) >= 0;
+      });
+      state.model = known ? saved : null;
       buildModels();
-      if (saved && state.models.some(function (m) { return m.provider === saved.provider && m.model === saved.model; })) state.model = saved;
+      saveLS();
       renderModelChip(); renderModelMenu(); renderSettings(); renderMetrics();
       renderMic();
       renderTtsBtn();

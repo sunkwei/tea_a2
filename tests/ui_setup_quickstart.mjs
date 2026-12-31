@@ -386,6 +386,32 @@ try {
   check('the server is on MiMo now',
     mimoHealth.config_loaded === true && mimoHealth.provider === 'mimo'
       && mimoHealth.model === 'mimo-v2.6-flash', JSON.stringify(mimoHealth));
+
+  // 更新 / 重置 provider 之后，浏览器里记着的「当前模型」可能已经不在新的模型列表里
+  // （模型被删了，或者配置换成了别家）。顶栏「思考强度」和「角色」之间那个模型按钮
+  // 不能还留着一个不存在的名字：下一次加载 provider 清单时要落到服务端当前的模型。
+  await evalJs(`(function(){
+    var k = 'tea_agent_ui_v1';
+    var o = {};
+    try { o = JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch (e) {}
+    o.model = { provider: 'deepseek', model: 'gone-model-xyz' };
+    localStorage.setItem(k, JSON.stringify(o));
+    return true;
+  })()`);
+  await send('Page.reload');
+  await sleep(2500);
+  const stale = await evalJs(`({
+    chip: document.getElementById('model-chip-text').textContent,
+    stored: (function(){
+      try { return JSON.parse(localStorage.getItem('tea_agent_ui_v1') || '{}').model; }
+      catch (e) { return null; }
+    })()
+  })`);
+  check('a stale stored model falls back to the server current model',
+    stale && stale.chip.indexOf('mimo-v2.6-flash') >= 0, JSON.stringify(stale));
+  check('the stale model is not left in localStorage',
+    stale && stale.stored && stale.stored.model === 'mimo-v2.6-flash',
+    JSON.stringify(stale));
 } catch (e) {
   console.error('harness error:', e.message);
   results.push({ name: 'harness', ok: false });

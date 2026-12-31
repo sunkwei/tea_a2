@@ -575,7 +575,9 @@ opencode Go / opencode Zen / ollama 等名称）、`password` 类型的 key 输�
 弹出「配置失败 … rejected」、不写文件、光标回到 key 框；重贴一个好 key 按回车后 `provider.yaml`
 出现（模型列表来自 mock 的回答）、页面自动刷新、配置对话框消失、状态栏变「已连接」、模型按钮显示
 `deepseek-flash`；再打开一次对话框选 MiMo 粘一个 `tp-…` key，文件里就换成 `mimo-v2.6-flash` +
-`plan-manage` 控制台链接 + `reasoning_content: keep`，服务端也跟着切过去。
+`plan-manage` 控制台链接 + `reasoning_content: keep`，服务端也跟着切过去。它还钉住一条：
+localStorage 里记着的「当前模型」如果已经不在 provider 的模型列表里（更新 / 重置 provider
+之后），刷新时顶栏那个模型按钮要落到服务端当前的模型上，旧名字不能留在 localStorage 里。
 注意：跑这个测试要设 `CHROME_BIN`（这台机是 `~/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome`，
 `/usr/bin/google-chrome` 不存在）。
 
