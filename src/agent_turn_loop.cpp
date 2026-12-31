@@ -14,6 +14,7 @@
 #include "env.h"
 #include "http.h"
 #include "log.h"
+#include "mem_tune.h"
 #include "mcp.h"
 #include "tool_diag.h"
 #include "tool_schema.h"
@@ -290,6 +291,9 @@ void TurnRunner::loop() {
         break;
       }
     }
+    // The iteration's request body, tool outputs and the JSON around them
+    // are dead by now: hand the freed heap pages back before the next one.
+    memory_release_free();
   }
 }
 

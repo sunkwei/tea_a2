@@ -496,6 +496,7 @@ set(TEA_SOURCES
   src/main.cpp
   src/util.cpp
   src/platform_fs.cpp
+  src/mem_tune.cpp
   src/env.cpp
   src/output_filter.cpp
   src/log.cpp

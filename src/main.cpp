@@ -16,6 +16,7 @@
 #include "http.h"
 #include "log.h"
 #include "log_event.h"
+#include "mem_tune.h"
 #include "output_filter.h"
 #include "server.h"
 #include "mcp.h"
@@ -411,6 +412,9 @@ void agent_request_stop() {
 }
 
 int tea_agent_main(int argc, char** argv) {
+  // The allocator settings go first: glibc reads them when it builds its
+  // arenas, which must happen before the server starts any thread.
+  tea::memory_tune_startup();
   // A statically linked build must pin the NSS "hosts" database **before
   // anything resolves a name** (see net_nss.h). The MQTT broker address may
   // well be a name ("--mqtt broker.example.com:8382"), and glibc would

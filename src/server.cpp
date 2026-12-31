@@ -4,6 +4,8 @@
 
 #include "server_internal.h"
 
+#include "mem_tune.h"
+
 namespace tea {
 
 namespace {
@@ -325,6 +327,9 @@ void ApiServer::Impl::scan_recovery(bool refresh) {
     LOG_INFO("recovery: ", abnormal, " turn(s) did not end normally; the records know what "
              "happened to them");
   }
+  // The scan parsed trajectory files (up to kRecoveryScanBytes) on this
+  // thread: the parsed trees are gone, release their pages.
+  memory_release_free();
 }
 
 bool ApiServer::Impl::find_recovered_turn(const std::string& turn_id, RecoveredTurn* out) {
@@ -822,6 +827,9 @@ std::shared_ptr<ChatTurn> ApiServer::Impl::launch_turn(const TurnSpec& spec, Tur
       std::lock_guard<std::mutex> lock(mu);
       drop_empty_queue_locked(turn->session_id);
     }
+    // The turn's messages, prompts and tool outputs are done with: return
+    // the heap pages this worker thread is holding to the OS.
+    memory_release_free();
   });
 
   return turn;
@@ -1406,6 +1414,11 @@ void ApiServer::Impl::install_routes() {
   // when the client says it can take them back compressed.
   svr.set_post_routing_handler([](const httplib::Request& req, httplib::Response& res) {
     gzip_answer(req, res);
+    // The handler's (possibly big: a session, a trajectory, a search result)
+    // buffers are already destroyed here: give their heap pages back to the
+    // OS now rather than keeping them until the process exits. The same
+    // thread that made the allocations calls it - see mem_tune.h.
+    memory_release_free();
   });
   // Base threads stay around; extra ones are spawned on demand (an attached SSE
   // stream keeps one for its whole life) and retire after a few idle seconds, so
