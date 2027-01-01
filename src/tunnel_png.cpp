@@ -88,8 +88,15 @@ void unfilter_line(uint8_t filter, uint8_t* line, const uint8_t* previous, std::
         const int up = previous != nullptr ? previous[i] : 0;
         const int up_left = (previous != nullptr && i >= bpp) ? previous[i - bpp] : 0;
         const int p = left + up - up_left;
-        const int pa = p > left ? (p > up ? p - up : p - left) : (left > up ? left - up : up - p);
-        const int pred = (pa == std::abs(p - left)) ? left : (pa == std::abs(p - up) ? up : up_left);
+        // The three distances to the estimate - the one the spec calls
+        // the nearest is the predictor. (The first version tried to
+        // fold this into one expression and got a different predictor
+        // altogether: the picture came out smeared, not wrong colours -
+        // a wrong Paeth error is inherited by the pixels to its right.)
+        const int pa = std::abs(p - left);
+        const int pb = std::abs(p - up);
+        const int pc = std::abs(p - up_left);
+        const int pred = (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : up_left);
         line[i] = static_cast<uint8_t>(line[i] + pred);
       }
       break;

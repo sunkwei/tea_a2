@@ -98,6 +98,8 @@ python3 tests/smoke_desktop_keys.py                        # Linux 键码表：�
                                                           # / C++ 后端和扩展层的两张表不许漂移
 python3 tests/smoke_desktop_ime.py                         # 输入法和剪贴板：认得出 fcitx5 / 关得掉 / 文字按 GVariant 转义
                                                           # / 中文和空格原样过去 / 协议和网页端接上了（假程序，不要真的屏幕）
+python3 tests/smoke_tunnel_png.py                          # PNG 解码：五种行滤波器（none/sub/up/average/paeth）都按规范解
+                                      # / 真实截图带滤波；Paeth 预测算错会斜向拖影（原来只用 filter 0 写 PNG，测不到）
 node tests/ui_task_form.mjs                                # 队列网页：排任务的表单（主题/工作区/定时/provider/模型/参数）+ 生成物下载（需 google-chrome）
 python3 tests/smoke_fleet.py                                 # 机群：台账 + 并发采集 + 批量作业（灰度/回滚/校验）
 python3 tests/smoke_watchdog.py                             # 看门狗：卡住的任务（默认只告警）/ --auto 才判死 / 队列暂停与恢复 / agent 不通
