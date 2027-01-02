@@ -29,14 +29,11 @@ class Logger {
   /// stream of per-request INFO lines. Use --log-level for the file and
   /// --console-level to widen or narrow the terminal.
   void configure(const std::string& file_path, LogLevel level, bool console);
-  void set_level(LogLevel level);
-  LogLevel level() const;
   void set_console_level(LogLevel level);
   LogLevel console_level() const;
 
   /// Register/replace a named extra log file. Safe to call repeatedly.
   void add_sink(const std::string& tag, const std::string& file_path);
-  void remove_sink(const std::string& tag);
   /// Close the global log file and every tagged sink, and forget their paths.
   /// Needed before deleting the directories those files live in: Windows refuses
   /// to delete a file that is still open (ERROR_ACCESS_DENIED), and on POSIX the

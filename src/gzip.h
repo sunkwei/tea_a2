@@ -24,6 +24,25 @@
 
 namespace tea {
 
+namespace detail {
+
+/// The gzip container's 10-byte header: magic (1f 8b) | method (08 = deflate) |
+/// flags | mtime (4) | xfl | os. No name and no timestamp: the file is
+/// machine-written and the mtime lives in the filesystem anyway. Shared by the
+/// one-shot writer (gzip.cpp) and the streaming one (gzip_stream.cpp).
+inline const unsigned char kGzipHeader[10] = {0x1f, 0x8b, 0x08, 0x00, 0x00,
+                                              0x00, 0x00, 0x00, 0x00, 0xff};
+
+/// Append a 32-bit little-endian value (the CRC and the length of the trailer).
+inline void append_le32(std::string* out, uint32_t v) {
+  out->push_back(static_cast<char>(v & 0xff));
+  out->push_back(static_cast<char>((v >> 8) & 0xff));
+  out->push_back(static_cast<char>((v >> 16) & 0xff));
+  out->push_back(static_cast<char>((v >> 24) & 0xff));
+}
+
+}  // namespace detail
+
 /// True when the path ends in ".gz".
 bool path_is_gzip(const std::string& path);
 

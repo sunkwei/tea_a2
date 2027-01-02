@@ -5,22 +5,13 @@
 #include <cstring>
 
 #include "miniz.h"
+#include "gzip.h"
 
 namespace tea {
 namespace {
 
-/// The gzip container: 10-byte header, raw deflate, 8-byte trailer.
-///   magic (1f 8b) | method (08 = deflate) | flags | mtime (4) | xfl | os
-/// The same header gzip.cpp writes: no name, no timestamp.
-const unsigned char kGzipHeader[10] = {0x1f, 0x8b, 0x08, 0x00, 0x00,
-                                       0x00, 0x00, 0x00, 0x00, 0xff};
-
-void append_le32(std::string* out, uint32_t v) {
-  out->push_back(static_cast<char>(v & 0xff));
-  out->push_back(static_cast<char>((v >> 8) & 0xff));
-  out->push_back(static_cast<char>((v >> 16) & 0xff));
-  out->push_back(static_cast<char>((v >> 24) & 0xff));
-}
+using detail::append_le32;
+using detail::kGzipHeader;
 
 }  // namespace
 

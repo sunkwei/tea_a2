@@ -562,6 +562,11 @@ set(TEA_SOURCES
   src/server_routes_chat.cpp
   src/server_routes_shell.cpp
   src/server_routes_dirs.cpp
+  # The bodies that used to live in server_internal.h: the header keeps the
+  # declarations, so a change in here no longer recompiles every route file.
+  src/server_turn.cpp
+  src/server_quickstart.cpp
+  src/server_impl.cpp
   src/errors.cpp
   src/idempotency.cpp
   src/sha256.cpp

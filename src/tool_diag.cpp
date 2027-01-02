@@ -205,7 +205,7 @@ void tool_fail_with(ToolResult* result, const std::string& code, const std::stri
 
   nlohmann::json err = nlohmann::json::object();
   err["code"] = code;
-  err["message"] = message.rfind("error:", 0) == 0 ? message.substr(6) : message;
+  err["message"] = message.rfind("error:", 0) == 0 ? trim(message.substr(6)) : message;
   err["hint"] = the_hint;
   err["retryable"] = (info ? info->retryable : false);
   result->meta["error"] = err;
@@ -231,7 +231,7 @@ void tool_error_finalize(ToolResult* result) {
   result->output = body;
   nlohmann::json err = nlohmann::json::object();
   err["code"] = code;
-  err["message"] = text.substr(6);
+  err["message"] = trim(text.substr(6));
   err["hint"] = hint;
   err["retryable"] = (info ? info->retryable : false);
   result->meta["error"] = err;

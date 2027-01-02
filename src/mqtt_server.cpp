@@ -283,7 +283,7 @@ bool Server::Impl::open_database(const std::string& path, std::string* err) {
       "CREATE INDEX IF NOT EXISTS idx_mqtt_devices_account ON mqtt_devices(account);";
   char* message = nullptr;
   if (sqlite3_exec(db, ddl, nullptr, nullptr, &message) != SQLITE_OK) {
-    *err = std::string("cannot create mqtt_accounts: ") + (message ? message : "unknown");
+    *err = std::string("cannot create mqtt_devices: ") + (message ? message : "unknown");
     if (message) sqlite3_free(message);
     return false;
   }

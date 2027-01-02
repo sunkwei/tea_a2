@@ -121,7 +121,6 @@ struct TurnRunner {
   std::function<const nlohmann::json&()> tools_for_request;
   std::function<long long()> tokens_used;
   std::function<bool(int)> adopt_queued;
-  bool finished = false;
   int budget_tool_calls = 0;
   bool budget_stopped = false;
   /// The approval rules a person allowed for the rest of this turn ("always

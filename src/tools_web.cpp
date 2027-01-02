@@ -22,11 +22,6 @@ namespace tea {
 
 namespace {
 
-std::string strip_trailing_slashes(std::string s) {
-  while (!s.empty() && s.back() == '/') s.pop_back();
-  return s;
-}
-
 /// Join a provider base URL with a web-tool endpoint. `override_path` may be
 /// empty (=> `default_path`), a path relative to api_url, or a full URL.
 std::string tool_endpoint_url(const ProviderInfo& provider, const std::string& override_path,
@@ -323,7 +318,8 @@ bool resolve_web_provider(const ToolContext& ctx, bool want_search, ProviderInfo
 }
 
 /// The provider that serves a web tool call (the turn's own, or the search
-/// provider), with a key configured and budget left - or an error in `result`.
+/// provider), with a key configured - or an error in `result`. The budget is
+/// charged by the caller, once the arguments are known to be good.
 bool web_tool_ready(const ToolContext& ctx, bool want_search, ProviderInfo* wp,
                     bool* via_search, ToolResult* result) {
   std::string err;
@@ -333,11 +329,6 @@ bool web_tool_ready(const ToolContext& ctx, bool want_search, ProviderInfo* wp,
   }
   if (!wp->has_key()) {
     result->output = "error: provider '" + wp->name + "' has no api_key configured";
-    return false;
-  }
-  const std::string budget_error = web_tool_charge(ctx);
-  if (!budget_error.empty()) {
-    result->output = budget_error;
     return false;
   }
   return true;
@@ -429,6 +420,13 @@ ToolResult tool_search(const nlohmann::json& args, const ToolContext& ctx) {
   const std::string url = tool_endpoint_url(wp, wp.search_path, "/v1/tools/search");
   if (url.empty()) {
     result.output = "error: provider '" + wp.name + "' has no usable api_url";
+    return result;
+  }
+  // Charged only now: every check above said "no request was sent", and a
+  // call refused for a bad argument must not cost a web-tool call.
+  const std::string budget_error = web_tool_charge(ctx);
+  if (!budget_error.empty()) {
+    result.output = budget_error;
     return result;
   }
   LOG_INFO("toolkit_search: ", sanitize_for_terminal(query), " (count=", count, ")",
@@ -528,6 +526,13 @@ ToolResult tool_fetch(const nlohmann::json& args, const ToolContext& ctx) {
   const std::string endpoint = tool_endpoint_url(wp, wp.fetch_path, "/v1/tools/fetch");
   if (endpoint.empty()) {
     result.output = "error: provider '" + wp.name + "' has no usable api_url";
+    return result;
+  }
+  // Charged only now: every check above said "no request was sent", and a
+  // call refused for a bad argument must not cost a web-tool call.
+  const std::string budget_error = web_tool_charge(ctx);
+  if (!budget_error.empty()) {
+    result.output = budget_error;
     return result;
   }
   LOG_INFO("toolkit_fetch: ", sanitize_for_terminal(url),

@@ -22,17 +22,6 @@ const char* kBoundary = "----teaaudio7f3c1d";
 
 const char* kTranscriptionPath = "/audio/transcriptions";
 
-std::string strip_trailing_slashes(std::string s) {
-  while (!s.empty() && s.back() == '/') s.pop_back();
-  return s;
-}
-
-bool url_has_path(const std::string& url) {
-  const std::size_t scheme_end = url.find("://");
-  if (scheme_end == std::string::npos) return false;
-  return url.find('/', scheme_end + 3) != std::string::npos;
-}
-
 /// Build the multipart/form-data body the OpenAI transcription API expects:
 /// one part holding the audio, one holding the model name.
 std::string build_multipart(const std::string& wav, const std::string& model) {
@@ -71,8 +60,6 @@ std::string asr_join_endpoint(const std::string& base_url) {
   if (!url_has_path(base)) return base + "/v1" + kTranscriptionPath;
   return base + kTranscriptionPath;
 }
-
-std::string asr_endpoint_url(const AsrConfig& cfg) { return cfg.url; }
 
 namespace {
 

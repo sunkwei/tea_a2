@@ -119,8 +119,6 @@ struct TurnOptions {
 
 /// How much of the stored history actually made it into the model context.
 struct ContextStats {
-  std::size_t kept = 0;
-  std::size_t total = 0;
   long long budget = 0;
   long long used = 0;
   /// Tokens of the whole unsummarised history.
@@ -134,7 +132,6 @@ struct ContextStats {
   /// What the history must fit into after the compaction: a fraction of the
   /// model's max context window (summary included).
   long long target = 0;
-  bool trimmed = false;
 };
 
 struct TurnResult {
@@ -189,7 +186,6 @@ class Agent {
 
   /// Rough token estimate used for history trimming.
   static long long estimate_tokens(const std::string& text);
-  static long long estimate_tokens(const std::vector<Message>& messages);
 
   /// Fold the oldest part of the history into a rolling summary when the context
   /// is about to overflow. Never deletes messages: only advances
@@ -207,12 +203,9 @@ class Agent {
 
   /// Exposed so the HTTP layer can show exactly what the model receives.
   /// `persona_override` replaces the persona block when it is not empty.
-  /// `task_context` describes the queued task this turn works on; when it is
-  /// empty the turn is an ordinary conversation.
   std::string build_system_prompt(const Workspace& workspace, const Session& session,
-                               const std::string& persona_override = std::string(),
-                               const std::string& task_context = std::string(),
-                               const Role* role = nullptr) const;
+                                   const std::string& persona_override = std::string(),
+                                   const Role* role = nullptr) const;
 
   /// The stable region: the memory of the day and the summary of the
   /// compacted history.

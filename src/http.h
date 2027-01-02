@@ -73,7 +73,6 @@ struct HttpResponse {
   std::string effective_url;
   long long elapsed_ms = 0;
   std::string header(const std::string& name) const;  // case-insensitive, first match
-  std::string header_all(const std::string& name) const;
 };
 
 /// Return false to abort the transfer early.
@@ -99,5 +98,18 @@ HttpResponse http_perform_socket(const HttpRequest& req, const HttpChunkCallback
 #ifdef _WIN32
 HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallback& on_chunk);
 #endif
+
+/// The absolute URL a `Location` header points at, resolved against the URL
+/// that answered. Empty when the header is empty.
+inline std::string resolve_redirect_url(const ParsedUrl& base, const std::string& location) {
+  if (location.empty()) return std::string();
+  if (location.find("://") != std::string::npos) return location;
+  std::string origin = base.scheme + "://" + base.host_header();
+  if (location.front() == '/') return origin + location;
+  std::string dir = base.path;
+  const std::size_t slash = dir.rfind('/');
+  dir = (slash == std::string::npos) ? std::string("/") : dir.substr(0, slash + 1);
+  return origin + dir + location;
+}
 
 }  // namespace tea

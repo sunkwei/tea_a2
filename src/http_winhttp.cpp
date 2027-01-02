@@ -58,7 +58,14 @@ bool winhttp_read_timed_out(DWORD code) { return code == ERROR_WINHTTP_TIMEOUT; 
 
 }  // namespace
 
-HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallback& on_chunk) {
+namespace {
+
+/// One request, without following redirects. With `may_redirect` set, an
+/// answer that is a redirect to be followed puts the next URL into
+/// `next_url`, and its body is drained instead of being streamed to
+/// `on_chunk` (the caller's stream belongs to the final answer).
+HttpResponse perform_once(const HttpRequest& req, const HttpChunkCallback& on_chunk,
+                          bool may_redirect, std::string* next_url) {
   HttpResponse res;
   res.effective_url = req.url;
   const int64_t started = now_ms();
@@ -200,6 +207,22 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
                      sizeof(security_flags));
   }
 
+  // WinHTTP follows redirects by itself (its default policy) and would hand the
+  // final answer back under the original URL. This backend follows them itself,
+  // in http_perform_winhttp() below and like the socket backend does, so that
+  // `effective_url` names the URL that really answered and the hop limit is
+  // ours.
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY
+#define WINHTTP_OPTION_REDIRECT_POLICY 88
+#endif
+#ifndef WINHTTP_REDIRECT_POLICY_NEVER
+#define WINHTTP_REDIRECT_POLICY_NEVER 0
+#endif
+  {
+    DWORD policy = WINHTTP_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(handle, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+  }
+
   // Do not let WinHTTP negotiate gzip/deflate: we do not decompress. WinHTTP
   // leaves compression off by default, so this is a belt-and-braces extra that
   // is only available with the newer SDK headers.
@@ -291,6 +314,18 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
     }
   }
 
+  // A redirect that is to be followed (see http_perform_winhttp below).
+  bool redirect = false;
+  if (may_redirect && req.follow_redirects && res.ok &&
+      (res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 ||
+       res.status == 308)) {
+    const std::string location = res.header("location");
+    if (!location.empty()) {
+      *next_url = resolve_redirect_url(url, location);
+      redirect = !next_url->empty();
+    }
+  }
+
   bool aborted = false;
   for (;;) {
     if (winhttp_cancelled(req)) {
@@ -332,7 +367,7 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
           req.body_limit == 0 ? read : (req.body_limit - res.body.size());
       res.body.append(buffer.data(), read < room ? read : room);
     }
-    if (on_chunk && !on_chunk(buffer.data(), buffer.size())) {
+    if (on_chunk && !redirect && !on_chunk(buffer.data(), buffer.size())) {
       aborted = true;
       res.aborted = true;
       break;
@@ -343,6 +378,30 @@ HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallbac
   res.elapsed_ms = now_ms() - started;
   LOG_DEBUG("winhttp: ", req.method, " ", req.url, " -> ", res.status, " in ", res.elapsed_ms,
             "ms bytes=", res.body.size());
+  return res;
+}
+
+}  // namespace
+
+HttpResponse http_perform_winhttp(const HttpRequest& req, const HttpChunkCallback& on_chunk) {
+  // The same rules as the socket backend (http_perform_socket): at most five
+  // hops, and a 303 - or a 301/302 on a POST - becomes a GET without a body.
+  HttpRequest current = req;
+  const int64_t start = now_ms();
+  HttpResponse res;
+  for (int hop = 0; hop <= 5; ++hop) {
+    std::string next;
+    res = perform_once(current, on_chunk, hop < 5, &next);
+    if (next.empty()) break;
+    LOG_DEBUG("winhttp: redirect ", res.status, " -> ", next);
+    current.url = next;
+    if (res.status == 303 ||
+        ((res.status == 301 || res.status == 302) && current.method == "POST")) {
+      current.method = "GET";
+      current.body.clear();
+    }
+  }
+  res.elapsed_ms = now_ms() - start;
   return res;
 }
 

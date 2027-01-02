@@ -377,9 +377,12 @@ bool query_usage(const ProviderInfo& provider, UsageQuota* out) {
 
   std::string err;
   bool ok = false;
-  if (provider.usage_type == "minimax_token_plan") {
+  // The same normalisation usage_type_known() applies when the config is
+  // read: "MiniMax_Token_Plan " must not pass validation and then land here.
+  const std::string type = to_lower(trim(provider.usage_type));
+  if (type == "minimax_token_plan") {
     ok = parse_minimax_token_plan(j, out, &err);
-  } else if (provider.usage_type == "json_fields") {
+  } else if (type == "json_fields") {
     ok = parse_json_fields(j, provider.usage_fields, out, &err);
   } else {
     err = "no parser for usage_type '" + provider.usage_type + "'";

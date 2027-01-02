@@ -102,7 +102,7 @@ void ApiServer::Impl::install_workspace_routes(httplib::Server& svr) {
             handle_workspace_root_11(req, res);
           });
 }
-void ApiServer::Impl::install_workspace_files_routes(httplib::Server& svr) {
+void ApiServer::Impl::install_workspace_data_routes(httplib::Server& svr) {
   // ---- workspace access (the 受限工作区 / 全局 switch) ----------------------
   // `--allow-outside-workspace` used to be a start-up-only decision: changing your
   // mind meant restarting the process (and, if the agent runs headless on a
@@ -331,10 +331,6 @@ void ApiServer::Impl::handle_workspace_bundle_import(const httplib::Request& req
     if (!route_workspace(req, res, &ws, &err)) return;
     if (req.body.empty()) {
       send_error(res, 400, "bad_bundle", "send the .zip file as the body");
-      return;
-    }
-    if (req.body.size() > 256u * 1024u * 1024u) {
-      send_error(res, 413, "too_large", "the bundle must be smaller than 256 MB");
       return;
     }
     BundleImport report;
@@ -736,8 +732,7 @@ void ApiServer::Impl::handle_workspace_root_11(const httplib::Request& req, http
   const Role* role = nullptr;
   const std::string current_role = ws.current_role_id();
   if (!current_role.empty()) role = roles.find(current_role);
-  const std::string prompt = agent.build_system_prompt(ws, session, std::string(),
-                                                      std::string(), role);
+  const std::string prompt = agent.build_system_prompt(ws, session, std::string(), role);
   nlohmann::json j = nlohmann::json::object();
     // The request is three parts: the head (stable), the stable region (the
     // memory of the day, the compact history - it changes once a day and

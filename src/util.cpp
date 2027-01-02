@@ -169,22 +169,6 @@ bool iso8601_to_unix_ms(const std::string& s, int64_t* out_ms) {
   return true;
 }
 
-std::string format_duration_ms(int64_t ms) {
-  if (ms < 1000) return std::to_string(ms) + "ms";
-  if (ms < 60000) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.1fs", static_cast<double>(ms) / 1000.0);
-    return buf;
-  }
-  const int64_t total_s = ms / 1000;
-  const int64_t m = total_s / 60;
-  const int64_t s = total_s % 60;
-  char buf[48];
-  std::snprintf(buf, sizeof(buf), "%lldm%02llds", static_cast<long long>(m),
-                static_cast<long long>(s));
-  return buf;
-}
-
 // The local date and the local clock of the day. The journal is filed by the
 // day the person lived through, and the nightly round fires in their evening
 // - both are local facts, not UTC ones.
@@ -231,10 +215,6 @@ int64_t local_day_start_ms(int64_t unix_ms, int days) {
   const std::time_t start = std::mktime(&tmv);
   if (start == static_cast<std::time_t>(-1)) return 0;
   return static_cast<int64_t>(start) * 1000;
-}
-
-int64_t local_day_end_ms(int64_t unix_ms, int days) {
-  return local_day_start_ms(unix_ms, days + 1);
 }
 
 bool local_day_bounds_ms(const std::string& date, int64_t* start_ms, int64_t* end_ms) {
@@ -290,6 +270,17 @@ std::string trim(const std::string& s) {
   while (b < e && is_ws(static_cast<unsigned char>(s[b]))) ++b;
   while (e > b && is_ws(static_cast<unsigned char>(s[e - 1]))) --e;
   return s.substr(b, e - b);
+}
+
+std::string strip_trailing_slashes(std::string s) {
+  while (!s.empty() && s.back() == '/') s.pop_back();
+  return s;
+}
+
+bool url_has_path(const std::string& url) {
+  const std::size_t scheme_end = url.find("://");
+  if (scheme_end == std::string::npos) return false;
+  return url.find('/', scheme_end + 3) != std::string::npos;
 }
 
 bool starts_with(const std::string& s, const std::string& prefix) {
@@ -358,16 +349,6 @@ std::string truncate_utf8(const std::string& s, size_t max_bytes, bool* truncate
   while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
   if (truncated) *truncated = true;
   return s.substr(0, cut);
-}
-
-std::string truncate_utf8_tail(const std::string& s, size_t max_bytes) {
-  if (s.size() <= max_bytes) return s;
-  size_t cut = s.size() - max_bytes;
-  // The first bytes of the tail may be the continuation of a character that
-  // started before the cut - move forward to the next lead byte so the tail
-  // is whole characters (the continuation bytes are 10xxxxxx).
-  while (cut < s.size() && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) ++cut;
-  return s.substr(cut);
 }
 
 void trim_utf8_edges(std::string* s, bool head) {
@@ -736,19 +717,6 @@ std::string rfc5987_name(const std::string& name) {
   return out;
 }
 
-std::string normalize_base_url(const std::string& url) {
-  std::string base = trim(url);
-  while (!base.empty() && base.back() == '/') base.pop_back();
-  if (base.rfind("http://", 0) != 0 && base.rfind("https://", 0) != 0) return "";
-  return base;
-}
-
-std::string mask_secret(const std::string& secret) {
-  if (secret.empty()) return "";
-  if (secret.size() <= 8) return std::string(secret.size(), '*');
-  return secret.substr(0, 4) + "..." + secret.substr(secret.size() - 4);
-}
-
 // ---------------------------------------------------------------------------
 // base64
 // ---------------------------------------------------------------------------
@@ -839,25 +807,6 @@ std::string random_hex(size_t nbytes) {
   out.reserve(nbytes * 2);
   for (size_t i = 0; i < nbytes * 2; ++i) out.push_back(kHex[dist(rng())]);
   return out;
-}
-
-std::string uuid4() {
-  std::uniform_int_distribution<int> dist(0, 15);
-  std::uniform_int_distribution<int> dist2(8, 11);
-  std::string s;
-  s.reserve(36);
-  for (int i = 0; i < 36; ++i) {
-    if (i == 8 || i == 13 || i == 18 || i == 23) {
-      s.push_back('-');
-    } else if (i == 14) {
-      s.push_back('4');
-    } else if (i == 19) {
-      s.push_back(kHex[dist2(rng())]);
-    } else {
-      s.push_back(kHex[dist(rng())]);
-    }
-  }
-  return s;
 }
 
 std::string make_id(const std::string& prefix) { return prefix + random_hex(6); }
@@ -984,31 +933,6 @@ std::string native_to_utf8(const std::string& s) {
   if (s.empty()) return s;
   if (is_valid_utf8(s)) return s;
   return acp_to_utf8(s);
-}
-
-std::string json_escape(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 16);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      case '\b': out += "\\b"; break;
-      case '\f': out += "\\f"; break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-          out += buf;
-        } else {
-          out += static_cast<char>(c);
-        }
-    }
-  }
-  return out;
 }
 
 std::string sanitize_for_terminal(const std::string& s) {

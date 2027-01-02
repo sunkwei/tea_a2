@@ -582,7 +582,6 @@ class Signal {
   }
 
   void on_message(std::function<void(const json&)> cb) { on_message_ = std::move(cb); }
-  void on_closed(std::function<void()> cb) { on_closed_ = std::move(cb); }
   bool alive() const { return alive_; }
 
  private:
@@ -606,14 +605,12 @@ class Signal {
     }
     alive_ = false;
     log_line("sidecar: the signalling link closed\n");
-    if (on_closed_) on_closed_();
   }
 
   Link link_;
   std::atomic<bool> alive_{false};
   std::mutex out_;
   std::function<void(const json&)> on_message_;
-  std::function<void()> on_closed_;
 };
 
 /// Connect to host:port. The host may be a name ("localhost") or an address.
@@ -896,7 +893,6 @@ int tunnel_main(int argc, char** argv) {
   int desktop_bitrate = 200000;    // bits per second for the H.264 picture
   int desktop_keyint = 30;         // a key frame every this many seconds
   double desktop_fps = 2.0;
-  int desktop_quality = 50;
   // The port the browser opens (the control side only).
   int viewer_port = 9932;
 
@@ -968,7 +964,6 @@ int tunnel_main(int argc, char** argv) {
           "                     before them - the pictures travel as a\n"
           "                     stream and none of them may be lost\n"
           "  --fps <n>         how many pictures a second (default 2)\n"
-          "  --quality <n>     the JPEG quality, 1..100 (default 50)\n"
           "\n"
           "  The broker's address (and its fingerprint, if you want to watch it)\n"
           "  can also be put in %s:\n"
@@ -996,8 +991,6 @@ int tunnel_main(int argc, char** argv) {
     } else if (a == "--fps") {
       desktop_fps = std::atof(next().c_str());
       if (desktop_fps <= 0.0) desktop_fps = 2.0;
-    } else if (a == "--quality") {
-      desktop_quality = std::atoi(next().c_str());
     } else if (a == "--width") {
       desktop_max_width = std::atoi(next().c_str());
     } else if (a == "--bitrate") {

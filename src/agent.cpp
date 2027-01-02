@@ -95,19 +95,4 @@ long long Agent::estimate_tokens(const std::string& text) {
   return total > 0 ? total + 4 : 4;
 }
 
-long long Agent::estimate_tokens(const std::vector<Message>& messages) {
-  long long total = 0;
-  for (std::size_t i = 0; i < messages.size(); ++i) {
-    const Message& m = messages[i];
-    total += estimate_tokens(m.content);
-    total += estimate_tokens(m.reasoning);
-    for (std::size_t k = 0; k < m.tool_calls.size(); ++k) {
-      total += estimate_tokens(m.tool_calls[k].name);
-      total += estimate_tokens(m.tool_calls[k].raw_arguments);
-    }
-    total += 8;
-  }
-  return total;
-}
-
 }  // namespace tea

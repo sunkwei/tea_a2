@@ -72,13 +72,6 @@ class DesktopService {
   using StatusSink = std::function<void(bool locked, const std::string& note)>;
   void set_status_sink(StatusSink sink);
 
-  /// The mouse and the keyboard, from the tunnel. The body is the JSON
-  /// the other side sends ({"events": [...]}) and the answer is the same
-  /// JSON the HTTP interface returns ({"ok": true, "applied": 2, ...}).
-  /// The tunnel sets this.
-  using InputHandler = std::function<std::string(const std::string& body)>;
-  void set_input_handler(InputHandler handler);
-
   /// The paths the HTTP interface answers. They are part of the contract
   /// between the two halves, so both of them use these names.
   static const char* frame_path() { return "/api/desktop/frame"; }

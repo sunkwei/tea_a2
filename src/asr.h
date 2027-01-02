@@ -35,9 +35,6 @@ struct AsrResult {
   long long elapsed_ms = 0;
 };
 
-/// The transcription endpoint for `cfg` (its `url`, already resolved).
-std::string asr_endpoint_url(const AsrConfig& cfg);
-
 /// The endpoint a base url points at: the base plus the standard
 /// `/audio/transcriptions` path. A base that already ends in `/v1` gets the
 /// path appended, a bare host gets `/v1` first - the same rule the chat

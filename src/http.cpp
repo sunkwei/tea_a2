@@ -56,18 +56,6 @@ std::string HttpResponse::header(const std::string& name) const {
   return std::string();
 }
 
-std::string HttpResponse::header_all(const std::string& name) const {
-  const std::string want = to_lower(name);
-  std::string out;
-  for (const auto& h : headers) {
-    if (to_lower(h.name) == want) {
-      if (!out.empty()) out += ", ";
-      out += h.value;
-    }
-  }
-  return out;
-}
-
 ParsedUrl parse_url(const std::string& url) {
   ParsedUrl out;
   const size_t scheme_end = url.find("://");

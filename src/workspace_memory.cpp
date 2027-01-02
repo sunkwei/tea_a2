@@ -1713,7 +1713,8 @@ MemoryLayerRead Workspace::memory_read_layer(const std::string& ref, std::size_t
   const std::string r = trim(ref);
   const std::size_t colon = r.find(':');
   if (colon == std::string::npos) {
-    out.error = "bad ref '" + ref + "': expected conv:<session>, journal:<file> or knowledge:<page>";
+    out.error = "bad ref '" + ref + "': expected conv:<session>, conv-summary:<session>, "
+                  "journal:<file> or knowledge:<page>";
     return out;
   }
   const std::string kind = r.substr(0, colon);
@@ -1724,7 +1725,9 @@ MemoryLayerRead Workspace::memory_read_layer(const std::string& ref, std::size_t
   // whole page - and the piece says where the next one starts.
   if (kind == "journal" && limit > kJournalReadMaxBytes) limit = kJournalReadMaxBytes;
 
-  if (kind == "conv") {
+  // "conv-summary:<id>" is what memory_find gives a hit in a compacted
+  // summary: the same session, read as its summary.
+  if (kind == "conv" || kind == "conv-summary") {
     std::string sid = rest;
     std::size_t index = 0;
     bool want_summary = true;
@@ -2535,9 +2538,6 @@ RecentConversation Workspace::recent_conversation(const RecentQuery& query) cons
   return out;
 }
 
-std::string Workspace::journal_nightly_file() const {
-  return path_join(run_dir_, "journal_nightly.json");
-}
 
 NightlyJournalState Workspace::journal_nightly_state_at(const std::string& run_dir) {
   NightlyJournalState state;
@@ -2583,9 +2583,6 @@ bool Workspace::active_on(const std::string& date) const {
   return false;
 }
 
-bool Workspace::journal_nightly_mark(const NightlyJournalState& state) const {
-  return journal_nightly_mark_at(run_dir_, state);
-}
 
 bool Workspace::journal_nightly_mark_at(const std::string& run_dir,
                                         const NightlyJournalState& state) {

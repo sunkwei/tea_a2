@@ -74,7 +74,7 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
   out->clear();
   Message system;
   system.role = "system";
-  system.content = build_system_prompt(workspace, session, persona_override, task_context, role);
+  system.content = build_system_prompt(workspace, session, persona_override, role);
   system.created_at = now_iso8601();
   out->push_back(system);
 
@@ -223,8 +223,6 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
     for (std::size_t i = first; i < session.messages.size(); ++i) {
       live_cost += message_cost(session.messages[i]);
     }
-    stats->kept = tail.size();
-    stats->total = session.messages.size();
     stats->summary_tokens = estimate_tokens(session.summary);
     stats->budget = budget;
     stats->used = used;
@@ -236,7 +234,6 @@ void Agent::build_context(const Workspace& workspace, const Session& session,
                                             st.compaction_trigger_ratio);
     stats->target = static_cast<long long>(static_cast<double>(max_context) *
                                             st.compaction_target_ratio);
-    stats->trimmed = tail.size() < (session.messages.size() - first);
   }
   for (std::size_t i = 0; i < tail.size(); ++i) out->push_back(tail[i]);
   // A request whose messages are ALL system messages is refused by some
@@ -591,7 +588,8 @@ bool Agent::maybe_compact(Workspace& workspace, Session* session, const std::str
     }
     changed = true;
     probe.clear();
-    build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context);
+    build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context,
+                  role);
     // What the target is about: the compressed context - the summary and the
     // verbatim tail together. The summary is what the older turns cost now.
     const long long total = stats.live_used + stats.summary_tokens;
@@ -621,7 +619,8 @@ bool Agent::maybe_compact(Workspace& workspace, Session* session, const std::str
     if (dropped) {
       changed = true;
       probe.clear();
-      build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context);
+      build_context(workspace, *session, model_info, &probe, &stats, persona_override, task_context,
+                  role);
     }
   }
   if (!changed) return false;

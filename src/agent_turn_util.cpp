@@ -99,7 +99,6 @@ void accumulate_usage(ChatUsage* total, const ChatUsage& part) {
   // Cache hits have to be summed as well, otherwise a multi-iteration turn
   // reports a 0% hit rate even when every single request was a prefix hit.
   total->cached_tokens += part.cached_tokens;
-  total->raw = part.raw;
 }
 nlohmann::json usage_json(const ChatUsage& usage) {
   if (!usage.present) {

@@ -40,9 +40,8 @@ static std::string allowed_roots_line(const Workspace& workspace) {
 }
 
 std::string Agent::build_system_prompt(const Workspace& workspace, const Session& session,
-                                           const std::string& persona_override,
-                                           const std::string& task_context,
-                                           const Role* role) const {
+                                       const std::string& persona_override,
+                                       const Role* role) const {
   const EnvironmentInfo& env = machine_environment();
   const Settings& st = workspace.settings();
   std::ostringstream out;
@@ -218,11 +217,6 @@ std::string Agent::build_system_prompt(const Workspace& workspace, const Session
     out << instructions << "\n";
   }
 
-
-
-  // The queued-task context is per turn as well; it moved to the tail block
-  // with the allow_paths grant (docs/prefix-cache-hit-rate.md D9).
-  (void)task_context;
   return out.str();
 }
 

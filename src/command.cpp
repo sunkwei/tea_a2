@@ -70,21 +70,19 @@ void strip_utf8_bom(std::string* s) {
   }
 }
 
+#ifdef _WIN32
+/// The script file's extension, for the Windows run_command() below (the only
+/// caller). Everything that is not PowerShell is executed by cmd.exe there, and
+/// cmd.exe only runs a batch file when it is named .bat/.cmd: handed a .sh it
+/// silently does nothing and reports exit 0, so the command looks like it
+/// succeeded with empty output. Never let the name come from the requested
+/// shell here - `shell: "sh"` still means a cmd batch on this platform.
 std::string script_extension(const std::string& shell) {
   if (shell == "powershell" || shell == "pwsh") return ".ps1";
-#ifdef _WIN32
-  // Everything else is executed by cmd.exe on Windows (see run_command), and
-  // cmd.exe only runs a batch file when it is named .bat/.cmd: handed a .sh it
-  // silently does nothing and reports exit 0, so the command looks like it
-  // succeeded with empty output. Never let the name come from the requested
-  // shell here - `shell: "sh"` still means a cmd batch on this platform.
   (void)shell;
   return ".cmd";
-#else
-  if (shell == "bash" || shell == "sh") return ".sh";
-  return ".cmd";
-#endif
 }
+#endif
 
 /// Build the script body that is written to a temporary file. Running a script
 /// file instead of passing the command on the command line sidesteps every
@@ -110,7 +108,7 @@ std::string env_line(const std::string& shell, const std::string& name,
     }
     return "$env:" + name + " = '" + quoted + "'\n";
   }
-  if (is_sh || shell == "bash" || shell == "sh") {
+  if (is_sh) {
     std::string quoted;
     for (char c : value) {
       if (c == '\'') quoted += "'\\''";
@@ -356,8 +354,7 @@ CommandResult run_command(const CommandOptions& opts) {
 
   std::string tmp_dir = opts.tmp_dir.empty() ? system_temp_dir() : opts.tmp_dir;
   make_dirs(tmp_dir);
-  const std::string script_path =
-      path_join(tmp_dir, "tea_cmd_" + random_hex(6) + (use_bash ? ".sh" : ".sh"));
+  const std::string script_path = path_join(tmp_dir, "tea_cmd_" + random_hex(6) + ".sh");
 
   std::string body;
   if (opts.utf8_console) {

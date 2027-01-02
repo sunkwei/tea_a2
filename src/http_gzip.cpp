@@ -5,21 +5,10 @@
 #include <cctype>
 #include <cstdlib>
 
+#include "util.h"
+
 namespace tea {
 namespace {
-
-std::string trim(const std::string& s) {
-  std::size_t begin = 0;
-  std::size_t end = s.size();
-  while (begin < end && std::isspace(static_cast<unsigned char>(s[begin]))) ++begin;
-  while (end > begin && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
-  return s.substr(begin, end - begin);
-}
-
-std::string lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 /// The weight of one item of an Accept-Encoding list.
 ///
@@ -37,7 +26,7 @@ bool weight_of(const std::string& params, double* q) {
     if (item.empty()) continue;
     const std::size_t eq = item.find('=');
     if (eq == std::string::npos) continue;   // a flag, not a weight
-    if (lower(trim(item.substr(0, eq))) != "q") continue;
+    if (to_lower(trim(item.substr(0, eq))) != "q") continue;
     const std::string value = trim(item.substr(eq + 1));
     if (value.empty()) return false;
     char* end = nullptr;
@@ -62,7 +51,7 @@ bool accepts_gzip(const std::string& accept_encoding) {
     pos = comma + 1;
     const std::size_t semi = item.find(';');
     const std::string name =
-        lower(trim(semi == std::string::npos ? item : item.substr(0, semi)));
+        to_lower(trim(semi == std::string::npos ? item : item.substr(0, semi)));
     const std::string params = semi == std::string::npos ? std::string() : item.substr(semi + 1);
     double q = 1.0;
     if (!weight_of(params, &q)) continue;   // a broken weight is not a permission
@@ -80,7 +69,7 @@ bool accepts_gzip(const std::string& accept_encoding) {
 bool content_type_compressible(const std::string& content_type) {
   const std::size_t semi = content_type.find(';');
   const std::string mime =
-      lower(trim(semi == std::string::npos ? content_type : content_type.substr(0, semi)));
+      to_lower(trim(semi == std::string::npos ? content_type : content_type.substr(0, semi)));
   if (mime.empty()) return false;
   // A live stream is compressed by the stream itself: the frames have to
   // leave as they come, and a body that only exists at the end would be

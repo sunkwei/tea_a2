@@ -341,7 +341,7 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (yhas(node, "memory_recent_chars"))
     s.memory_recent_chars =
         static_cast<int>(yint(node, "memory_recent_chars", s.memory_recent_chars));
-  if (yhas(node, "reasoning_effort")) s.reasoning_effort = ystr(node, "reasoning_effort", s.reasoning_effort);
+  if (yhas(node, "reasoning_effort")) s.reasoning_effort = trim(ystr(node, "reasoning_effort", s.reasoning_effort));
   if (yhas(node, "temperature")) s.temperature = ydouble(node, "temperature", s.temperature);
   if (yhas(node, "top_p")) s.top_p = ydouble(node, "top_p", s.top_p);
   if (yhas(node, "frequency_penalty"))
@@ -351,7 +351,7 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (yhas(node, "top_k")) s.top_k = static_cast<int>(yint(node, "top_k", s.top_k));
   if (yhas(node, "seed")) s.seed = yint(node, "seed", s.seed);
   if (yhas(node, "max_tokens")) s.max_tokens = yint(node, "max_tokens", s.max_tokens);
-  if (yhas(node, "http_engine")) s.http_engine = ystr(node, "http_engine", s.http_engine);
+  if (yhas(node, "http_engine")) s.http_engine = trim(ystr(node, "http_engine", s.http_engine));
   if (yhas(node, "command_timeout_ms"))
     s.command_timeout_ms = static_cast<int>(yint(node, "command_timeout_ms", s.command_timeout_ms));
   if (yhas(node, "http_connect_timeout_ms"))
@@ -367,8 +367,8 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (yhas(node, "web_tool_max_calls_per_turn"))
     s.web_tool_max_calls_per_turn =
         static_cast<int>(yint(node, "web_tool_max_calls_per_turn", s.web_tool_max_calls_per_turn));
-  if (yhas(node, "fleet_url")) s.fleet_url = ystr(node, "fleet_url", s.fleet_url);
-  if (yhas(node, "fleet_token")) s.fleet_token = ystr(node, "fleet_token", s.fleet_token);
+  if (yhas(node, "fleet_url")) s.fleet_url = trim(ystr(node, "fleet_url", s.fleet_url));
+  if (yhas(node, "fleet_token")) s.fleet_token = trim(ystr(node, "fleet_token", s.fleet_token));
   if (yhas(node, "allow_outside_workspace"))
     s.allow_outside_workspace = ybool(node, "allow_outside_workspace", s.allow_outside_workspace);
   if (yhas(node, "stream")) s.stream = ybool(node, "stream", s.stream);
@@ -385,9 +385,9 @@ void apply_settings(Settings& s, const YAML::Node& node,
   if (yhas(node, "stream_include_usage"))
     s.stream_include_usage = ybool(node, "stream_include_usage", s.stream_include_usage);
   if (yhas(node, "utf8_console")) s.utf8_console = ybool(node, "utf8_console", s.utf8_console);
-  if (yhas(node, "shell")) s.shell = ystr(node, "shell", s.shell);
+  if (yhas(node, "shell")) s.shell = trim(ystr(node, "shell", s.shell));
   if (yhas(node, "system_prompt")) s.system_prompt = ystr(node, "system_prompt", s.system_prompt);
-  if (yhas(node, "role")) s.role = ystr(node, "role", s.role);
+  if (yhas(node, "role")) s.role = trim(ystr(node, "role", s.role));
   if (yhas(node, "tool_output_max_lines"))
     s.tool_output_max_lines = static_cast<int>(yint(node, "tool_output_max_lines", s.tool_output_max_lines));
   if (yhas(node, "enable_compaction"))
@@ -619,7 +619,7 @@ bool AppConfig::load(const std::string& config_path, const std::string& tea_home
             mi.supports_vision = ybool(mn, "supports_vision", false);
             mi.supports_reasoning = ybool(mn, "supports_reasoning", false);
             mi.supports_tools = ybool(mn, "supports_tools", true);
-            mi.reasoning_effort = ystr(mn, "reasoning_effort", "auto");
+            mi.reasoning_effort = trim(ystr(mn, "reasoning_effort", "auto"));
             mi.note = ystr(mn, "note");
             if (yhas(mn, "extra_body")) {
               const YAML::Node extra = mn["extra_body"];

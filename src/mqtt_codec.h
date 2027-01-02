@@ -133,7 +133,6 @@ struct ConnectInfo {
   std::string will_payload;
   std::string user;
   std::string password;
-  bool clean_session() const { return (flags & 0x02) != 0; }
   bool has_will() const { return (flags & 0x04) != 0; }
   bool will_retain() const { return (flags & 0x20) != 0; }
 };
@@ -283,11 +282,6 @@ inline std::string make_puback(uint16_t packet_id) {
   body.push_back(static_cast<char>((packet_id >> 8) & 0xff));
   body.push_back(static_cast<char>(packet_id & 0xff));
   return frame(static_cast<uint8_t>(PUBACK << 4), body);
-}
-
-inline bool parse_packet_id(const std::string& body, uint16_t* packet_id) {
-  size_t pos = 0;
-  return read_u16(body, &pos, packet_id);
 }
 
 inline std::string make_pingreq() { return frame(static_cast<uint8_t>(PINGREQ << 4), std::string()); }

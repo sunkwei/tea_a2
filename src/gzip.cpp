@@ -10,13 +10,6 @@
 namespace tea {
 namespace {
 
-/// The gzip container: 10-byte header, raw deflate, 8-byte trailer.
-///   magic (1f 8b) | method (08 = deflate) | flags | mtime (4) | xfl | os
-/// We write no name and no timestamp: the file is machine-written and the
-/// mtime lives in the filesystem anyway.
-const unsigned char kGzipHeader[10] = {0x1f, 0x8b, 0x08, 0x00, 0x00,
-                                       0x00, 0x00, 0x00, 0x00, 0xff};
-
 /// The smallest valid deflate stream: one final, empty fixed-Huffman block.
 const unsigned char kEmptyDeflate[2] = {0x03, 0x00};
 
@@ -27,12 +20,8 @@ uint32_t read_le32(const std::string& data, std::size_t at) {
          (static_cast<uint32_t>(static_cast<unsigned char>(data[at + 3])) << 24);
 }
 
-void append_le32(std::string* out, uint32_t v) {
-  out->push_back(static_cast<char>(v & 0xff));
-  out->push_back(static_cast<char>((v >> 8) & 0xff));
-  out->push_back(static_cast<char>((v >> 16) & 0xff));
-  out->push_back(static_cast<char>((v >> 24) & 0xff));
-}
+using detail::append_le32;
+using detail::kGzipHeader;
 
 }  // namespace
 

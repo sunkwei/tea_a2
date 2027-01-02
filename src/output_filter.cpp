@@ -11,7 +11,7 @@
 namespace tea {
 namespace {
 
-enum class Kind { Generic, Build, Test, Diff };
+enum class Kind { Generic, Build, Test };
 
 bool has_any(const std::string& haystack, const char* const* needles, std::size_t count) {
   for (std::size_t i = 0; i < count; ++i) {
@@ -30,10 +30,8 @@ Kind classify_command(const std::string& command) {
       "ctest", "pytest", "go test", "cargo test", "npm test", "npm run test",
       "jest", "mocha", "dotnet test", "python -m unittest", "phpunit", "make test",
       "make check", "vitest"};
-  static const char* const kDiff[] = {"git diff", "git log", "git show", "git status"};
   if (has_any(c, kBuild, sizeof(kBuild) / sizeof(kBuild[0]))) return Kind::Build;
   if (has_any(c, kTest, sizeof(kTest) / sizeof(kTest[0]))) return Kind::Test;
-  if (has_any(c, kDiff, sizeof(kDiff) / sizeof(kDiff[0]))) return Kind::Diff;
   return Kind::Generic;
 }
 

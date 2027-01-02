@@ -60,6 +60,7 @@ nlohmann::json read_json_file(const std::string& path, bool* ok) {
 
 /// The session id behind a session file name ("<id>.json" or "<id>.json.gz").
 std::string session_id_from_file(const std::string& name) {
+  if (name == "index.json") return std::string();
   if (name.size() > 8 && name.compare(name.size() - 8, 8, ".json.gz") == 0) {
     return name.substr(0, name.size() - 8);
   }
@@ -511,6 +512,7 @@ BundleExport export_workspace_bundle(const Workspace& ws, const BundleLimits& li
   counts["trajectories"] = out.trajectories;
   counts["images"] = out.images;
   counts["notes"] = notes;
+  out.notes = notes;
   manifest["counts"] = counts;
 
   writer.add(kManifestName, dump_json(manifest, 2) + "\n", true);

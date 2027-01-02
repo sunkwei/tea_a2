@@ -261,27 +261,7 @@ constexpr int kInterruptWaitMs = 15000;
 
 /// Split a `data:<mime>;base64,<payload>` URL. Also accepts a bare base64
 /// payload (the UI always sends the full URL, but curl users often do not).
-inline bool decode_image_payload(const std::string& raw, std::string* bytes, std::string* err) {
-  std::string payload = trim(raw);
-  const std::string marker = ";base64,";
-  if (starts_with(payload, "data:")) {
-    const std::size_t at = payload.find(marker);
-    if (at == std::string::npos) {
-      *err = "image data URL must be base64-encoded (expected ';base64,')";
-      return false;
-    }
-    payload = payload.substr(at + marker.size());
-  }
-  if (payload.empty()) {
-    *err = "image payload is empty";
-    return false;
-  }
-  if (!base64_decode(payload, bytes)) {
-    *err = "image payload is not valid base64";
-    return false;
-  }
-  return true;
-}
+bool decode_image_payload(const std::string& raw, std::string* bytes, std::string* err);
 
 
 /// The header that carries the request's id from the caller to the answer.
@@ -348,39 +328,11 @@ inline void send_json(httplib::Response& res, const nlohmann::json& body, int st
 /// An error plus extra top-level fields the caller needs to recover from it
 /// (a 409 from a chunked upload carries how many bytes the far end really
 /// has, so the client knows where to continue).
-inline void send_error(httplib::Response& res, int status, const std::string& code,
-                const std::string& message, const nlohmann::json& extra) {
-  nlohmann::json body = nlohmann::json::object();
-  nlohmann::json error = nlohmann::json::object();
-  error["code"] = code;
-  error["message"] = message;
-  const ErrorInfo* info = error_info(code, status);
-  if (info != nullptr) {
-    error["retryable"] = info->retryable;
-    if (info->hint != nullptr && *info->hint != '\0') error["hint"] = info->hint;
-    // "Come back later" needs to say when. 429 always does.
-    if (info->retry_after > 0) {
-      res.set_header("Retry-After", std::to_string(info->retry_after));
-    }
-  }
-  const std::string req_id = response_request_id(res);
-  if (!req_id.empty()) {
-    error["request_id"] = req_id;
-    body["request_id"] = req_id;
-  }
-  body["error"] = error;
-  if (extra.is_object()) {
-    for (auto it = extra.begin(); it != extra.end(); ++it) {
-      if (it.key() != "error" && it.key() != "request_id") body[it.key()] = it.value();
-    }
-  }
-  send_json(res, body, status);
-}
+void send_error(httplib::Response& res, int status, const std::string& code,
+                const std::string& message, const nlohmann::json& extra);
 
-inline void send_error(httplib::Response& res, int status, const std::string& code,
-                const std::string& message) {
-  send_error(res, status, code, message, nlohmann::json::object());
-}
+void send_error(httplib::Response& res, int status, const std::string& code,
+                const std::string& message);
 
 
 // ---------------------------------------------------------------------------
@@ -428,29 +380,7 @@ inline void add_vary(httplib::Response& res, const std::string& token) {
 ///
 /// This runs for every answer (the post-routing hook), so it has to leave
 /// the answer alone whenever it is not sure.
-inline void gzip_answer(const httplib::Request& req, httplib::Response& res) {
-  if (res.body.empty()) return;                      // nothing to compress
-  if (res.has_header("Content-Encoding")) return;   // it is coded already
-  if (res.has_header("Transfer-Encoding")) return;  // a streamed body
-  const std::string type = res.get_header_value("Content-Type");
-  if (!content_type_compressible(type)) return;
-  if (!accepts_gzip(req.get_header_value("Accept-Encoding"))) return;
-  // A body that is not the whole answer (something streams behind it) must
-  // not be compressed: the length in the header would not match the bytes.
-  const std::string length = res.get_header_value("Content-Length");
-  if (!length.empty() && length != std::to_string(res.body.size())) return;
-  std::string packed;
-  std::string err;
-  if (!gzip_compress(res.body, &packed, &err)) {
-    LOG_WARN("server: cannot compress the answer: ", err);
-    return;
-  }
-  if (packed.size() >= res.body.size()) return;   // no gain: keep it plain
-  res.set_content(std::move(packed), type);
-  res.set_header("Content-Encoding", "gzip");
-  replace_header(res, "Content-Length", std::to_string(res.body.size()));
-  add_vary(res, "Accept-Encoding");
-}
+void gzip_answer(const httplib::Request& req, httplib::Response& res);
 
 
 /// The gzip side of a live stream: the compressor, and the flag that says the
@@ -469,32 +399,10 @@ struct GzipStreamState {
 /// watchable over a slow link.
 class GzipSink {
  public:
-  GzipSink(httplib::DataSink& out, GzipStreamState& state) : out_(out), state_(state) {
-    sink_.write = [this](const char* data, std::size_t len) {
-      if (state_.closed) return false;
-      std::string packed;
-      if (!state_.stream.write(data, len, &packed)) return false;
-      if (packed.empty()) return true;
-      return out_.write(packed.data(), packed.size());
-    };
-    sink_.is_writable = [this] { return !state_.closed && out_.is_writable(); };
-    // The end of the body is the end of the gzip stream: the trailer has to
-    // go out before the body is closed, or the reader gets a broken file.
-    sink_.done = [this] {
-      if (!state_.closed) {
-        state_.closed = true;
-        std::string packed;
-        if (!state_.stream.finish(&packed) ||
-            (packed.size() > 0 && !out_.write(packed.data(), packed.size()))) {
-          LOG_WARN("server: the gzip stream did not end cleanly");
-        }
-      }
-      out_.done();
-    };
-  }
+  GzipSink(httplib::DataSink& out, GzipStreamState& state);
 
   /// The sink the provider writes into.
-  httplib::DataSink& sink() { return sink_; }
+  httplib::DataSink& sink();
 
  private:
   httplib::DataSink& out_;
@@ -543,95 +451,32 @@ inline thread_local IdempotencyContext* g_idempotency = nullptr;
 class IdempotencyContext {
  public:
   IdempotencyContext(IdempotencyStore* store, const std::string& key,
-                      const std::string& fingerprint, httplib::Response& res)
-      : store_(store), key_(key), fingerprint_(fingerprint), res_(res) {
-    if (store_ == nullptr || key_.empty()) {
-      store_ = nullptr;
-      return;
-    }
-    // The lock is held until the context is destroyed: the whole "look, do
-    // the work, remember" sequence has to be one.
-    lock_.reset(new std::lock_guard<std::mutex>(store_->mutex()));
-    previous_ = g_idempotency;
-    g_idempotency = this;
-    IdempotencyRecord remembered;
-    if (!store_->load(key_, &remembered)) return;      // nothing known yet
-    if (remembered.fingerprint != fingerprint_) {
-      // The same key, a different question. That is a mistake, not a retry:
-      // answering it would give the caller somebody else's answer.
-      send_error(res_, 409, "idempotency_conflict",
-                 "this idempotency key was already used for a different request");
-      done_ = true;
-      return;
-    }
-    replay_body_ = remembered.body;
-    replay_status_ = remembered.status;
-    if (!remembered.turn_id.empty()) {
-      // The same question, and the answer was a turn: the turn it started is
-      // what the caller gets. Whether that turn is still alive is the
-      // caller's business (it knows what a turn is) - the route decides:
-      // a turn that died with the server has to be done again.
-      replay_turn_id_ = remembered.turn_id;
-      return;
-    }
-    if (!remembered.body.empty()) {
-      // The same question, and the answer was a plain answer: the same
-      // answer, without doing the work again.
-      res_.status = remembered.status;
-      res_.set_header("Access-Control-Allow-Origin", "*");
-      res_.set_header("Cache-Control", "no-store");
-      res_.set_content(remembered.body, "application/json; charset=utf-8");
-      done_ = true;
-      return;
-    }
-  }
+                      const std::string& fingerprint, httplib::Response& res);
 
   /// The remembered answer (empty when there is none).
-  const std::string& replay_body() const { return replay_body_; }
-  int replay_status() const { return replay_status_; }
+  const std::string& replay_body() const;
+  int replay_status() const;
 
-  ~IdempotencyContext() {
-    if (g_idempotency == this) g_idempotency = previous_;
-  }
+  ~IdempotencyContext();
 
   /// True when the answer is already known and has been sent (replayed), or
   /// when the request conflicts with an earlier one. The caller must stop.
-  bool done() const { return done_; }
+  bool done() const;
 
   /// The turn an earlier request with this key started (the stream path).
-  const std::string& replay_turn_id() const { return replay_turn_id_; }
+  const std::string& replay_turn_id() const;
 
   /// The turn this request started. The answer itself is remembered by
   /// `send_json` (which knows the body), so this only notes the turn.
-  void remember_turn(const std::string& turn_id) { turn_id_ = turn_id; }
+  void remember_turn(const std::string& turn_id);
 
   /// Remember the turn of a request whose answer was a **stream**: there is
   /// no body to remember, only the turn a retry has to follow.
-  void save_turn(const std::string& turn_id) {
-    if (store_ == nullptr || key_.empty() || saved_) return;
-    turn_id_ = turn_id;
-    IdempotencyRecord record;
-    record.fingerprint = fingerprint_;
-    record.turn_id = turn_id;
-    record.created_ms = now_ms();
-    store_->save(key_, record);
-    saved_ = true;
-  }
+  void save_turn(const std::string& turn_id);
 
   /// The answer of this request. Called by `send_json` before the answer
   /// goes out.
-  void record(int status, const std::string& body) {
-    if (store_ == nullptr || key_.empty() || saved_) return;
-    if (status < 200 || status >= 300) return;   // a failed attempt may be retried
-    IdempotencyRecord record;
-    record.fingerprint = fingerprint_;
-    record.status = status;
-    record.body = body;
-    record.turn_id = turn_id_;
-    record.created_ms = now_ms();
-    store_->save(key_, record);
-    saved_ = true;
-  }
+  void record(int status, const std::string& body);
 
  private:
   IdempotencyStore* store_ = nullptr;
@@ -814,46 +659,7 @@ inline bool json_bool(const nlohmann::json& j, const char* key, bool def = false
 /// TurnBudget::tightened_by), so the values are only checked for shape here.
 /// A key nobody knows is an error, never a silent no-op - the same rule the
 /// model knobs follow.
-inline bool parse_turn_limits(const nlohmann::json& body, TurnBudget* out, std::string* err) {
-  out->max_iterations = 0;
-  out->max_wall_ms = 0;
-  out->max_tool_calls = 0;
-  out->max_total_tokens = 0;
-  auto it = body.find("limits");
-  if (it == body.end() || it->is_null()) return true;
-  if (!it->is_object()) {
-    *err = "'limits' must be an object (max_iterations, max_wall_ms, max_tool_calls, max_total_tokens)";
-    return false;
-  }
-  static const char* const kKeys[] = {"max_iterations", "max_wall_ms", "max_tool_calls",
-                                      "max_total_tokens"};
-  for (nlohmann::json::const_iterator k = it->begin(); k != it->end(); ++k) {
-    const std::string key = k.key();
-    bool known = false;
-    for (std::size_t i = 0; i < sizeof(kKeys) / sizeof(kKeys[0]); ++i) {
-      if (key == kKeys[i]) { known = true; break; }
-    }
-    if (!known) {
-      *err = "unknown budget key '" + key + "' (known: max_iterations, max_wall_ms, "
-             "max_tool_calls, max_total_tokens)";
-      return false;
-    }
-    if (!k.value().is_number_integer()) {
-      *err = "'" + key + "' must be a whole number";
-      return false;
-    }
-    const long long value = k.value().get<long long>();
-    if (value < 0) {
-      *err = "'" + key + "' must not be negative";
-      return false;
-    }
-    if (key == "max_iterations") out->max_iterations = static_cast<int>(value);
-    else if (key == "max_wall_ms") out->max_wall_ms = static_cast<int>(value);
-    else if (key == "max_tool_calls") out->max_tool_calls = static_cast<int>(value);
-    else out->max_total_tokens = value;
-  }
-  return true;
-}
+bool parse_turn_limits(const nlohmann::json& body, TurnBudget* out, std::string* err);
 
 
 /// A NUL byte in the first chunk means "this is not text". The same rule the
@@ -869,29 +675,7 @@ inline bool looks_binary(const std::string& text) {
 /// user can tune. The "has_" flags say whether a value was set at all -
 /// "not set" and "set to zero" are different things for a sampling knob
 /// (an unset knob stays out of the request, a zero one does not).
-inline nlohmann::json model_info_to_json(const ModelInfo& m) {
-  nlohmann::json j = nlohmann::json::object();
-  j["max_context_tokens"] = m.max_context_tokens;
-  j["max_output_tokens"] = m.max_output_tokens;
-  j["supports_tools"] = m.supports_tools;
-  j["supports_reasoning"] = m.supports_reasoning;
-  j["supports_vision"] = m.supports_vision;
-  j["reasoning_effort"] = m.reasoning_effort;
-  j["has_temperature"] = m.has_temperature;
-  j["temperature"] = m.temperature;
-  j["has_top_p"] = m.has_top_p;
-  j["top_p"] = m.top_p;
-  j["has_top_k"] = m.has_top_k;
-  j["top_k"] = m.top_k;
-  j["has_frequency_penalty"] = m.has_frequency_penalty;
-  j["frequency_penalty"] = m.frequency_penalty;
-  j["has_presence_penalty"] = m.has_presence_penalty;
-  j["presence_penalty"] = m.presence_penalty;
-  j["has_seed"] = m.has_seed;
-  j["seed"] = m.seed;
-  j["note"] = m.note;
-  return j;
-}
+nlohmann::json model_info_to_json(const ModelInfo& m);
 
 
 /// Apply the fields a request carries to a model.
@@ -899,119 +683,7 @@ inline nlohmann::json model_info_to_json(const ModelInfo& m) {
 /// A field the request does not carry is left alone: a partial request must
 /// not silently reset it. A `null` clears a value that was set - that is how
 /// the settings page says "do not send a temperature any more".
-inline bool apply_model_json(const nlohmann::json& e, ModelInfo* m, std::string* err) {
-  if (!e.is_object()) {
-    if (err) *err = "a model must be an object";
-    return false;
-  }
-  const std::string name = m->name.empty() ? std::string("?") : m->name;
-  if (e.contains("max_context_tokens")) {
-    m->max_context_tokens = json_int(e, "max_context_tokens", 0);
-  }
-  if (e.contains("max_output_tokens")) {
-    m->max_output_tokens = json_int(e, "max_output_tokens", 0);
-  }
-  if (m->max_context_tokens < 0 || m->max_output_tokens < 0 ||
-      m->max_context_tokens > 100000000LL || m->max_output_tokens > 100000000LL) {
-    if (err) *err = "model '" + name + "' has an implausible token limit";
-    return false;
-  }
-  if (e.contains("supports_tools")) {
-    m->supports_tools = json_bool(e, "supports_tools", true);
-  }
-  if (e.contains("supports_reasoning")) {
-    m->supports_reasoning = json_bool(e, "supports_reasoning", false);
-  }
-  if (e.contains("supports_vision")) {
-    m->supports_vision = json_bool(e, "supports_vision", false);
-  }
-  if (e.contains("reasoning_effort")) {
-    const std::string v = trim(json_string(e, "reasoning_effort", "auto"));
-    m->reasoning_effort = v.empty() ? "auto" : v;
-  }
-  if (e.contains("note")) {
-    m->note = trim(json_string(e, "note"));
-  }
-  // The sampling knobs. `null` => not set any more (the field leaves the
-  // request); a number => set it.
-  struct NumField {
-    const char* key;
-    bool* has;
-    double* value;
-    double lo;
-    double hi;
-    const char* range;  // how the range reads in the error message
-  };
-  const NumField nums[] = {
-      {"temperature", &m->has_temperature, &m->temperature, 0.0, 2.0, "0 and 2"},
-      {"top_p", &m->has_top_p, &m->top_p, 0.0, 1.0, "0 and 1"},
-      {"frequency_penalty", &m->has_frequency_penalty, &m->frequency_penalty, -2.0, 2.0, "-2 and 2"},
-      {"presence_penalty", &m->has_presence_penalty, &m->presence_penalty, -2.0, 2.0, "-2 and 2"},
-  };
-  for (std::size_t i = 0; i < sizeof(nums) / sizeof(nums[0]); ++i) {
-    const NumField& f = nums[i];
-    if (!e.contains(f.key)) continue;
-    const nlohmann::json& v = e[f.key];
-    if (v.is_null()) {
-      *f.has = false;
-      continue;
-    }
-    if (!v.is_number()) {
-      if (err) *err = "model '" + name + "': " + f.key + " must be a number";
-      return false;
-    }
-    const double d = json_double(e, f.key, f.lo);
-    if (d < f.lo || d > f.hi) {
-      if (err) {
-        *err = "model '" + name + "': " + f.key + " must be between " + f.range;
-      }
-      return false;
-    }
-    *f.has = true;
-    *f.value = d;
-  }
-  if (e.contains("top_k")) {
-    const nlohmann::json& v = e["top_k"];
-    if (v.is_null()) {
-      m->has_top_k = false;
-      m->top_k = 0;
-    } else {
-      if (!v.is_number()) {
-        if (err) *err = "model '" + name + "': top_k must be a number";
-        return false;
-      }
-      const int64_t k = json_int(e, "top_k", 0);
-      if (k < 0 || k > 1000000) {
-        if (err) *err = "model '" + name + "': top_k must be between 0 and 1000000";
-        return false;
-      }
-      // top_k: 0 would mean "no token at all", so it is the same as "not
-      // set": the field stays out of the request and out of the file.
-      m->has_top_k = k > 0;
-      m->top_k = static_cast<int>(k);
-    }
-  }
-  if (e.contains("seed")) {
-    const nlohmann::json& v = e["seed"];
-    if (v.is_null()) {
-      m->has_seed = false;
-      m->seed = 0;
-    } else {
-      if (!v.is_number()) {
-        if (err) *err = "model '" + name + "': seed must be a number";
-        return false;
-      }
-      const int64_t sd = json_int(e, "seed", 0);
-      if (sd < 0 || sd > 2147483647LL) {
-        if (err) *err = "model '" + name + "': seed must be between 0 and 2147483647";
-        return false;
-      }
-      m->has_seed = true;
-      m->seed = sd;
-    }
-  }
-  return true;
-}
+bool apply_model_json(const nlohmann::json& e, ModelInfo* m, std::string* err);
 
 
 /// One model, as the settings page needs it: the name, the configuration
@@ -1192,148 +864,37 @@ struct ChatTurn {
   /// in the buffer, and a caller that comes back later is exactly who should
   /// read them. Only the number of readers is capped - each one pins an HTTP
   /// worker thread for as long as it lives.
-  bool add_subscriber(bool replay_only = false) {
-    std::lock_guard<std::mutex> lock(mu);
-    if (!replay_only && closed) return false;
-    if (subscribers >= max_subscribers_per_turn()) return false;
-    ++subscribers;
-    return true;
-  }
+  bool add_subscriber(bool replay_only = false);
 
-  void remove_subscriber() {
-    std::lock_guard<std::mutex> lock(mu);
-    if (subscribers > 0) --subscribers;
-  }
+  void remove_subscriber();
 
-  int subscriber_count() const {
-    std::lock_guard<std::mutex> lock(mu);
-    return subscribers;
-  }
+  int subscriber_count() const;
 
   /// How much replay memory this turn holds. The server keeps the sum of the
   /// finished handles under a ceiling (see kTurnHandleTotalBytes).
-  std::size_t buffered_bytes() const {
-    std::lock_guard<std::mutex> lock(mu);
-    return log_bytes;
-  }
+  std::size_t buffered_bytes() const;
 
-  ~ChatTurn() {
-    if (worker.joinable()) worker.join();
-  }
+  ~ChatTurn();
 
-  void emit_event(const nlohmann::json& event) {
-    nlohmann::json stamped = event;
-    std::string frame;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      // The sequence number is what makes a reconnect lossless: the client tells
-      // us the last one it saw and we replay everything after it.
-      stamped["seq"] = next_seq++;
-      // The id of the request that started the turn: one string ties a frame
-      // to the call, to the log and to the audit trail.
-      if (!request_id.empty()) stamped["request_id"] = request_id;
-      // The turn itself: a client that follows a stream learns which turn it
-      // is watching (and can then ask for its status).
-      if (!turn_id.empty()) stamped["turn_id"] = turn_id;
-      frame = "data: " + dump_json(stamped) + "\n\n";
-      log.push_back(frame);
-      log_bytes += frame.size();
-      // One turn cannot grow without bound: a long agent run streams a lot of
-      // text. Drop the oldest frames once the cap is hit; `log_dropped` turns
-      // that into an explicit resync for whoever asks for them.
-      while (log_bytes > kTurnLogMaxBytes && log.size() > 1) {
-        log_bytes -= log.front().size();
-        log.pop_front();
-        ++log_base;
-        ++log_dropped;
-      }
-    }
-    cv.notify_all();
-  }
+  void emit_event(const nlohmann::json& event);
 
-  void close() {
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      closed = true;
-      // The worker ended without a frame that says how: the turn was stopped
-      // on purpose, or it broke. Say which - "the turn ended" is not an answer.
-      if (state == "running") state = cancel.load() ? "stopped" : "failed";
-    }
-    cv.notify_all();
-  }
+  void close();
 
-  bool finished() const {
-    std::lock_guard<std::mutex> lock(mu);
-    return closed;
-  }
+  bool finished() const;
 
   /// What GET /api/chat/turn reports. `running` is the only field the UI needs in
   /// order to decide whether to re-attach; the rest explains the replay window.
-  nlohmann::json status_json() const {
-    std::lock_guard<std::mutex> lock(mu);
-    nlohmann::json j = nlohmann::json::object();
-    j["running"] = !closed;
-    j["turn_id"] = turn_id;
-    j["session_id"] = session_id;
-    j["workspace_id"] = workspace_id;
-    j["started_at"] = started_at;
-    j["last_seq"] = next_seq - 1;
-    j["oldest_seq"] = log_base;
-    j["buffered"] = static_cast<long long>(log.size());
-    j["dropped"] = log_dropped;
-    // How many browsers are watching right now. The UI shows it so "someone
-    // else is following this turn" is visible instead of guessed.
-    j["subscribers"] = subscribers;
-    return j;
-  }
+  nlohmann::json status_json() const;
 
   /// Watch the frames as they go by. The one that says how the turn ended
   /// decides the state and fills in the outcome, so the status endpoint can
   /// answer "how did it go?" without replaying the stream.
-  void observe_event(const nlohmann::json& event) {
-    const std::string type = event.value("type", std::string());
-    if (type == "budget") {
-      // The budget notice comes before the final frame; the `done` frame that
-      // follows carries stop_reason "budget" and decides the state for good.
-      std::lock_guard<std::mutex> lock(mu);
-      if (state == "running") state = "budget";
-      return;
-    }
-    if (type != "done" && type != "error" && type != "stopped") return;
-    std::lock_guard<std::mutex> lock(mu);
-    outcome = event;
-    if (type == "error") {
-      state = "failed";
-    } else if (type == "stopped") {
-      state = "stopped";
-    } else if (event.value("stop_reason", std::string()) == "budget") {
-      state = "budget";
-    } else if (event.value("repeated_output", false)) {
-      // The model went in circles and the guard stopped it: stopped, not done.
-      state = "stopped";
-    } else {
-      state = "done";
-    }
-  }
+  void observe_event(const nlohmann::json& event);
 
   /// The files this turn actually changed, taken from the audit trail. Read
   /// from disk and **outside** the lock: the recorder writes that file, and
   /// the worker needs this mutex for every frame it emits.
-  nlohmann::json changed_files() const {
-    nlohmann::json out = nlohmann::json::array();
-    if (trajectory_path.empty()) return out;
-    std::vector<nlohmann::json> records;
-    std::string err;
-    if (!load_trajectories(trajectory_path, &records, &err)) return out;
-    for (std::size_t i = 0; i < records.size(); ++i) {
-      if (records[i].value("turn_id", std::string()) != turn_id) continue;
-      if (records[i].contains("files_changed") && records[i]["files_changed"].is_array()) {
-        out = records[i]["files_changed"];
-      }
-      break;
-    }
-    return out;
-  }
+  nlohmann::json changed_files() const;
 
   /// One approval this turn is waiting for: the action is held at the gate
   /// until a person decides it. See approval.h.
@@ -1357,186 +918,26 @@ struct ChatTurn {
   /// returns what they decided. No answer before the deadline => kTimeout;
   /// the turn being stopped => kCancelled. Either way the action does not
   /// run.
-  ApprovalOutcome await_approval(const ApprovalRequest& request) {
-    auto pending = std::make_shared<PendingApproval>();
-    pending->approval_id = request.approval_id;
-    pending->tool = request.tool;
-    pending->rule_id = request.rule_id;
-    pending->reason = request.reason;
-    pending->arguments = request.arguments;
-    pending->timeout_ms = request.timeout_ms;
-    pending->expires_at =
-        iso8601_from_unix((now_ms() + request.timeout_ms) / 1000);
-    {
-      std::lock_guard<std::mutex> lock(approval_mu);
-      pending_approvals[request.approval_id] = pending;
-    }
-    const int64_t deadline = now_ms() + request.timeout_ms;
-    ApprovalOutcome outcome = ApprovalOutcome::kTimeout;
-    {
-      std::unique_lock<std::mutex> lock(approval_mu);
-      for (;;) {
-        if (pending->decided) {
-          outcome = pending->outcome;
-          break;
-        }
-        if (cancel.load()) {
-          outcome = ApprovalOutcome::kCancelled;
-          break;
-        }
-        const int64_t left = deadline - now_ms();
-        if (left <= 0) {
-          outcome = ApprovalOutcome::kTimeout;
-          break;
-        }
-        approval_cv.wait_for(lock, std::chrono::milliseconds(left < 100 ? left : 100));
-      }
-      pending_approvals.erase(request.approval_id);
-    }
-    return outcome;
-  }
+  ApprovalOutcome await_approval(const ApprovalRequest& request);
 
   /// The decision of a person (or of whoever drives the turn): 200 when this
   /// call decided it, 404 when no such approval is waiting, 409 when it was
   /// already decided. `rule_id` is the rule that asked (for "always allow").
   int resolve_approval(const std::string& approval_id, ApprovalOutcome outcome,
-                       std::string* rule_id) {
-    std::lock_guard<std::mutex> lock(approval_mu);
-    auto it = pending_approvals.find(approval_id);
-    if (it == pending_approvals.end()) return 404;
-    const std::shared_ptr<PendingApproval>& pending = it->second;
-    if (pending->decided) return 409;
-    pending->decided = true;
-    pending->outcome = outcome;
-    if (rule_id != nullptr) *rule_id = pending->rule_id;
-    approval_cv.notify_all();
-    return 200;
-  }
+                       std::string* rule_id);
 
   /// The approvals a turn is waiting for right now (for the status handle).
-  nlohmann::json pending_approvals_json() const {
-    nlohmann::json list = nlohmann::json::array();
-    std::lock_guard<std::mutex> lock(approval_mu);
-    for (auto it = pending_approvals.begin(); it != pending_approvals.end(); ++it) {
-      const std::shared_ptr<PendingApproval>& one = it->second;
-      if (one->decided) continue;
-      nlohmann::json j = nlohmann::json::object();
-      j["approval_id"] = one->approval_id;
-      j["tool"] = one->tool;
-      j["rule_id"] = one->rule_id;
-      j["reason"] = one->reason;
-      j["arguments"] = one->arguments;
-      j["timeout_ms"] = one->timeout_ms;
-      j["expires_at"] = one->expires_at;
-      list.push_back(j);
-    }
-    return list;
-  }
+  nlohmann::json pending_approvals_json() const;
 
   /// The handle's status: what `GET /api/turns/<id>` answers. It is the
   /// answer to "how did it go?" without replaying the stream: the state, the
   /// result, the usage, the metrics and the files that changed.
-  nlohmann::json handle_json(bool with_files = true) const {
-    nlohmann::json j = nlohmann::json::object();
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      j["ok"] = true;
-      j["turn_id"] = turn_id;
-      j["state"] = closed ? state : "running";
-      j["running"] = !closed;
-      j["session_id"] = session_id;
-      j["workspace_id"] = workspace_id;
-      j["started_at"] = started_at;
-      j["elapsed_ms"] = started_ms > 0 ? (now_ms() - started_ms) : static_cast<long long>(0);
-      j["last_seq"] = next_seq - 1;
-      j["oldest_seq"] = log_base;
-      j["dropped"] = log_dropped;
-      j["subscribers"] = subscribers;
-      if (outcome.is_object() && !outcome.empty()) {
-        if (outcome.contains("content")) j["result"] = outcome["content"];
-        if (outcome.contains("iterations")) j["iterations"] = outcome["iterations"];
-        if (outcome.contains("usage")) j["usage"] = outcome["usage"];
-        if (outcome.contains("metrics")) j["metrics"] = outcome["metrics"];
-        if (outcome.contains("stop_reason")) j["stop_reason"] = outcome["stop_reason"];
-        if (outcome.contains("budget")) j["budget"] = outcome["budget"];
-        if (outcome.contains("budget_used")) j["budget_used"] = outcome["budget_used"];
-        if (outcome.contains("trajectory_id")) j["trajectory_id"] = outcome["trajectory_id"];
-        if (outcome.value("repeated_output", false)) j["repeated_output"] = true;
-        // The error frame carries the message; the done frame does not.
-        if (outcome.contains("message")) j["error"] = outcome["message"];
-      }
-    }
-    {
-      const nlohmann::json waiting = pending_approvals_json();
-      if (!waiting.empty()) j["pending_approvals"] = waiting;
-    }
-    if (with_files) {
-      const nlohmann::json changed = changed_files();
-      if (!changed.empty()) j["files_changed"] = changed;
-    }
-    return j;
-  }
+  nlohmann::json handle_json(bool with_files = true) const;
 
   /// Called repeatedly by httplib for one attached response; returns false to end
   /// it. Frames are copied out under the lock and written outside it, so a slow
   /// client cannot stall the worker or the other subscribers.
-  bool pump(httplib::DataSink& sink, const std::shared_ptr<Subscriber>& sub) {
-    for (;;) {
-      std::string frame;
-      std::string resync_frame;
-      bool done = false;
-      {
-        std::unique_lock<std::mutex> lock(mu);
-        // Wait for the next frame, but never longer than the heartbeat interval:
-        // writing a ping is also how a client that vanished without a FIN is
-        // noticed. `closed` ends the wait for good.
-        for (;;) {
-          const long long end_seq = log_base + static_cast<long long>(log.size());
-          if (closed || sub->cursor < end_seq) break;
-          if (cv.wait_for(lock, std::chrono::seconds(15)) == std::cv_status::timeout) break;
-        }
-        if (sub->cursor < log_base) {
-          // It missed frames that are already gone. Say so, then continue from
-          // the oldest one still held: the client reloads the persisted session
-          // and picks the live stream up from here.
-          nlohmann::json ev = nlohmann::json::object();
-          ev["type"] = "resync";
-          ev["reason"] = "event_buffer_overflow";
-          ev["dropped"] = log_dropped;
-          ev["oldest_seq"] = log_base;
-          resync_frame = "data: " + dump_json(ev) + "\n\n";
-          sub->cursor = log_base;
-        }
-        const long long end_seq = log_base + static_cast<long long>(log.size());
-        if (sub->cursor >= log_base && sub->cursor < end_seq) {
-          frame = log[static_cast<std::size_t>(sub->cursor - log_base)];
-          ++sub->cursor;
-        }
-        done = closed && sub->cursor >= end_seq;
-      }
-      if (!resync_frame.empty() && !sink.write(resync_frame.data(), resync_frame.size())) {
-        return false;
-      }
-      if (!frame.empty()) {
-        if (!sink.write(frame.data(), frame.size())) return false;  // this client is gone
-        continue;
-      }
-      if (done) {
-        // A chunked body is only terminated by done(): returning false here is
-        // treated as a cancellation and aborts the transfer *without* the
-        // terminating "0\r\n\r\n" chunk, which browsers report as "Error in
-        // input stream" (curl silently tolerates it).
-        sink.done();
-        return true;
-      }
-      if (!sink.is_writable()) return false;
-      char heartbeat[80];
-      const int n = std::snprintf(heartbeat, sizeof(heartbeat),
-                                  "data: {\"type\":\"ping\",\"t\":%lld}\n\n",
-                                  static_cast<long long>(now_ms() / 1000));
-      if (n <= 0 || !sink.write(heartbeat, static_cast<std::size_t>(n))) return false;
-    }
-  }
+  bool pump(httplib::DataSink& sink, const std::shared_ptr<Subscriber>& sub);
 }
 ;
 
@@ -1547,12 +948,8 @@ struct ChatTurn {
 struct SubscriberSlot {
   std::shared_ptr<ChatTurn> turn;
   bool global_slot = false;
-  SubscriberSlot(std::shared_ptr<ChatTurn> t, bool sse_slot)
-      : turn(std::move(t)), global_slot(sse_slot) {}
-  ~SubscriberSlot() {
-    if (turn) turn->remove_subscriber();
-    if (global_slot) release_sse_connection();
-  }
+  SubscriberSlot(std::shared_ptr<ChatTurn> t, bool sse_slot);
+  ~SubscriberSlot();
 }
 ;
 
@@ -1565,125 +962,21 @@ struct SubscriberSlot {
 /// that one). `replay_only` allows a turn that already finished: its frames
 /// are still in the buffer, and a caller that comes back later is exactly
 /// who should read them.
-inline bool follow_turn(const httplib::Request& req, httplib::Response& res,
+bool follow_turn(const httplib::Request& req, httplib::Response& res,
                   const std::shared_ptr<ChatTurn>& turn, long long since,
-                  bool replay_only) {
-  if (!acquire_sse_connection()) {
-    res.set_header("Retry-After", "5");
-    send_error(res, 503, "too_many_streams",
-               "the server is already streaming " + std::to_string(max_sse_connections()) +
-                   " turn(s); close a window and retry");
-    return false;
-  }
-  if (!turn->add_subscriber(replay_only)) {
-    release_sse_connection();
-    send_error(res, 429, "too_many_subscribers",
-               "already " + std::to_string(max_subscribers_per_turn()) +
-                   " windows are following this turn; close one of them and reload");
-    return false;
-  }
-  auto sub = std::make_shared<ChatTurn::Subscriber>();
-  auto slot = std::make_shared<SubscriberSlot>(turn, true);
-  if (since > 0) sub->cursor = since + 1;
-  res.set_header("Cache-Control", "no-cache");
-  res.set_header("X-Accel-Buffering", "no");
-  res.set_header("Access-Control-Allow-Origin", "*");
-  res.set_chunked_content_provider(
-      "text/event-stream; charset=utf-8",
-      gzip_stream(req, res, [turn, sub, slot](std::size_t, httplib::DataSink& sink) {
-        return turn->pump(sink, sub);
-      }));
-  return true;
-}
+                  bool replay_only);
 
 
 /// A download name that survives every browser, shell and filesystem: ASCII only,
 /// no separators, and a UTC stamp so two downloads do not collide.
-inline std::string ascii_archive_name(const std::string& workspace, const std::string& rel) {
-  std::string out;
-  for (std::size_t i = 0; i < workspace.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(workspace[i]);
-    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '-' || c == '_';
-    out += plain ? static_cast<char>(c) : '_';
-  }
-  if (out.empty()) out = "workspace";
-  if (out.size() > 48) out.resize(48);
-
-  std::string dir;
-  for (std::size_t i = 0; i < rel.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(rel[i]);
-    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '-' || c == '_';
-    if (c == '.' && dir.empty()) continue;             // no leading dot
-    dir += plain ? static_cast<char>(c) : '_';
-  }
-  if (dir.empty()) dir = "workspace";
-  if (dir.size() > 48) dir.resize(48);
-
-  // 2026-10-19T09:12:33Z -> 20261019-091233
-  std::string digits;
-  const std::string stamp = now_iso8601();
-  for (std::size_t i = 0; i < stamp.size(); ++i) {
-    if (stamp[i] >= '0' && stamp[i] <= '9') digits += stamp[i];
-  }
-  const std::string when =
-      digits.size() >= 14 ? (digits.substr(0, 8) + "-" + digits.substr(8, 6)) : digits;
-  return out + "-" + dir + (when.empty() ? "" : "-" + when) + ".zip";
-}
+std::string ascii_archive_name(const std::string& workspace, const std::string& rel);
 
 
 /// Send a file to the client as an attachment (or inline), streamed from disk
 /// so that a big file never has to sit in memory. Returns false when the file
 /// cannot be opened; the caller sends the error then.
-inline bool stream_file_attachment(httplib::Response& res, const std::string& path,
-                             bool inline_file) {
-  const uint64_t size = file_size(path);
-  const std::string name = path_filename(path);
-  const std::string mime = raw_mime_for(path);
-  // Open before the headers go out: once they are sent, the body has to be the
-  // file itself.
-  auto file = std::make_shared<std::ifstream>();
-#ifdef _WIN32
-  file->open(utf8_to_wide(path).c_str(), std::ios::binary);
-#else
-  file->open(path.c_str(), std::ios::binary);
-#endif
-  if (!file->is_open()) return false;
-  res.set_header("Content-Disposition",
-                 std::string(inline_file ? "inline" : "attachment") +
-                     "; filename=\"" + ascii_download_name(name) +
-                     "\"; filename*=UTF-8''" + rfc5987_name(name));
-  res.set_header("Cache-Control", "no-store");
-  res.set_header("Access-Control-Allow-Origin", "*");
-  res.set_header("Access-Control-Expose-Headers",
-                 "Content-Disposition, Content-Length");
-  if (size == 0) {
-    res.set_content("", mime);
-    return true;
-  }
-  // Streamed: random access via fseek, so a 500 MB video never has to sit in
-  // memory. (Range requests are not supported; a download does not need them.)
-  res.set_content_provider(
-      static_cast<size_t>(size), mime,
-      [file](size_t offset, size_t length, httplib::DataSink& sink) {
-        file->clear();
-        file->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-        std::vector<char> buf(64 * 1024);
-        size_t remaining = length;
-        while (remaining > 0) {
-          const size_t chunk = remaining < buf.size() ? remaining : buf.size();
-          file->read(buf.data(), static_cast<std::streamsize>(chunk));
-          const std::streamsize got = file->gcount();
-          if (got <= 0) return false;
-          if (!sink.write(buf.data(), static_cast<std::size_t>(got))) return false;
-          remaining -= static_cast<std::size_t>(got);
-        }
-        return true;
-      },
-      nullptr);
-  return true;
-}
+bool stream_file_attachment(httplib::Response& res, const std::string& path,
+                             bool inline_file);
 
 
 /// Quote one scalar for the YAML we generate. Single quotes are literal in YAML
@@ -1719,65 +1012,17 @@ struct QuickstartModel {
 /// A model name as a YAML key: plain when it can be, single-quoted when the
 /// name carries a character YAML gives a meaning to (Ollama's `llama3:latest`
 /// has a colon; a name that is only digits would be read as a number).
-inline std::string quickstart_yaml_key(const std::string& key) {
-  if (key.empty()) return "''";
-  static const std::string kSpecial = ":#{}[]&*!|>'\"%@`,";
-  bool need_quotes = false;
-  bool all_digits = true;
-  for (std::size_t i = 0; i < key.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(key[i]);
-    if (c < 0x20 || c == 0x7f) return yaml_single_quote(key);
-    if (kSpecial.find(key[i]) != std::string::npos) need_quotes = true;
-    if (c < '0' || c > '9') all_digits = false;
-  }
-  if (all_digits) need_quotes = true;
-  if (key.front() == ' ' || key.back() == ' ') need_quotes = true;
-  if (key.front() == '-' || key.front() == '?' || key.front() == '.') need_quotes = true;
-  const std::string lower = to_lower(key);
-  if (lower == "true" || lower == "false" || lower == "yes" || lower == "no" ||
-      lower == "on" || lower == "off" || lower == "null" || lower == "~") {
-    need_quotes = true;
-  }
-  if (!need_quotes) return key;
-  return yaml_single_quote(key);
-}
+std::string quickstart_yaml_key(const std::string& key);
 
 /// The first-run "I only have an API key" config: a header, one provider, its
 /// models and a footer. The text is written out as it is, because the point
 /// of the file is that the user can read it and edit it afterwards.
-inline std::string quickstart_config_yaml(const std::string& header,
+std::string quickstart_config_yaml(const std::string& header,
                                    const std::string& provider,
                                    const std::string& api_url,
                                    const std::string& api_key,
                                    const std::vector<std::string>& provider_lines,
-                                   const std::vector<QuickstartModel>& models) {
-  std::ostringstream out;
-  out << "# Generated by the tea_agent first-run quick setup.\n"
-      << header
-      << "version: 1\n"
-         "\n"
-         "providers:\n"
-      << "  " << provider << ":\n"
-      << "    api_url: " << yaml_single_quote(api_url) << "\n"
-      << "    api_key: " << yaml_single_quote(api_key) << "\n";
-  for (std::size_t i = 0; i < provider_lines.size(); ++i) {
-    out << provider_lines[i] << "\n";
-  }
-  out << "    models:\n";
-  for (std::size_t i = 0; i < models.size(); ++i) {
-    out << "      " << quickstart_yaml_key(models[i].name) << ":\n";
-    for (std::size_t k = 0; k < models[i].lines.size(); ++k) {
-      out << "        " << models[i].lines[k] << "\n";
-    }
-  }
-  out << "\n"
-         "# The default is the first provider here and the FIRST model in its models\n"
-         "# list ("
-      << (models.empty() ? std::string() : models[0].name)
-      << " right now). Move something up to change it; the\n"
-         "# order is the switch, there is no separate default to keep in sync.\n";
-  return out.str();
-}
+                                   const std::vector<QuickstartModel>& models);
 
 
 /// One well-known provider the first-run quick setup offers.
@@ -1797,117 +1042,14 @@ struct QuickstartProvider {
   std::string preferred_model;
 };
 
-inline const std::vector<QuickstartProvider>& quickstart_providers() {
-  static const std::vector<QuickstartProvider> list = {
-      {"deepseek", "DeepSeek", "https://api.deepseek.com", "sk-…",
-       "DeepSeek 开放平台（platform.deepseek.com）。", "deepseek-flash"},
-      {"minimax", "MiniMax", "https://api.minimax.cn/v1", "sk-cp-…",
-       "MiniMax 开放平台（platform.minimax.cn）；M Plan 订阅 key 形如 sk-cp-…。",
-       "MiniMax-M3.1-Flash"},
-      {"mimo", "小米 MiMo", "", "sk-… / tp-…",
-       "小米 MiMo 开放平台（platform.xiaomimimo.com）；sk-… 是按量付费，tp-…/ttp-… 是 Token Plan。",
-       "mimo-v2.6-flash"},
-      {"aliyun", "阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1",
-       "sk-…", "阿里云百炼（bailian.console.aliyun.com）；OpenAI 兼容端点。", ""},
-      {"tencent", "腾讯云混元", "https://api.hunyuan.cloud.tencent.com/v1", "sk-…",
-       "腾讯云混元（console.cloud.tencent.com/hunyuan）；OpenAI 兼容端点。", ""},
-      {"opencode", "opencode Go（订阅）", "https://opencode.ai/inference/go/openai/v1", "sk-…",
-       "opencode Go（opencode.ai/go）：固定月费订阅，只含开放权重模型；和 Zen 共用同一个账号的 key。",
-       ""},
-      {"opencode-zen", "opencode Zen（按量付费）",
-       "https://opencode.ai/inference/v1", "sk-…",
-       "opencode Zen（opencode.ai/console）：按 token 计费，含免费模型；和 Go 共用同一个账号的 key。",
-       ""},
-      {"baidu", "百度千帆（文心）", "https://qianfan.baidubce.com/v2", "bce-v3/…",
-       "百度千帆（cloud.baidu.com/doc/qianfan）；OpenAI 兼容端点，API key 在每个应用/安全认证里创建（bce-v3/ALTAK-…/…）。",
-       ""},
-      {"ollama", "Ollama Cloud", "https://ollama.com/v1", "…",
-       "Ollama Cloud（ollama.com）；API key 在账号设置里创建。", ""},
-      {"openai", "OpenAI", "https://api.openai.com/v1", "sk-…",
-       "OpenAI（platform.openai.com）。", ""},
-      {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "sk-or-…",
-       "OpenRouter（openrouter.ai/keys）。", ""},
-      {"moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1", "sk-…",
-       "月之暗面 Kimi 开放平台（platform.moonshot.cn）。", ""},
-      {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "…",
-       "智谱开放平台（open.bigmodel.cn）。", ""},
-      {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "sk-…",
-       "硅基流动（cloud.siliconflow.cn）。", ""},
-  };
-  return list;
-}
+const std::vector<QuickstartProvider>& quickstart_providers();
 
-inline const QuickstartProvider* find_quickstart_provider(const std::string& id) {
-  const std::vector<QuickstartProvider>& all = quickstart_providers();
-  for (std::size_t i = 0; i < all.size(); ++i) {
-    if (all[i].id == id) return &all[i];
-  }
-  return nullptr;
-}
+const QuickstartProvider* find_quickstart_provider(const std::string& id);
 
-inline std::string quickstart_provider_ids() {
-  const std::vector<QuickstartProvider>& all = quickstart_providers();
-  std::string out;
-  for (std::size_t i = 0; i < all.size(); ++i) {
-    if (i) out += ", ";
-    out += all[i].id;
-  }
-  return out;
-}
+std::string quickstart_provider_ids();
 
-inline std::vector<std::string> quickstart_provider_lines(const QuickstartProvider& p,
-                                                          const std::string& api_key) {
-  std::vector<std::string> lines;
-  if (p.id == "minimax") {
-    // The quota query is **off** here on purpose. This file is what a fleet
-    // gets: one key, copied to every device, and every device would then ask
-    // the provider how much of the subscription is left - thousands of
-    // requests from one account, which is exactly the pattern that gets the
-    // account flagged. An uploaded provider.yaml is left alone (the operator
-    // wrote it); only the generated one keeps the quota query closed.
-    lines.push_back("    # The quota query (the badge in the top bar) is **off** here on");
-    lines.push_back("    # purpose: this file is what a fleet gets, and every device asking");
-    lines.push_back("    # the provider for the remaining quota is thousands of requests from");
-    lines.push_back("    # one account - the pattern that gets the account flagged.");
-    lines.push_back("    #");
-    lines.push_back("    # To use it on a single machine, uncomment the two lines below. The");
-    lines.push_back("    # key must be an M Plan subscription key (sk-cp-); a pay-as-you-go");
-    lines.push_back("    # key answers 401.");
-    lines.push_back("    # supports_usage: true");
-    lines.push_back("    # usage_type: minimax_token_plan");
-    lines.push_back("    #");
-    lines.push_back("    # The console link works either way and sends no request at all.");
-    lines.push_back("    usage_console_url: https://platform.minimax.cn/console/usage");
-  } else if (p.id == "mimo") {
-    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
-    const std::string console_url =
-        token_plan ? "https://platform.xiaomimimo.com/#/console/plan-manage"
-                   : "https://platform.xiaomimimo.com/#/console/usage";
-    // MiMo has no quota endpoint an API key can use: the console's own usage
-    // API wants a logged-in Xiaomi session, and the gateway only speaks the
-    // OpenAI-compatible API. So the file carries the console link instead,
-    // which sends no request at all.
-    lines.push_back("    # MiMo has no quota endpoint an API key can use: the console's own");
-    lines.push_back("    # usage API wants a logged-in Xiaomi session, and the gateway only");
-    lines.push_back("    # speaks the OpenAI-compatible API. So the badge in the top bar is");
-    lines.push_back("    # a link to the console (it sends no request at all), and there is");
-    lines.push_back("    # no quota query to turn on.");
-    lines.push_back("    usage_console_url: " + yaml_single_quote(console_url));
-    // The v2.6 models think by default, and MiMo asks for the assistant's
-    // reasoning_content to be passed back on the next request in thinking
-    // mode. Writing it down keeps the behaviour independent of the endpoint
-    // guess (measured 2026-10-26 with a real Token Plan key: the gateway
-    // accepts the request with *and* without it, as long as the history is
-    // consistent - a history that has it on some assistant messages and not
-    // on others is the one MiMo complains about).
-    lines.push_back("    # The v2.6 models think by default, and MiMo asks for the assistant's");
-    lines.push_back("    # reasoning_content to be passed back on the next request in thinking");
-    lines.push_back("    # mode. The agent does that anyway; saying it here keeps the");
-    lines.push_back("    # behaviour independent of the endpoint guess.");
-    lines.push_back("    reasoning_content: keep");
-  }
-  return lines;
-}
+std::vector<std::string> quickstart_provider_lines(const QuickstartProvider& p,
+                                                          const std::string& api_key);
 
 /// The endpoint for this provider. Xiaomi MiMo runs two gateways and the key
 /// says which one it is: the pay-as-you-go API (api.xiaomimimo.com, an
@@ -1915,51 +1057,14 @@ inline std::vector<std::string> quickstart_provider_lines(const QuickstartProvid
 /// (token-plan-cn.xiaomimimo.com, a `tp-…`/`ttp-…` key). They cannot be
 /// mixed - a Token Plan key on the pay-as-you-go gateway answers 401, and the
 /// other way round too.
-inline std::string quickstart_api_url(const QuickstartProvider& p, const std::string& api_key) {
-  if (!p.api_url.empty()) return p.api_url;
-  if (p.id == "mimo") {
-    const bool token_plan = starts_with(api_key, "tp-") || starts_with(api_key, "ttp-");
-    return token_plan ? "https://token-plan-cn.xiaomimimo.com/v1"
-                      : "https://api.xiaomimimo.com/v1";
-  }
-  return std::string();
-}
+std::string quickstart_api_url(const QuickstartProvider& p, const std::string& api_key);
 
 /// The discovered models as the `models:` block of provider.yaml. The lines
 /// are what the provider said (or what tea_a2 knows about the name), and the
 /// provider's preferred model - if it offers it - is moved to the front: the
 /// first model in the file is the default one.
-inline std::vector<QuickstartModel> quickstart_models_from_discovery(
-    const QuickstartProvider& p, const std::vector<DiscoveredModel>& found) {
-  std::vector<QuickstartModel> out;
-  for (std::size_t i = 0; i < found.size(); ++i) {
-    const DiscoveredModel& d = found[i];
-    if (d.id.empty()) continue;
-    QuickstartModel m;
-    m.name = d.id;
-    if (d.max_context_tokens > 0) {
-      m.lines.push_back("max_context_tokens: " + std::to_string(d.max_context_tokens));
-    }
-    if (d.max_output_tokens > 0) {
-      m.lines.push_back("max_output_tokens: " + std::to_string(d.max_output_tokens));
-    }
-    m.lines.push_back(std::string("supports_tools: ") + (d.supports_tools ? "true" : "false"));
-    if (d.supports_reasoning) m.lines.push_back("supports_reasoning: true");
-    if (d.supports_vision) m.lines.push_back("supports_vision: true");
-    out.push_back(m);
-  }
-  if (!p.preferred_model.empty()) {
-    for (std::size_t i = 1; i < out.size(); ++i) {
-      if (out[i].name == p.preferred_model) {
-        QuickstartModel first = out[i];
-        out.erase(out.begin() + static_cast<long>(i));
-        out.insert(out.begin(), first);
-        break;
-      }
-    }
-  }
-  return out;
-}
+std::vector<QuickstartModel> quickstart_models_from_discovery(
+    const QuickstartProvider& p, const std::vector<DiscoveredModel>& found);
 
 /// provider.yaml holds an API key. New files are created with the process umask
 
@@ -2013,11 +1118,7 @@ struct MqttRuntime {
   TunnelController tunnel;
   CommandHandler handler;
 
-  void shutdown() {
-    client.stop();
-    handler.stop();
-    tunnel.shutdown();
-  }
+  void shutdown();
 };
 
 struct ApiServer::Impl {
@@ -2195,7 +1296,7 @@ struct ApiServer::Impl {
   void install_workspace_routes(httplib::Server& svr);
   void install_session_routes(httplib::Server& svr);
   void install_memory_routes(httplib::Server& svr);
-  void install_workspace_files_routes(httplib::Server& svr);
+  void install_workspace_data_routes(httplib::Server& svr);
   void install_chat_routes(httplib::Server& svr);
   void install_shell_routes(httplib::Server& svr);
   void install_dirs_routes(httplib::Server& svr);
@@ -2401,20 +1502,12 @@ struct ApiServer::Impl {
   /// The turn currently owning `session_id`, if any. Never prunes and never
   /// joins: callers must not hold `mu` while a ChatTurn dies (its destructor
   /// joins the worker, which may still be inside a long tool call).
-  std::shared_ptr<ChatTurn> find_turn(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(mu);
-    auto it = turns.find(session_id);
-    return it == turns.end() ? nullptr : it->second;
-  }
+  std::shared_ptr<ChatTurn> find_turn(const std::string& session_id);
 
   /// The turn with this handle, if it is still known. Never prunes and never
   /// joins: callers must not hold `mu` while a ChatTurn dies (its destructor
   /// joins the worker, which may still be inside a long tool call).
-  std::shared_ptr<ChatTurn> find_turn_by_id(const std::string& turn_id) {
-    std::lock_guard<std::mutex> lock(mu);
-    auto it = turns_by_id.find(turn_id);
-    return it == turns_by_id.end() ? nullptr : it->second;
-  }
+  std::shared_ptr<ChatTurn> find_turn_by_id(const std::string& turn_id);
 
   /// Keep the handles of the finished turns queryable for a while: a caller
   /// that submitted a turn asynchronously comes back later to ask how it went.
@@ -2423,67 +1516,19 @@ struct ApiServer::Impl {
   /// With `mu` held: drop the oldest finished handle (running handles are
   /// rotated to the back untouched, a stale id is dropped on the way). False
   /// when every handle still has a turn that is running.
-  bool drop_oldest_finished_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard) {
-    const std::size_t count = turn_handles.size();
-    for (std::size_t i = 0; i < count; ++i) {
-      const std::string id = turn_handles.front();
-      turn_handles.pop_front();
-      auto it = turns_by_id.find(id);
-      if (it == turns_by_id.end()) continue;   // stale: nothing to keep
-      if (it->second && !it->second->finished()) {
-        turn_handles.push_back(id);            // still working: it stays
-        continue;
-      }
-      graveyard->push_back(it->second);
-      turns_by_id.erase(it);
-      return true;
-    }
-    return false;
-  }
+  bool drop_oldest_finished_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard);
 
   /// The replay memory of the finished handles, in bytes. At most
   /// kTurnHandleRetention turns, and only read when a handle is added.
-  std::size_t finished_handle_bytes_locked() const {
-    std::size_t bytes = 0;
-    for (std::size_t i = 0; i < turn_handles.size(); ++i) {
-      auto it = turns_by_id.find(turn_handles[i]);
-      if (it != turns_by_id.end() && it->second && it->second->finished()) {
-        bytes += it->second->buffered_bytes();
-      }
-    }
-    return bytes;
-  }
+  std::size_t finished_handle_bytes_locked() const;
 
-  void prune_handles_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard) {
-    std::size_t finished = 0;
-    for (std::size_t i = 0; i < turn_handles.size(); ++i) {
-      auto it = turns_by_id.find(turn_handles[i]);
-      if (it != turns_by_id.end() && it->second && it->second->finished()) ++finished;
-    }
-    std::size_t excess = finished > kTurnHandleRetention ? finished - kTurnHandleRetention : 0;
-    while (excess > 0 && drop_oldest_finished_locked(graveyard)) --excess;
-    // The second ceiling: the count above bounds the number of handles, this
-    // bounds the memory behind them (64 x 8 MB would be half a gigabyte).
-    while (finished_handle_bytes_locked() > kTurnHandleTotalBytes &&
-           drop_oldest_finished_locked(graveyard)) {
-    }
-  }
+  void prune_handles_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard);
 
   /// The queue of one session (created on demand). Callers must hold `mu`.
-  std::shared_ptr<InsertQueue> queue_for_locked(const std::string& session_id) {
-    auto it = session_queues.find(session_id);
-    if (it != session_queues.end()) return it->second;
-    std::shared_ptr<InsertQueue> queue = std::make_shared<InsertQueue>();
-    session_queues[session_id] = queue;
-    return queue;
-  }
+  std::shared_ptr<InsertQueue> queue_for_locked(const std::string& session_id);
 
   /// The queue of one session, or null when the session never had one.
-  std::shared_ptr<InsertQueue> session_queue(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(mu);
-    auto it = session_queues.find(session_id);
-    return it == session_queues.end() ? nullptr : it->second;
-  }
+  std::shared_ptr<InsertQueue> session_queue(const std::string& session_id);
 
   /// Put a message into the session's queue. Returns false when no turn is
   /// running for that session: the caller then starts a turn for the message
@@ -2491,262 +1536,96 @@ struct ApiServer::Impl {
   ///
   /// The check and the push are one step: a message must not slip into a
   /// queue that nobody will ever read.
-  bool queue_message(const std::string& session_id, const QueuedPrompt& prompt) {
-    std::lock_guard<std::mutex> lock(mu);
-    auto it = turns.find(session_id);
-    if (it == turns.end() || !it->second || it->second->finished()) return false;
-    queue_for_locked(session_id)->push(prompt);
-    return true;
-  }
+  bool queue_message(const std::string& session_id, const QueuedPrompt& prompt);
 
   /// Drop the queue of a session when nothing is waiting in it any more.
   ///
   /// Not while a turn is running for that session: the turn adopts "insert
   /// now" messages from **this** queue, and a second queue object would hide
   /// them from it.
-  void drop_empty_queue_locked(const std::string& session_id) {
-    auto it = session_queues.find(session_id);
-    if (it == session_queues.end()) return;
-    if (!it->second->empty()) return;
-    auto turn_it = turns.find(session_id);
-    if (turn_it != turns.end() && turn_it->second && !turn_it->second->finished()) return;
-    session_queues.erase(it);
-  }
+  void drop_empty_queue_locked(const std::string& session_id);
 
-  bool session_turn_running(const std::string& session_id) {
-    std::shared_ptr<ChatTurn> turn = find_turn(session_id);
-    return turn && !turn->finished();
-  }
+  bool session_turn_running(const std::string& session_id);
 
   /// Number of turns that are still working. Every one of them keeps a worker
   /// thread and a replay buffer alive, so the total is capped.
-  int active_turn_count() {
-    std::vector<std::shared_ptr<ChatTurn>> live;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (auto it = turns.begin(); it != turns.end(); ++it) {
-        if (it->second) live.push_back(it->second);
-      }
-    }
-    int active = 0;
-    for (std::size_t i = 0; i < live.size(); ++i) {
-      if (!live[i]->finished()) ++active;
-    }
-    return active;
-  }
+  int active_turn_count();
 
   /// Open a workspace by id, or answer 404. Every route that works on one
   /// workspace does the same two steps, so they share this helper.
   bool open_workspace_or_404(const std::string& id, Workspace* out, httplib::Response& res,
-                             std::string* err) {
-    if (open_workspace(id, out, err)) return true;
-    send_error(res, 404, "not_found", *err);
-    return false;
-  }
+                             std::string* err);
 
   /// The workspace of a route, without a JSON body. Every route that works on
   /// one workspace did these two steps the same way; this is that, once.
   bool route_workspace(const httplib::Request& req, httplib::Response& res, Workspace* ws,
-                       std::string* err) {
-    return open_workspace_or_404(req.matches[1].str(), ws, res, err);
-  }
+                       std::string* err);
 
   /// The JSON body and the workspace of a route, in one step: the 400/404 is
   /// sent here and the route stops.
   bool route_input(const httplib::Request& req, httplib::Response& res, nlohmann::json* body,
-                   Workspace* ws, std::string* err) {
-    if (!parse_json_body(req, body, res)) return false;
-    return open_workspace_or_404(req.matches[1].str(), ws, res, err);
-  }
+                   Workspace* ws, std::string* err);
 
   /// The shell session named by the route id, or a 404 and nullptr.
   std::shared_ptr<ShellSession> shell_session_or_404(const std::string& id,
-                                                     httplib::Response& res) {
-    std::shared_ptr<ShellSession> session = shells.find(id);
-    if (!session) send_error(res, 404, "not_found", "no such shell session: " + id);
-    return session;
-  }
+                                                     httplib::Response& res);
 
   /// The workspace that holds the session named in the route's matches[1], or
   /// a 404. Every session route starts with these two steps.
   bool route_session_workspace(const httplib::Request& req, httplib::Response& res, Workspace* ws,
-                               std::string* err) {
-    if (find_session_workspace(req.matches[1].str(), ws, err)) return true;
-    send_error(res, 404, "not_found", *err);
-    return false;
-  }
+                               std::string* err);
 
   /// Load the session named in the route's matches[1] from its workspace, or
   /// answer 404.
   bool load_session_or_404(Workspace* ws, const std::string& id, Session* session,
-                           httplib::Response& res, std::string* err) {
-    if (ws->load_session(id, session, err)) return true;
-    send_error(res, 404, "not_found", *err);
-    return false;
-  }
+                           httplib::Response& res, std::string* err);
 
   /// The session named in the route's matches[1] and the workspace it lives
   /// in, in one step - or a 404 and the route stops.
   bool route_session(const httplib::Request& req, httplib::Response& res, Workspace* ws,
-                     Session* session, std::string* err) {
-    if (!route_session_workspace(req, res, ws, err)) return false;
-    return load_session_or_404(ws, req.matches[1].str(), session, res, err);
-  }
+                     Session* session, std::string* err);
 
   /// The provider with this name, or a 404 and nullptr.
-  const ProviderInfo* route_provider_or_404(const std::string& name, httplib::Response& res) {
-    const ProviderInfo* p = config->provider(name);
-    if (!p) send_error(res, 404, "not_found", "no provider named '" + name + "'");
-    return p;
-  }
+  const ProviderInfo* route_provider_or_404(const std::string& name, httplib::Response& res);
 
   /// The provider a request body names (or the active one), checked for a
   /// key: the 400/409 is sent here and the route stops.
   const ProviderInfo* body_provider_or_error(const nlohmann::json& body,
-                                             httplib::Response& res) {
-    const std::string provider_name =
-        trim(json_string(body, "provider", config->active_provider));
-    const ProviderInfo* provider = config->provider(provider_name);
-    if (!provider) {
-      send_error(res, 400, "unknown_provider", "no provider named '" + provider_name + "'");
-      return nullptr;
-    }
-    if (!provider->has_key()) {
-      send_error(res, 409, "no_api_key",
-                 "provider '" + provider->name + "' has no api_key configured");
-      return nullptr;
-    }
-    return provider;
-  }
+                                             httplib::Response& res);
 
   /// The tool calls of a chat result, in the shape the API returns them.
-  nlohmann::json tool_calls_json(const ChatResult& result) {
-    nlohmann::json calls = nlohmann::json::array();
-    for (std::size_t i = 0; i < result.tool_calls.size(); ++i) {
-      const ToolCall& call = result.tool_calls[i];
-      nlohmann::json c = nlohmann::json::object();
-      c["id"] = call.id;
-      c["name"] = call.name;
-      c["arguments"] = call.raw_arguments;
-      calls.push_back(c);
-    }
-    return calls;
-  }
+  nlohmann::json tool_calls_json(const ChatResult& result);
 
   /// The workspace registry's entries, copied under `mu`.
-  std::vector<WorkspaceEntry> snapshot_entries() {
-    std::vector<WorkspaceEntry> entries;
-    std::lock_guard<std::mutex> lock(mu);
-    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-      entries.push_back(registry->entries()[i]);
-    }
-    return entries;
-  }
+  std::vector<WorkspaceEntry> snapshot_entries();
 
   /// Resolve the required 'path' of a workspace route inside `ws`: a 400 for a
   /// missing path and resolve_code/resolve_tag for a path outside the
   /// workspace are sent here, and the route stops.
   bool workspace_target(const std::string& rel, Workspace* ws, httplib::Response& res,
                         std::string* target, std::string* err, int resolve_code,
-                        const char* resolve_tag) {
-    if (rel.empty()) {
-      send_error(res, 400, "bad_request", "'path' is required");
-      return false;
-    }
-    *target = ws->resolve_path(rel, err);
-    if (!target->empty()) return true;
-    send_error(res, resolve_code, resolve_tag, *err);
-    return false;
-  }
+                        const char* resolve_tag);
 
   /// A resolved workspace path has to be a regular file; otherwise 404 is sent
   /// and the route stops.
-  bool require_regular_file(const std::string& target, httplib::Response& res) {
-    if (path_is_file(target)) return true;
-    send_error(res, 404, "not_found",
-               path_exists(target) ? "not a regular file" : "file not found");
-    return false;
-  }
+  bool require_regular_file(const std::string& target, httplib::Response& res);
 
   /// The provider.yaml text, or 500 and the route stops.
-  bool read_config_yaml(std::string* out, httplib::Response& res) {
-    if (read_file(config->path, out)) return true;
-    send_error(res, 500, "io_error", "cannot read " + config->path);
-    return false;
-  }
+  bool read_config_yaml(std::string* out, httplib::Response& res);
 
   /// The request body and its 'models' array, or the 400 is sent.
   bool route_models_body(const httplib::Request& req, httplib::Response& res,
-                         nlohmann::json* body, nlohmann::json::const_iterator* it) {
-    if (!parse_json_body(req, body, res)) return false;
-    *it = body->find("models");
-    if (*it == body->end() || !(*it)->is_array()) {
-      send_error(res, 400, "bad_request", "'models' must be an array of model objects");
-      return false;
-    }
-    if ((*it)->size() > 512) {
-      send_error(res, 400, "too_many_models",
-                 "a provider with more than 512 models is not a provider");
-      return false;
-    }
-    return true;
-  }
+                         nlohmann::json* body, nlohmann::json::const_iterator* it);
 
   /// A turn id that is safe to use in a path, or 400 and the route stops.
-  bool require_turn_id(const std::string& turn_id, httplib::Response& res) {
-    if (trajectory_id_is_safe(turn_id)) return true;
-    send_error(res, 400, "bad_request", "that is not a turn id");
-    return false;
-  }
+  bool require_turn_id(const std::string& turn_id, httplib::Response& res);
 
   /// The optional "insert" field of a chat request; 400 and false when it is
   /// not a known mode.
   bool parse_insert_mode_field(const nlohmann::json& body, InsertMode* mode,
-                               httplib::Response& res) {
-    nlohmann::json::const_iterator it = body.find("insert");
-    if (it == body.end() || it->is_null()) return true;
-    if (!it->is_string() || !parse_insert_mode(it->get<std::string>(), mode)) {
-      send_error(res, 400, "bad_request",
-                 "'insert' must be \"after\" (the message waits for the running turn to "
-                 "end) or \"now\" (the running turn takes it before its next tool call)");
-      return false;
-    }
-    return true;
-  }
+                               httplib::Response& res);
 
-  bool open_workspace(const std::string& id, Workspace* out, std::string* err) {
-    WorkspaceEntry copy;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      const WorkspaceEntry* entry = registry->find(id);
-      if (!entry) {
-        *err = "workspace not found: " + id;
-        return false;
-      }
-      copy = *entry;
-    }
-    if (out->open(copy, config->settings, err)) return true;
-
-    // The project directory may not be writable (a sandbox, a read-only
-    // mount, a deny ACE). The runtime data does not have to live inside the
-    // project: the sessions, the log and the memory can live in the tea home,
-    // and the workspace is usable all the same. The project files themselves
-    // stay read-only for the agent - that is the operating system, not us.
-    const std::string fallback = path_join(path_join(config->tea_home, "workspaces"), id);
-    const std::string first_err = *err;
-    copy.run_dir = fallback;
-    if (!out->open(copy, config->settings, err)) {
-      *err = first_err + "; the fallback (" + fallback + ") failed too: " + *err;
-      return false;
-    }
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      registry->set_run_dir(id, fallback);
-    }
-    LOG_INFO("workspace ", id, ": the project directory is not writable, the runtime data ",
-             "lives in ", fallback);
-    return true;
-  }
+  bool open_workspace(const std::string& id, Workspace* out, std::string* err);
 
   /// The history cleaner, run after a turn: it keeps the run_dir inside the
   /// budget the settings ask for and compresses what has gone cold.
@@ -2754,83 +1633,19 @@ struct ApiServer::Impl {
   /// Silent and throttled on purpose: walking a run_dir is not free, and the
   /// person using the agent should not have to hear about it. The throttling is
   /// per workspace, so a busy workspace does not starve a quiet one.
-  void maybe_gc_history(const Workspace& ws) {
-    const Settings& s = ws.settings();
-    if (s.history_max_age_days <= 0 && s.history_max_bytes <= 0 &&
-        s.history_compress_after_days <= 0) {
-      return;   // nobody asked for a cleaner: do not walk the disk
-    }
-    {
-      static std::mutex gc_mu;
-      static std::map<std::string, int64_t> gc_last;   // workspace id -> unix seconds
-      std::lock_guard<std::mutex> lock(gc_mu);
-      const int64_t now = now_ms() / 1000;
-      std::map<std::string, int64_t>::iterator it = gc_last.find(ws.id());
-      if (it != gc_last.end() && now - it->second < 600) return;
-      gc_last[ws.id()] = now;
-    }
-    HistoryGcLimits limits;
-    limits.max_age_days = s.history_max_age_days;
-    limits.max_bytes = s.history_max_bytes;
-    limits.compress_after_days = s.history_compress_after_days;
-    limits.keep_recent = s.history_keep_recent;
-    HistoryGcReport report;
-    std::string err;
-    if (!ws.gc_history(limits, &report, &err)) {
-      LOG_WARN("history gc: ", err);
-      return;
-    }
-    if (report.sessions_removed || report.trajectories_removed || report.sessions_compressed ||
-        report.trajectories_compressed) {
-      LOG_INFO("history gc: freed ", report.freed_bytes, " byte(s) - ", report.sessions_removed,
-               " session(s), ", report.trajectories_removed, " trajectory file(s), ",
-               report.sessions_compressed + report.trajectories_compressed, " compressed");
-    }
-    for (std::size_t i = 0; i < report.notes.size(); ++i) {
-      LOG_INFO("history gc: ", report.notes[i]);
-    }
-  }
+  void maybe_gc_history(const Workspace& ws);
 
   /// The persona a workspace falls back to when `system_prompt.md` is empty:
   /// its own settings.yaml, else the machine-level default (tea_agent.yaml or
   /// the built-in rules). Trimmed, so it compares and displays predictably.
-  std::string default_persona(const Workspace& ws) const {
-    const std::string& settings_prompt = ws.settings().system_prompt;
-    return trim(settings_prompt.empty() ? config->default_system_prompt() : settings_prompt);
-  }
+  std::string default_persona(const Workspace& ws) const;
 
   /// Everything the settings page needs to show and edit the workspace's
   /// system prompt: the override on disk (if any), the persona actually in
   /// effect (`current_prompt` - the editor shows that, not an empty box), what
   /// it falls back to, and the size/token cost of the prompt the next turn
   /// will really send.
-  nlohmann::json system_prompt_info(const Workspace& ws) {
-    bool custom = false;
-    const std::string content = ws.load_system_prompt(&custom);
-    const std::string fallback = default_persona(ws);
-    const std::string current = custom ? trim(content) : fallback;
-
-    Agent agent(config, tools);
-    Session session;
-    session.info.created_at = now_iso8601();
-    const std::string effective = agent.build_system_prompt(ws, session);
-
-    nlohmann::json j = nlohmann::json::object();
-    j["content"] = content;              // raw override on disk ("" = none)
-    j["custom"] = custom;
-    j["current_prompt"] = current;       // what the model starts every turn with
-    j["source"] = custom ? "workspace"
-                         : (ws.settings().system_prompt.empty() ? "builtin" : "settings.yaml");
-    j["path"] = ws.system_prompt_file();
-    j["relative_path"] = ws.display_path(ws.system_prompt_file());
-    j["default_prompt"] = fallback;
-    j["default_source"] = ws.settings().system_prompt.empty() ? "builtin" : "settings.yaml";
-    j["bytes"] = static_cast<long long>(content.size());
-    j["max_bytes"] = static_cast<long long>(ws.system_prompt_max_bytes());
-    j["effective_bytes"] = static_cast<long long>(effective.size());
-    j["estimated_tokens"] = Agent::estimate_tokens(effective);
-    return j;
-  }
+  nlohmann::json system_prompt_info(const Workspace& ws);
 
   /// The role a turn runs under: the one the request names, or the one the
   /// workspace points at.
@@ -2844,49 +1659,11 @@ struct ApiServer::Impl {
   /// (empty => the workspace's current one, read fresh: switching the role
   /// applies to the next turn).
   std::shared_ptr<const Role> role_for_turn(const Workspace& ws, const std::string& named_in,
-                                             std::string* err) const {
-    const std::string named = trim(named_in);
-    const std::string id = named.empty() ? ws.current_role_id() : named;
-    if (id.empty()) return nullptr;
-    const RoleSet roles = ws.load_roles();
-    const Role* role = roles.find(id);
-    if (!role) {
-      if (!named.empty()) {
-        if (err) *err = "no such role in this workspace: " + id;
-        return nullptr;
-      }
-      LOG_WARN("workspace ", ws.id(), ": the role '", id,
-               "' does not exist (any more); this turn runs without a role");
-      return nullptr;
-    }
-    return std::make_shared<const Role>(*role);
-  }
+                                             std::string* err) const;
 
   /// Everything the role page needs: the roles of this workspace, the one the
   /// workspace is in, and the files that could not be parsed.
-  nlohmann::json roles_info(const Workspace& ws) {
-    const RoleSet roles = ws.load_roles();
-    nlohmann::json j = nlohmann::json::object();
-    nlohmann::json list = nlohmann::json::array();
-    for (std::size_t i = 0; i < roles.all().size(); ++i) list.push_back(roles.all()[i].to_json());
-    j["roles"] = list;
-    j["errors"] = roles.errors();
-    j["dir"] = ws.roles_dir();
-    j["relative_dir"] = ws.display_path(ws.roles_dir());
-    const std::string current = ws.current_role_id();
-    const Role* role = current.empty() ? nullptr : roles.find(current);
-    j["current"] = role ? role->to_json() : nlohmann::json();
-    j["current_id"] = current;
-    j["current_exists"] = role != nullptr;
-    // Which roles are files of this workspace (as opposed to the built-in
-    // templates that live in the program).
-    nlohmann::json files = nlohmann::json::array();
-    for (std::size_t i = 0; i < roles.all().size(); ++i) {
-      if (ws.role_has_file(roles.all()[i].id)) files.push_back(roles.all()[i].id);
-    }
-    j["files"] = files;
-    return j;
-  }
+  nlohmann::json roles_info(const Workspace& ws);
 
   /// Write `yaml_text` as provider.yaml and reload it in place. Validation
   /// happens against a scratch file, so a bad config never replaces a working
@@ -2894,69 +1671,7 @@ struct ApiServer::Impl {
   /// filled with the error and false is returned. `origin` only labels the log
   /// line; the YAML itself is never echoed back to the client.
   bool apply_config_yaml(const std::string& yaml_text, const std::string& origin,
-                         httplib::Response& res) {
-    if (trim(yaml_text).empty()) {
-      send_error(res, 400, "bad_request", "the request body is empty; send provider.yaml");
-      return false;
-    }
-    if (yaml_text.size() > 4u * 1024u * 1024u) {
-      send_error(res, 413, "too_large", "provider.yaml must be smaller than 4 MB");
-      return false;
-    }
-    // Reject the upload while a turn is running: reloading the config in place
-    // would pull the provider out from under the agent thread.
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (auto it = turns.begin(); it != turns.end(); ++it) {
-        if (it->second && !it->second->finished()) {
-          send_error(res, 409, "turn_running",
-                     "a chat turn is still running; stop it before replacing the config");
-          return false;
-        }
-      }
-    }
-
-    const std::string dir = path_parent(config->path);
-    if (!dir.empty() && !make_dirs(dir)) {
-      send_error(res, 500, "io_error", "cannot create " + dir);
-      return false;
-    }
-    const std::string probe_path = config->path + ".upload.tmp";
-    std::string io_err;
-    if (!write_file(probe_path, yaml_text, false, &io_err)) {
-      send_error(res, 500, "io_error", "cannot write " + probe_path + ": " + io_err);
-      return false;
-    }
-    AppConfig probe;
-    if (!probe.load(probe_path, config->tea_home)) {
-      remove_path(probe_path, false, nullptr);
-      send_error(res, 400, "invalid_config", probe.error);
-      return false;
-    }
-    if (probe.providers.empty()) {
-      remove_path(probe_path, false, nullptr);
-      send_error(res, 400, "invalid_config",
-                 "the file parsed, but declares no usable provider (needs a `providers:` "
-                 "mapping with at least one api_url)");
-      return false;
-    }
-    if (!move_path(probe_path, config->path, &io_err)) {
-      remove_path(probe_path, false, nullptr);
-      send_error(res, 500, "io_error", "cannot replace " + config->path + ": " + io_err);
-      return false;
-    }
-    restrict_file_permissions(config->path);
-    if (!config->load(config->path, config->tea_home)) {
-      send_error(res, 500, "reload_failed", config->error);
-      return false;
-    }
-    // The `mcp:` section may have changed with the file: the servers that were
-    // running are stopped and the new ones are picked up.
-    if (mcp) mcp->configure(config->mcp);
-    LOG_INFO("config: provider.yaml replaced (", origin, "; ", config->providers.size(),
-             " provider(s), active=", config->active_provider, "/", config->active_model, ")");
-    return true;
-  }
+                         httplib::Response& res);
 
   /// Make sure there is somewhere to work.
   ///
@@ -2975,213 +1690,30 @@ struct ApiServer::Impl {
   /// (there already is a workspace) or when it failed. A failure is not
   /// fatal: the provider is configured either way, and the UI still asks for
   /// a workspace - it just says why the default was not used.
-  nlohmann::json ensure_default_workspace() {
-    nlohmann::json out = nlohmann::json::object();
-    // `home_dir()` falls back to "." when the environment says nothing about
-    // where home is; the cwd is then the best guess there is (`add()` resolves
-    // it to an absolute path).
-    const std::string home = home_dir();
-    if (home.empty() || !path_is_dir(home)) return out;
-    std::string err;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      if (!registry->entries().empty()) return out;  // never touch a real one
-      WorkspaceEntry* entry = registry->add(home, std::string(), &err);
-      if (!entry) {
-        LOG_WARN("workspace: the home directory (", home, ") cannot be used: ", err);
-        return out;
-      }
-      registry->refresh_flags();
-      // Materialise .tea_agent_run/ right away, like the CLI does.
-      Workspace ws;
-      std::string open_err;
-      if (!ws.open(*entry, config->settings, &open_err)) {
-        LOG_WARN("workspace: ", open_err);
-      }
-      out = entry->to_json();
-    }
-    LOG_INFO("workspace: there was none, so the home directory became one: ",
-             out["path"].is_string() ? out["path"].get<std::string>() : home);
-    return out;
-  }
+  nlohmann::json ensure_default_workspace();
 
   /// What a wipe would delete, in the order it deletes them: the tea home
   /// (provider.yaml, tea_agent.yaml, workspaces.json, the global log) and each
   /// registered workspace's `.tea_agent_run` (sessions, trajectories, memory,
   /// per-workspace log). Project directories are never touched.
-  nlohmann::json destroy_targets() {
-    nlohmann::json list = nlohmann::json::array();
-    list.push_back({{"kind", "tea_home"},
-                    {"path", config->tea_home},
-                    {"exists", path_is_dir(config->tea_home)}});
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        const WorkspaceEntry& e = registry->entries()[i];
-        const std::string run_dir = path_join(e.path, ".tea_agent_run");
-        list.push_back({{"kind", "workspace"},
-                        {"workspace_id", e.id},
-                        {"workspace", e.name},
-                        {"path", run_dir},
-                        {"exists", path_is_dir(run_dir)}});
-      }
-    }
-    nlohmann::json j = nlohmann::json::object();
-    j["tea_home"] = config->tea_home;
-    j["targets"] = list;
-    return j;
-  }
+  nlohmann::json destroy_targets();
 
   /// Delete one target, recording the outcome instead of stopping at the first
   /// failure: a half-wiped tree is worse than a report that names what survived.
   static void wipe_one(const std::string& path, nlohmann::json* removed,
-                       nlohmann::json* skipped, nlohmann::json* failed) {
-    if (!is_wipeable_path(path)) {
-      failed->push_back({{"path", path}, {"error", "refusing to delete this path"}});
-      return;
-    }
-    if (!path_exists(path)) {
-      skipped->push_back(path);
-      return;
-    }
-    std::string err;
-    if (remove_path(path, true, &err)) {
-      removed->push_back(path);
-    } else {
-      failed->push_back({{"path", path}, {"error", err}});
-    }
-  }
+                       nlohmann::json* skipped, nlohmann::json* failed);
 
   /// Irreversible: remove every trace this agent left on the machine and drop
   /// the in-memory state, so the process behaves like a freshly started one
   /// without a provider.yaml (the UI then shows its first-run setup gate).
-  nlohmann::json destroy_all() {
-    nlohmann::json removed = nlohmann::json::array();
-    nlohmann::json skipped = nlohmann::json::array();
-    nlohmann::json failed = nlohmann::json::array();
+  nlohmann::json destroy_all();
 
-    // Log files live inside the very directories being deleted. Close them
-    // first: Windows refuses to unlink an open file, and on POSIX the space
-    // would only come back when the process exits.
-    Logger::instance().close_files();
-
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        wipe_one(path_join(registry->entries()[i].path, ".tea_agent_run"), &removed, &skipped,
-                 &failed);
-      }
-      // The index itself is gone with the tea home; keep the in-memory list in
-      // sync so the next request does not resurrect it by saving an entry.
-      registry->mutable_entries().clear();
-    }
-    wipe_one(config->tea_home, &removed, &skipped, &failed);
-
-    // Finished turns still replay from memory; there is nothing left to replay.
-    std::vector<std::shared_ptr<ChatTurn>> graveyard;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (auto it = turns.begin(); it != turns.end(); ++it) graveyard.push_back(it->second);
-      turns.clear();
-    }
-    graveyard.clear();  // ~ChatTurn joins its worker; never do that under `mu`
-
-    // Back to "no provider.yaml configured", exactly like a cold start.
-    config->load(config->path, config->tea_home);
-    config->active_provider.clear();
-    config->active_model.clear();
-    config->extra_path.clear();
-
-    nlohmann::json j = nlohmann::json::object();
-    j["ok"] = failed.empty();
-    j["tea_home"] = config->tea_home;
-    j["removed"] = removed;
-    j["skipped"] = skipped;
-    j["failed"] = failed;
-    return j;
-  }
-
-  bool find_session_workspace(const std::string& session_id, Workspace* out, std::string* err) {
-    WorkspaceEntry copy;
-    bool found = false;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      for (std::size_t i = 0; i < registry->entries().size(); ++i) {
-        const WorkspaceEntry& e = registry->entries()[i];
-        // The runtime data may live outside the project (a read-only project
-        // keeps it in the tea home), and the cleaner may have compressed the
-        // transcript - both are still this session.
-        const std::string run_dir =
-            e.run_dir.empty() ? path_join(e.path, ".tea_agent_run") : e.run_dir;
-        const std::string file = path_join(path_join(run_dir, "sessions"), session_id + ".json");
-        if (path_exists(file) || path_exists(file + ".gz")) {
-          copy = e;
-          found = true;
-          break;
-        }
-      }
-    }
-    if (!found) {
-      *err = "session not found: " + session_id;
-      return false;
-    }
-    return out->open(copy, config->settings, err);
-  }
+  bool find_session_workspace(const std::string& session_id, Workspace* out, std::string* err);
 
   /// With `mu` held: move finished turns into `graveyard`. The caller destroys
   /// them after unlocking, because the destructor joins the worker thread.
-  void prune_turns_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard) {
-    for (auto it = turns.begin(); it != turns.end();) {
-      if (it->second && it->second->finished()) {
-        graveyard->push_back(it->second);
-        it = turns.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    for (auto it = retired.begin(); it != retired.end();) {
-      if (!*it || (*it)->finished()) {
-        if (*it) graveyard->push_back(*it);
-        it = retired.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
+  void prune_turns_locked(std::vector<std::shared_ptr<ChatTurn>>* graveyard);
 
-  bool serve_asset(const std::string& relative, httplib::Response& res) {
-    // 1. explicit --web-dir override (handy while developing the UI)
-    if (!web_dir.empty()) {
-      const std::string file = path_join(web_dir, relative);
-      if (path_is_file(file)) {
-        std::string content;
-        bool truncated = false;
-        if (read_file(file, &content, 0, &truncated)) {
-          const WebAsset* asset = find_embedded_asset(relative);
-          res.set_content(content, asset ? asset->mime : "application/octet-stream");
-          res.set_header("Cache-Control", "no-store");
-          return true;
-        }
-      }
-    }
-    // 2. assets embedded at build time
-    const WebAsset* asset = find_embedded_asset(relative);
-    if (!asset) return false;
-    // kAssetData_N is NUL-terminated, so never trust a size that runs past the
-    // terminator: a build where they disagree used to append the next asset to
-    // app.js, which is a JS syntax error and left the UI stuck on 连接中.
-    std::size_t n = asset->size;
-    // 但这条兜底只对文本资产成立：png/ico 里本来就有 NUL，strlen 会把它从第一个
-    // 0 字节处截断（图标发出去就是半张图）。woff2 字体也一样是二进制（NUL 遍地）⇒
-    // font/ 同样豁免。二进制资产的尺寸有构建期的 static_assert 保证，不需要再算一次。
-    if (std::strncmp(asset->mime, "image/", 6) != 0 &&
-        std::strncmp(asset->mime, "font/", 5) != 0) {
-      const std::size_t term = std::strlen(asset->data);
-      if (n > term) n = term;
-    }
-    res.set_content(std::string(asset->data, n), asset->mime);
-    res.set_header("Cache-Control", "no-store");
-    return true;
-  }
+  bool serve_asset(const std::string& relative, httplib::Response& res);
 };
 }  // namespace tea

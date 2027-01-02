@@ -452,17 +452,6 @@ size_t find_header_end(const std::string& buf, size_t* sep_len) {
   return lf;
 }
 
-std::string resolve_redirect(const ParsedUrl& base, const std::string& location) {
-  if (location.empty()) return std::string();
-  if (location.find("://") != std::string::npos) return location;
-  std::string origin = base.scheme + "://" + base.host_header();
-  if (location.front() == '/') return origin + location;
-  std::string dir = base.path;
-  const size_t slash = dir.rfind('/');
-  dir = (slash == std::string::npos) ? std::string("/") : dir.substr(0, slash + 1);
-  return origin + dir + location;
-}
-
 struct BodySink {
   HttpResponse* res;
   const HttpChunkCallback* cb;
@@ -720,7 +709,7 @@ HttpResponse http_perform_socket(const HttpRequest& req, const HttpChunkCallback
     const std::string location = res.header("location");
     if (location.empty()) break;
     const ParsedUrl base = parse_url(current.url);
-    const std::string next = resolve_redirect(base, location);
+    const std::string next = resolve_redirect_url(base, location);
     if (next.empty()) break;
     LOG_DEBUG("http: redirect ", res.status, " -> ", next);
     HttpResponse redirect_body;  // discard the redirect body

@@ -92,7 +92,7 @@ void TurnRunner::loop() {
                         options.system_prompt, options.task_context, role)) {
         // The history was folded: the request has to be built again.
         agent.build_context(workspace, *session, model_info, &context, &ctx_stats, options.system_prompt,
-                      options.task_context, role, nullptr, repeat_notice);
+                      options.task_context, role, &tail_content, repeat_notice);
       }
     }
 
@@ -185,7 +185,6 @@ void TurnRunner::loop() {
         LOG_DEBUG("queue: model finished but a message wants to be inserted now; continuing");
         continue;
       }
-      finished = true;
       break;
     }
 
@@ -535,7 +534,7 @@ void TurnRunner::call_provider(int iteration) {
         if (agent.maybe_compact(workspace, session, provider, model, model_info, cancel, emit_all, true,
                           options.system_prompt, options.task_context, role)) {
           agent.build_context(workspace, *session, model_info, &context, &ctx_stats,
-                      options.system_prompt, options.task_context, role, nullptr, repeat_notice);
+                      options.system_prompt, options.task_context, role, &tail_content, repeat_notice);
           continue;
         }
         break;

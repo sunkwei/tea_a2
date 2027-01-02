@@ -508,8 +508,6 @@ class Workspace {
   /// the override (the file is truncated), which falls back to settings.yaml's
   /// `system_prompt` and then to the built-in default.
   bool save_system_prompt(const std::string& content, std::string* err) const;
-  /// Free bytes on the workspace volume, sampled when the workspace was opened.
-  uint64_t free_bytes() const { return free_bytes_; }
   std::string settings_file() const;
   std::string instructions_file() const;
   std::string system_prompt_file() const;
@@ -603,9 +601,6 @@ class Workspace {
   /// write. `max_days` is the budget: the days that did not fit are
   /// reported, not silently dropped.
   JournalPointers journal_pointers(std::size_t max_days) const;
-  /// Where the nightly round's state lives (it is per workspace, like the
-  /// journal itself).
-  std::string journal_nightly_file() const;
   /// What the nightly round already did. Empty when it never ran.
   NightlyJournalState journal_nightly_state() const;
   /// The same, read from a run directory without opening the workspace: the
@@ -616,9 +611,6 @@ class Workspace {
   /// touched that day counts. The nightly round is about a day that had
   /// something in it - a quiet day has nothing to write down.
   bool active_on(const std::string& date) const;
-  /// Remember that the nightly round ran: it is what keeps the round to one
-  /// turn a day, and it survives a restart.
-  bool journal_nightly_mark(const NightlyJournalState& state) const;
   /// The same, addressed by run directory: the check that runs every minute
   /// must not open every workspace to write down how the round ended.
   static bool journal_nightly_mark_at(const std::string& run_dir,
@@ -853,7 +845,6 @@ class Workspace {
   std::vector<std::string> allowed_roots_;
   Settings settings_;
   std::string instructions_;
-  uint64_t free_bytes_ = 0;
 };
 
 }  // namespace tea

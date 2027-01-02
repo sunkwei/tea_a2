@@ -32,7 +32,6 @@ std::string iso8601_from_unix(int64_t unix_seconds);
 /// zero (1970 would drop every record into the wrong window).
 bool iso8601_to_unix_ms(const std::string& s, int64_t* out_ms);
 int64_t now_ms();
-std::string format_duration_ms(int64_t ms);
 
 /// The local calendar date of a moment, "YYYY-MM-DD", in the machine's own
 /// time zone. The journal is filed by the local day: a page belongs to the
@@ -47,7 +46,6 @@ std::string local_date_offset_days(int64_t base_ms, int days);
 /// `unix_ms`, -1 the day before it. The window of "what happened today" is
 /// a local window: the day is the day the person lived through.
 int64_t local_day_start_ms(int64_t unix_ms, int days = 0);
-int64_t local_day_end_ms(int64_t unix_ms, int days = 0);
 /// The local midnight that starts a day ("YYYY-MM-DD") and the one that ends
 /// it, in epoch ms. False when the string is not a day. The window is a
 /// local one: the day is the day the person lived through.
@@ -70,12 +68,16 @@ std::vector<std::string> split(const std::string& s, char delim);
 std::vector<std::string> split_lines(const std::string& s);
 std::string join(const std::vector<std::string>& parts, const std::string& sep);
 
+/// A URL or a base path without its trailing slashes
+/// ("https://host/v1/" -> "https://host/v1").
+std::string strip_trailing_slashes(std::string s);
+/// True when the URL carries a path after the scheme and the host
+/// ("https://host/v1" -> true, "https://host" -> false).
+bool url_has_path(const std::string& url);
+
 /// Truncate to at most `max_bytes` without splitting a UTF-8 sequence.
 std::string truncate_utf8(const std::string& s, size_t max_bytes, bool* truncated = nullptr);
 
-/// The **last** max_bytes of `s` (the tail), cut on a UTF-8 character boundary.
-/// The counterpart of truncate_utf8(), which keeps the head.
-std::string truncate_utf8_tail(const std::string& s, size_t max_bytes);
 /// Drop a trailing incomplete UTF-8 sequence (and, with `head`, a leading one).
 /// A file cut in the middle of a multi-byte character would make the whole
 /// tool result invalid UTF-8 - and the JSON layer refuses to serialise that,
@@ -103,9 +105,6 @@ std::string binary_size(uint64_t bytes);
 /// "detail"/"msg". Always valid UTF-8 - it ends up in an API answer.
 std::string json_error_message(const nlohmann::json& j);
 
-/// Show only enough of a secret to identify it: "sk-94e...a84b".
-std::string mask_secret(const std::string& secret);
-
 /// An ASCII-only fallback for a `Content-Disposition: attachment` name. The
 /// real name travels in `filename*` (RFC 5987); this one exists for old
 /// clients and must not contain quotes, separators or control bytes.
@@ -114,11 +113,6 @@ std::string ascii_download_name(const std::string& name);
 /// Percent-encode for `filename*=UTF-8''...`, so a non-ASCII file name still
 /// arrives readable instead of as a row of underscores (RFC 5987/6266).
 std::string rfc5987_name(const std::string& name);
-
-/// Normalize a base URL: trimmed, without the trailing '/', and only
-/// http:// or https://. Returns "" when the URL cannot be used as a base
-/// (empty, or a scheme this build cannot talk to).
-std::string normalize_base_url(const std::string& url);
 
 // --------------------------------------------------------------------------
 // images
@@ -147,7 +141,6 @@ bool base64_decode(const std::string& text, std::string* out);
 // --------------------------------------------------------------------------
 // ids
 // --------------------------------------------------------------------------
-std::string uuid4();
 std::string random_hex(size_t nbytes);
 /// A random integer in [lo, hi] (both inclusive). Used for the randomized
 /// MQTT heartbeat, so that many devices do not ping the broker in lockstep.
@@ -314,7 +307,6 @@ std::wstring utf8_to_wide(const std::string& s);
 std::string wide_to_utf8(const std::wstring& s);
 std::string acp_to_utf8(const std::string& s);        // Windows ANSI/OEM page -> UTF-8
 std::string native_to_utf8(const std::string& s);     // UTF-8 passthrough, else acp_to_utf8
-std::string json_escape(const std::string& s);
 
 /// Serialise JSON without ever throwing on a byte that is not valid UTF-8.
 ///

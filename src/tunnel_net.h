@@ -12,7 +12,6 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <ws2tcpip.h>
 
 #include <cstring>
 
@@ -161,11 +160,6 @@ inline int tea_net_shutdown_send(tea_socket_t s) {
 /// POSIX, and on Windows it races against that reader.
 inline int tea_net_shutdown_both(tea_socket_t s) {
   return ::shutdown(s, kTeaShutdownBoth);
-}
-
-/// The last socket error, as a message.
-inline std::string tea_net_error_text() {
-  return std::to_string(tea_net_errno());
 }
 
 /// 0 clears the timeout (a blocking read again).

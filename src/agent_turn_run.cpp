@@ -611,7 +611,6 @@ void TurnRunner::finalize() {
     if (trajectory.active()) event["trajectory_id"] = trajectory.turn_id();
     emit(event);
   }
-  (void)finished;
 
   workspace.log(out.ok ? "info" : "warn",
                 std::string("turn finished ok=") + (out.ok ? "true" : "false") +

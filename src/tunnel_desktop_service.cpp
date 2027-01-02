@@ -206,8 +206,6 @@ struct DesktopService::Impl {
   PictureSink sink;
   /// The state of the machine (locked or not) goes here.
   StatusSink status_sink;
-  /// The input events from the tunnel.
-  InputHandler input_handler;
 
   /// Take one picture of the screen and send it on, if there is anything
   /// new to send.
@@ -734,11 +732,6 @@ void DesktopService::set_capture_enabled(bool enabled) {
 void DesktopService::set_status_sink(StatusSink sink) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   impl_->status_sink = std::move(sink);
-}
-
-void DesktopService::set_input_handler(InputHandler handler) {
-  std::lock_guard<std::mutex> lock(impl_->mu);
-  impl_->input_handler = std::move(handler);
 }
 
 void DesktopService::capture_loop() {

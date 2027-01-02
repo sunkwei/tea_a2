@@ -17,21 +17,6 @@ namespace {
 
 ToolResult tool_task(const nlohmann::json& args, const ToolContext& ctx) {
   ToolResult result;
-  const std::string op = to_lower(trim(arg_str(args, "op", "update")));
-
-  if (op == "list" || op == "get") {
-    // The queue lives in the task server (sched/task_server.py); this process
-    // does not keep task records - it only says what it is doing.
-    result.output =
-        "this agent does not keep the task queue: it only reports on the task it is working on. "
-        "The queue (enqueue, status, results) is served by the task server.";
-    return result;
-  }
-  if (op != "update") {
-    result.output = "error: op must be update";
-    return result;
-  }
-
   const bool has_progress = args.contains("progress");
   int progress = 0;
   if (has_progress) {

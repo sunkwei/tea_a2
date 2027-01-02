@@ -223,7 +223,6 @@ ToolResult tool_mcp(const std::string& name, const nlohmann::json& args, const T
   if (call.is_error) {
     result.output = "the MCP tool reported an error: " + result.output;
   }
-  result.meta = nlohmann::json::object();
   result.meta["mcp_tool"] = name;
 
   // Images the server sent along: they are stored in the workspace and

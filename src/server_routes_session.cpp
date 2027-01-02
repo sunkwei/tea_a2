@@ -375,10 +375,6 @@ void ApiServer::Impl::handle_session_root_7(const httplib::Request& req, httplib
                 "JSON");
      return;
    }
-   if (req.body.size() > 64u * 1024u * 1024u) {
-     send_error(res, 413, "too_large", "the export must be smaller than 64 MB");
-     return;
-   }
    std::string source = req.body;
    // A JSON wrapper ({"html": "..."} or the payload itself) is unwrapped
    // here; anything else is treated as the HTML file itself.
@@ -705,9 +701,17 @@ void ApiServer::Impl::handle_session_root_13(const httplib::Request& req, httpli
     if (!list_directory(dir, &files, &err)) continue;
     for (std::size_t k = 0; k < files.size(); ++k) {
       if (files[k].is_dir) continue;
-      if (path_extension(files[k].name) != ".jsonl") continue;
+      // A cold trajectory may have been compressed by the cleaner. Both names
+      // map to the same base: load_trajectories() falls back to the ".gz"
+      // twin when the plain file is gone.
+      const std::string& file_name = files[k].name;
+      const bool packed = file_name.size() > 9 &&
+                          file_name.compare(file_name.size() - 9, 9, ".jsonl.gz") == 0;
+      if (!packed && path_extension(file_name) != ".jsonl") continue;
+      const std::string base =
+          path_join(dir, packed ? file_name.substr(0, file_name.size() - 3) : file_name);
       std::vector<nlohmann::json> turns;
-      if (!load_trajectories(files[k].path, &turns, &err)) continue;
+      if (!load_trajectories(base, &turns, &err)) continue;
       for (std::size_t t = 0; t < turns.size(); ++t) {
         if (turns[t].value("turn_id", std::string()) != turn_id) continue;
         send_json(res, turns[t]);

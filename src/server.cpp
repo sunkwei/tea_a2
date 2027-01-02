@@ -1446,7 +1446,7 @@ void ApiServer::Impl::install_routes() {
   install_workspace_routes(svr);
   install_session_routes(svr);
   install_memory_routes(svr);
-  install_workspace_files_routes(svr);
+  install_workspace_data_routes(svr);
   install_chat_routes(svr);
   install_shell_routes(svr);
   install_dirs_routes(svr);

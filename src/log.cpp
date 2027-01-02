@@ -230,16 +230,6 @@ void Logger::configure(const std::string& file_path, LogLevel level, bool consol
   }
 }
 
-void Logger::set_level(LogLevel level) {
-  std::lock_guard<std::mutex> lock(mu_);
-  level_ = level;
-}
-
-LogLevel Logger::level() const {
-  std::lock_guard<std::mutex> lock(mu_);
-  return level_;
-}
-
 void Logger::set_console_level(LogLevel level) {
   std::lock_guard<std::mutex> lock(mu_);
   console_level_ = level;
@@ -277,28 +267,10 @@ void Logger::close_files() {
   sinks_.clear();
 }
 
-void Logger::remove_sink(const std::string& tag) {
-  std::lock_guard<std::mutex> lock(mu_);
-  for (size_t i = 0; i < sinks_.size(); ++i) {
-    if (sinks_[i].tag == tag) {
-      sinks_.erase(sinks_.begin() + static_cast<std::ptrdiff_t>(i));
-      return;
-    }
-  }
-}
-
 void Logger::write(LogLevel level, const std::string& tag, const std::string& message) {
-  // The file threshold and the console threshold are independent: --console-level
-  // is documented as what the terminal shows, so a console level *below* the
-  // file level must still print (an operator who wants a quiet log file and a
-  // chatty terminal is not asking for silence).
-  const bool console =
-      console_ && static_cast<int>(level) >= static_cast<int>(console_level_);
-  const bool file = static_cast<int>(level) >= static_cast<int>(level_);
   // The event log has a threshold of its own: the mirror is a copy for the
   // operator, not the place where the lines are kept.
   const bool event = event_log_wants(level);
-  if (!file && !console && !event) return;
 
   std::string line = timestamp_for_log();
   line += " [";
@@ -312,8 +284,20 @@ void Logger::write(LogLevel level, const std::string& tag, const std::string& me
   line += message;
   if (line.empty() || line.back() != '\n') line += '\n';
 
+  bool console = false;
+  bool file = false;
   {
+    // The thresholds are read under the lock that guards them: configure()
+    // and set_console_level() change them while other threads are logging.
+    //
+    // The file threshold and the console threshold are independent:
+    // --console-level is documented as what the terminal shows, so a console
+    // level *below* the file level must still print (an operator who wants a
+    // quiet log file and a chatty terminal is not asking for silence).
     std::lock_guard<std::mutex> lock(mu_);
+    console = console_ && static_cast<int>(level) >= static_cast<int>(console_level_);
+    file = static_cast<int>(level) >= static_cast<int>(level_);
+    if (!file && !console && !event) return;
     if (file) {
       if (global_file_.is_open()) {
         rotate_if_needed(global_file_);

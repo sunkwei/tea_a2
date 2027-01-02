@@ -29,17 +29,6 @@ const char* const kEfforts[] = {"auto", "none", "off", "minimal", "low", "medium
 const int kEffortCount = static_cast<int>(sizeof(kEfforts) / sizeof(kEfforts[0]));
 
 
-std::string strip_trailing_slashes(std::string s) {
-  while (!s.empty() && s.back() == '/') s.pop_back();
-  return s;
-}
-
-bool url_has_path(const std::string& url) {
-  const std::size_t scheme_end = url.find("://");
-  if (scheme_end == std::string::npos) return false;
-  return url.find('/', scheme_end + 3) != std::string::npos;
-}
-
 std::string endpoint(const std::string& api_url, const char* suffix) {
   std::string base = strip_trailing_slashes(trim(api_url));
   if (base.empty()) return std::string();
@@ -152,7 +141,6 @@ int parse_retry_after(const std::string& value) {
 void parse_usage_into(ChatUsage* usage, const nlohmann::json& u) {
   if (!u.is_object()) return;
   usage->present = true;
-  usage->raw = u;
   auto get = [&](const char* key) -> long long {
     auto it = u.find(key);
     if (it == u.end() || !it->is_number()) return 0;

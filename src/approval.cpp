@@ -13,19 +13,9 @@ namespace tea {
 
 namespace {
 
-/// Lower-cased, so a rule written in lower case matches a command that
-/// shouts. The action text is compared the same way on both sides.
-std::string lower(const std::string& text) {
-  std::string out = text;
-  for (std::size_t i = 0; i < out.size(); ++i) {
-    out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(out[i])));
-  }
-  return out;
-}
-
 /// The action of one rule, read out of the request body.
 bool parse_action(const std::string& raw, ApprovalAction* out) {
-  const std::string text = lower(trim(raw));
+  const std::string text = to_lower(trim(raw));
   if (text == "allow") {
     *out = ApprovalAction::kAllow;
     return true;
@@ -225,7 +215,7 @@ ApprovalVerdict approval_verdict(const ApprovalPolicy& policy, const std::string
   ApprovalVerdict verdict;
   verdict.action = policy.default_action;
   verdict.timeout_ms = policy.timeout_ms;
-  const std::string text = lower(approval_action_text(tool, arguments));
+  const std::string text = to_lower(approval_action_text(tool, arguments));
   const ApprovalRule* best = nullptr;
   for (std::size_t i = 0; i < policy.rules.size(); ++i) {
     const ApprovalRule& rule = policy.rules[i];
@@ -246,7 +236,7 @@ ApprovalVerdict approval_verdict(const ApprovalPolicy& policy, const std::string
     if (!rule.patterns.empty()) {
       bool hit = false;
       for (std::size_t k = 0; k < rule.patterns.size() && !hit; ++k) {
-        const std::string pattern = lower(rule.patterns[k]);
+        const std::string pattern = to_lower(rule.patterns[k]);
         if (!pattern.empty() && text.find(pattern) != std::string::npos) hit = true;
       }
       if (!hit) continue;

@@ -193,7 +193,12 @@ void WorkspaceRegistry::refresh_flags() {
         for (std::size_t k = 0; k < files.size(); ++k) {
           if (files[k].is_dir) continue;
           if (files[k].name == "index.json") continue;
-          if (path_extension(files[k].name) != ".json") continue;
+          // A cold session may have been compressed by the cleaner: it is
+          // still a session, and list_sessions() still lists it.
+          const std::string& file_name = files[k].name;
+          const bool packed = file_name.size() > 8 &&
+                              file_name.compare(file_name.size() - 8, 8, ".json.gz") == 0;
+          if (!packed && path_extension(file_name) != ".json") continue;
           ++e.sessions;
         }
       }
@@ -415,8 +420,6 @@ bool Workspace::open(const WorkspaceEntry& entry, const Settings& base_settings,
       }
     }
   }
-
-  free_bytes_ = free_space_bytes(root_);
 
   Logger::instance().add_sink(entry_.id, log_file());
   return true;

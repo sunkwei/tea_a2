@@ -224,7 +224,14 @@ ToolResult tool_file(const nlohmann::json& args, const ToolContext& ctx) {
       result.output = "error: path not found: " + path;
       return result;
     }
-    if (path_is_within(ctx.workspace->root(), path) && path != ctx.workspace->root()) {
+    // The workspace root itself, and every directory above it, stay: a turn
+    // that deleted its own workspace would take the session files, the logs
+    // and the memory with it.
+    if (path == ctx.workspace->root()) {
+      result.output = "error: refusing to delete the workspace root itself";
+      return result;
+    }
+    if (path_is_within(ctx.workspace->root(), path)) {
       result.output = "error: refusing to delete a directory that contains the workspace root";
       return result;
     }
