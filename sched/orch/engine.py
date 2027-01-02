@@ -55,14 +55,22 @@ MAX_TASK_WALL_MS = 4 * 60 * 60 * 1000
 # 一个轮次最长等多久（秒）。超时按失败算——不能永远等一个死掉的 agent。
 TURN_TIMEOUT_S = 3600
 
-# 需求对话这一轮的封顶。
+# 负责人那几次**裸模型调用**（拆任务、评结果、汇总）最多等多久（秒）。
 #
-# 这一步是「问清楚需求」，不是干活：几轮问答就该出结果。没有封顶的
-# 时候，模型会一头扎进工作区里翻找，连跑八九轮、烧掉十几万 token——
-# 而且这些 token 不计入执行预算（需求对话本来就不算干活的钱）。
-SPEC_MAX_ITERATIONS = 4
-SPEC_MAX_WALL_MS = 10 * 60 * 1000
-SPEC_MAX_TOKENS = 60000
+# 编排层的 agent 客户端默认超时 60 秒，但负责人「拆任务」那一次实测要
+# 105 秒（MiniMax-M4 + 大说明书 + 思考）：60 秒一到就 socket 超时，
+# 整个项目被判 failed（2027-01-01 的 pr_2c2c1bd46952 就是这么死的，
+# 成员一个都没派出去）。所以这三处显式给一个宽裕的等待。
+LEAD_CALL_TIMEOUT_S = 900
+
+# 需求对话**不设预算封顶**（用户 2026-12-31 明确）。
+#
+# 这一步的产出是「确定的需求说明书」，不是干活。「与负责人对话」以前按
+# 4 轮 / 60k token / 10 分钟封顶，结果负责人把 4 轮全花在翻工作区上、
+# 一个字没回就被掐断（stop_reason=budget），对话永远走不到说明书，而且
+# 界面上没有任何流水说它失败了。所以这里不传 limits：走 agent 自己的
+# 机器级上限（settings 的 max_iterations，本机 300）；等待仍受
+# TURN_TIMEOUT_S 管（防一个死掉的 agent）。
 
 
 def log(message):
@@ -173,11 +181,25 @@ class Engine(object):
         conversation.append({"role": "user", "text": user_text, "at": now_iso()})
         project["conversation"] = conversation
 
-        text, tokens, session_id = self._lead_turn(project, group, user_text)
-        conversation.append({"role": "lead", "text": text, "at": now_iso()})
+        try:
+            lead = self._lead_turn(project, group, user_text)
+        except Exception as exc:  # noqa: BLE001 - 连不上/400 也要留一条流水
+            project["conversation"] = conversation
+            self.save(project)
+            self.event(project, "lead_failed", state="error", stop_reason="",
+                       error=str(exc)[:500])
+            raise
+        text = str(lead.get("text") or "")
+        tokens = int(lead.get("tokens") or 0)
+        session_id = str(lead.get("session_id") or "")
+        ok = bool(lead.get("ok"))
+        entry = {"role": "lead", "text": text, "at": now_iso()}
+        if not ok:
+            entry["failed"] = True
+        conversation.append(entry)
         project["conversation"] = conversation
         project["lead_session_id"] = session_id
-        project["spec_usage"] = int(project.get("spec_usage") or 0) + int(tokens or 0)
+        project["spec_usage"] = int(project.get("spec_usage") or 0) + tokens
 
         spec = self._extract_spec(text)
         if spec:
@@ -186,9 +208,17 @@ class Engine(object):
             self.event(project, "spec_ready", spec=spec)
         elif project.get("status") == st.DRAFT:
             project["status"] = st.DIALOGUE
+        if not ok:
+            # 负责人这一轮没跑成（被停/出错/超时）：必须留一条流水，界面看得见——
+            # 不能只把一句半截话记成负责人的回复就完了。
+            self.event(project, "lead_failed",
+                       state=str(lead.get("state") or ""),
+                       stop_reason=str(lead.get("stop_reason") or ""),
+                       error=str(lead.get("error") or "")[:500])
         self.save(project)
         return {"reply": text, "spec": project.get("spec") or "",
-                "status": project["status"]}
+                "status": project["status"], "ok": ok,
+                "error": str(lead.get("error") or "")}
 
     def _lead_turn(self, project, group, user_text):
         """负责人在工作区里回一句话。
@@ -225,14 +255,11 @@ class Engine(object):
             # 装不上角色就一个工具都不给：绝不能让负责人拿着全套工具
             # （包括跑命令的）去跟委托人聊天。
             tools = []
-        limits = {"max_iterations": SPEC_MAX_ITERATIONS,
-                  "max_wall_ms": SPEC_MAX_WALL_MS,
-                  "max_total_tokens": SPEC_MAX_TOKENS}
+        # 需求对话不受预算限制：不传 limits（见文件头 SPEC 那段说明）。
         try:
             handle = self.agent.submit(workspace_id, user_text, provider=provider,
                                        model=model, system_prompt=system,
                                        tools=tools, role=role or None,
-                                       limits=limits,
                                        session_id=session_id or None,
                                        title=title)
         except ApiError as exc:
@@ -246,13 +273,24 @@ class Engine(object):
             log("负责人这次没拿到轮次句柄，退回裸模型调用")
             return self._lead_turn_plain(project, group, user_text, system)
         result, tokens = self._await_turn(turn_id)
-        if not result.get("ok"):
-            log("负责人这个轮次没跑成：%s" % (result.get("error") or "不知道哪儿错了"))
+        ok = bool(result.get("ok"))
+        reason = str(result.get("error") or "")
+        stop_reason = str(result.get("stop_reason") or "")
         new_session = str(result.get("session_id") or session_id)
         text = str(result.get("result") or "").strip()
-        if not result.get("ok") and not text:
-            text = "（负责人那边没回答：%s）" % (result.get("error") or "不知道哪儿错了")
-        return text, tokens, new_session
+        if not ok:
+            why = reason or stop_reason or "不知道哪儿错了"
+            log("负责人这个轮次没跑成（state=%s stop_reason=%s）：%s"
+                % (result.get("state") or "", stop_reason or "-", why))
+            # 半截话不冒充负责人的正常回复：说清楚这一轮没成。
+            if not text:
+                text = "（负责人这一轮没跑成：%s）" % why
+            else:
+                text = ("%s\n\n（以上是这一轮被中断前说的话；这一轮没跑成：%s）"
+                        % (text, why))
+        return {"text": text, "tokens": tokens, "session_id": new_session,
+                "ok": ok, "state": str(result.get("state") or ""),
+                "stop_reason": stop_reason, "error": reason}
 
     def _lead_turn_plain(self, project, group, user_text, system):
         """老的 agent 没有轮次句柄时的退路：裸模型调用。
@@ -267,7 +305,9 @@ class Engine(object):
         answer = self._lead_chat(group, system, messages)
         text = str(answer.get("content") or "").strip()
         tokens = int((answer.get("usage") or {}).get("total_tokens") or 0)
-        return text, tokens, str(project.get("lead_session_id") or "")
+        return {"text": text, "tokens": tokens,
+                "session_id": str(project.get("lead_session_id") or ""),
+                "ok": True, "state": "done", "stop_reason": "", "error": ""}
 
     @staticmethod
     def _extract_spec(text):
@@ -862,7 +902,8 @@ class Engine(object):
             except ApiError as exc:
                 if exc.status == 404:
                     return ({"ok": False, "result": "", "error": "轮次不见了",
-                             "session_id": session_id}, 0)
+                             "session_id": session_id, "state": "missing",
+                             "stop_reason": ""}, 0)
                 time.sleep(1.0)
                 continue
             state = str(status.get("state") or "")
@@ -871,7 +912,9 @@ class Engine(object):
                 return ({"ok": state == "done",
                          "result": str(status.get("result") or ""),
                          "error": str(status.get("error") or ""),
-                         "session_id": str(status.get("session_id") or session_id)},
+                         "session_id": str(status.get("session_id") or session_id),
+                         "state": state,
+                         "stop_reason": str(status.get("stop_reason") or "")},
                         int(usage.get("total_tokens") or 0))
             time.sleep(1.0)
         try:
@@ -879,7 +922,8 @@ class Engine(object):
         except ApiError:
             pass
         return ({"ok": False, "result": "", "error": "轮次跑超时了",
-                 "session_id": session_id}, 0)
+                 "session_id": session_id, "state": "timeout",
+                 "stop_reason": ""}, 0)
 
     def _run_turn_stream(self, workspace_id, message, member, limits, role):
         """没有轮次句柄时的老路：一条流跑到头。"""
@@ -967,7 +1011,8 @@ class Engine(object):
         try:
             return self.agent.llm_chat(messages=messages, system=system,
                                        provider=provider, model=model,
-                                       temperature=0.2)
+                                       temperature=0.2,
+                                       timeout=LEAD_CALL_TIMEOUT_S)
         except ApiError as exc:
             raise OrchestratorError("负责人那边没回答：%s" % exc)
 

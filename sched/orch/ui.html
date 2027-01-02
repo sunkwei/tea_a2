@@ -668,6 +668,9 @@ async function refreshProject() {
     const box2 = el("div", "msg " + (m.role === "user" ? "user" : "lead"));
     box2.appendChild(el("div", "who", m.role === "user" ? "委托人" : "负责人"));
     box2.appendChild(document.createTextNode(m.text || ""));
+    if (m.failed) {
+      box2.appendChild(el("div", "sub", "（这一轮没跑成，上面的话不完整；原因见下方流水）"));
+    }
     chat.appendChild(box2);
   });
   chat.scrollTop = chat.scrollHeight;
@@ -727,8 +730,11 @@ async function sendMessage() {
   if (!text || !S.project) return;
   $("btn-send-message").disabled = true;
   try {
-    await post("/api/projects/" + S.project + "/message", { text });
+    const res = await post("/api/projects/" + S.project + "/message", { text });
     $("pd-message").value = "";
+    if (res && res.ok === false) {
+      toast("负责人这一轮没跑成：" + (res.error || "不知道哪儿错了"), "err");
+    }
     await refreshProject();
   } catch (e) { toast(e.message, "err"); }
   finally { $("btn-send-message").disabled = false; }
